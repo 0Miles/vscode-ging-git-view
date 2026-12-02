@@ -1,6 +1,14 @@
 import { expect, type Page, test } from "@playwright/test";
 
-import { harnessPage, hostSays, pageErrors, posted } from "./harness";
+import {
+  DESKTOP_SCROLLBAR,
+  DRAWS_SCROLLBARS,
+  harnessPage,
+  hostSays,
+  pageErrors,
+  posted,
+  scrollbarsOf
+} from "./harness";
 
 // The working tree panel of the desktop entry (#403), in a real browser: the
 // right-hand column ADR-0031 lays out, beside the graph rather than over it.
@@ -220,3 +228,20 @@ test("closed, it hands the width back to the graph", async ({ page }) => {
   const table = await page.locator("#commitTable").boundingBox();
   expect(table!.x + table!.width).toBeGreaterThan(page.viewportSize()!.width - WIDTH);
 });
+
+test(
+  "a list of changes longer than the panel scrolls on the desktop's thin scrollbar (#500)",
+  DRAWS_SCROLLBARS,
+  async ({ page }) => {
+    const unstaged = Array.from({ length: 80 }, (_, n) => ({
+      path: `src/file${n}.ts`,
+      change: "modified"
+    }));
+    await hostSays(page, answer("workingTreeLoad", { status: { ...STATUS, unstaged } }));
+    await expect(page.locator('#workingTree .wtFile[data-area="unstaged"]')).toHaveCount(80);
+    const lists = page.locator("#workingTree .wtLists");
+    expect(await lists.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+
+    expect(await scrollbarsOf(lists)).toEqual({ foot: 0, side: DESKTOP_SCROLLBAR });
+  }
+);

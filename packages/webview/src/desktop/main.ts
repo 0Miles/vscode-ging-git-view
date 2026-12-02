@@ -5,8 +5,8 @@
  * (#399), the marker, the host prompt overlay (#390), the settings page
  * (#397), the window's own page — the tab strip and the Welcome page (#393) —
  * the working tree panel (#403), the diff viewer (#404), which shows a
- * file read-only too (#405) with its blame (#409), and the file history
- * panel (#408).
+ * file read-only too (#405) with its blame (#409), the file history
+ * panel (#408), and every page's scrollbars (#500).
  *
  * Importing it only marks the page; `startDesktopEntry` starts what the page
  * shows. The app calls it, handing in what the webview may not import itself:
@@ -24,6 +24,7 @@ import { startFileHistoryPanel } from "./fileHistory/fileHistoryPanel";
 import { type HostPromptReply, isHostPromptMessage } from "./hostPrompt";
 import { createHostPromptOverlay } from "./hostPromptOverlay";
 import { postToHost } from "./postToHost";
+import { addScrollbarStyles } from "./scrollbarStyles";
 import type { SettingsPageState } from "./settings/protocol";
 import { startSettingsPage } from "./settings/settingsPage";
 import { isSideViewLayout, type SideViewLayout } from "./sideViews/protocol";
@@ -113,6 +114,8 @@ export type DesktopEntryDeps = {
  * or a notice in place of a graph, which has nothing to start. Once per page.
  */
 export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
+  // Every page's scrollbars, as VS Code would have drawn them (#500).
+  addScrollbarStyles(document);
   switch (document.documentElement.dataset.gingPage) {
     case "graph":
       if (typeof viewState === "undefined") {
