@@ -552,6 +552,43 @@ describe("a graph instance", () => {
     ]);
   });
 
+  it("locks, unlocks and prunes worktrees through git, the view showing what git lists after each (#511)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const locked = `${main}-locked`;
+    const gone = `${main}-gone`;
+    git(["worktree", "add", locked, "-b", "locked"], main);
+    git(["worktree", "add", gone, "-b", "gone"], main);
+    onTestFinished(() => rmrf(locked));
+    rmrf(gone);
+    const page = open(main);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.worktrees).not.toBeNull());
+    const rows = () =>
+      page.sideViews.at(-1)?.worktrees?.map((w) => [w.path, w.lockedLabel, w.prunable]);
+
+    page.answers.replies.push("on a USB disk");
+    await page.instance.sideView({ command: "sideViewWorktree", action: "lock", path: locked });
+    // Linked worktrees in the order git keeps them, by name.
+    expect(rows()).toEqual([
+      [main, "", false],
+      [gone, "", true],
+      [locked, "Locked: on a USB disk", false]
+    ]);
+    page.answers.replies.push("Prune");
+    await page.instance.sideView({ command: "sideViewPruneWorktrees" });
+    expect(rows()).toEqual([
+      [main, "", false],
+      [locked, "Locked: on a USB disk", false]
+    ]);
+    await page.instance.sideView({ command: "sideViewWorktree", action: "unlock", path: locked });
+    expect(rows()).toEqual([
+      [main, "", false],
+      [locked, "", false]
+    ]);
+    expect(page.asked.filter((call) => call[0] === "showError")).toEqual([]);
+  });
+
   it("shows its own worktree alone in a standalone worktree Tab: no Worktrees view, nothing to switch to (#516)", async () => {
     const { repos, open } = setUp();
     const main = repos[0];

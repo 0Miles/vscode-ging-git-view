@@ -555,7 +555,8 @@ export function createGraphInstance(
     refreshGraph: () => void bridge.post({ command: "refresh" })
   });
   const reflog = createReflogCommand({ ...kitDeps, clipboard: shared.clipboard });
-  // Adding a worktree (#509), asked in this page as the remote commands are.
+  // Adding, locking, unlocking and pruning worktrees (#509, #511), asked in
+  // this page as the remote commands are.
   const worktreeCommands = createWorktreeCommands(kitDeps);
   const commands: InstanceCommands = {
     ...appCommands,
@@ -619,7 +620,10 @@ export function createGraphInstance(
           shownElsewhere,
           reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
           listed: worktreesListed,
-          add: (branch) => worktreeCommands.add(repo, branch)
+          add: (branch) => worktreeCommands.add(repo, branch),
+          lock: (folder) => worktreeCommands.lock(repo, folder),
+          unlock: (folder) => worktreeCommands.unlock(repo, folder),
+          prune: () => worktreeCommands.prune(repo)
         },
     formatDate: (unixSec) => new Date(unixSec * 1000).toLocaleString(),
     logger,

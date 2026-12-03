@@ -148,6 +148,13 @@ export type SideViewsDeps = {
      *  as git lists it, or null when none was added — dismissed, refused or
      *  failed, which was said. */
     add(branch: string | null): Promise<string | null>;
+    /** Lock, with a reason asked for, or unlock the linked worktree at
+     *  `path`; prune the prunable worktrees, once the user agrees (#511,
+     *  core's `WorktreeCommands`). Each resolves to whether it went through,
+     *  as git lists the worktrees afterwards; one that did not was said. */
+    lock(path: string): Promise<boolean>;
+    unlock(path: string): Promise<boolean>;
+    prune(): Promise<boolean>;
   } | null;
   logger: Pick<HostLogger, "logError">;
   nowMs(): number;
@@ -323,6 +330,10 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       checkoutInNewWorktree: t("desktop.sideView.checkoutInNewWorktree"),
       checkoutInNewWorktreeHead: t("desktop.sideView.checkoutInNewWorktree.head"),
       checkoutInNewWorktreeElsewhere: t("desktop.sideView.checkoutInNewWorktree.elsewhere"),
+      lockWorktree: t("desktop.sideView.lockWorktree"),
+      unlockWorktree: t("desktop.sideView.unlockWorktree"),
+      mainWorktreeNotLocked: t("desktop.worktree.mainNotLocked"),
+      pruneWorktrees: t("desktop.sideView.pruneWorktrees"),
       // The application menu's words: the same command.
       viewReflog: t("desktop.menu.viewReflog"),
       resize: t("desktop.sideView.resize")
@@ -368,17 +379,16 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       ...(at === "" ? [] : [at]),
       entry.path
     ].join(" · ");
+    const lockedLabel = !entry.locked
+      ? ""
+      : entry.lockedReason === null
+        ? strings.locked
+        : l10n.t("desktop.worktree.lockedBecause", entry.lockedReason);
     const tooltip = [
       entry.path,
       l10n.t(main ? "desktop.worktree.main" : "desktop.worktree.linked"),
       ...(entry.bare ? [] : at === "" ? [] : [at]),
-      ...(entry.locked
-        ? [
-            entry.lockedReason === null
-              ? strings.locked
-              : l10n.t("desktop.worktree.lockedBecause", entry.lockedReason)
-          ]
-        : []),
+      ...(entry.locked ? [lockedLabel] : []),
       ...(entry.prunable
         ? [strings.prunable, ...(entry.prunableReason === null ? [] : [entry.prunableReason])]
         : [])
@@ -390,6 +400,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       label: entry.path.split("/").findLast((part) => part !== "") ?? entry.path,
       description,
       locked: entry.locked,
+      lockedLabel,
       prunable: entry.prunable,
       switchable: !entry.bare && !entry.prunable,
       elsewhere,
@@ -625,6 +636,29 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     if (entry !== null) await switchTo(entry);
   };
 
+  /** Ask git to change the worktrees through `change`, then list them again:
+   *  what the view shows is what git lists, whether it went through or not
+   *  (ADR-0030). */
+  const changeWorktrees = async (change: () => Promise<boolean>): Promise<void> => {
+    await change();
+    void readWorktrees();
+    await worktreesLanded();
+  };
+
+  /** Whether `entry` is the main worktree as listed last: never locked or
+   *  unlocked. */
+  const isMain = (entry: WorktreeEntry): boolean => worktrees?.[0] === entry;
+
+  /** Prune the prunable worktrees (#511) — none while none was listed last,
+   *  as the button that asks is greyed out then. */
+  const pruneWorktrees = async (): Promise<void> => {
+    const view = deps.worktrees;
+    if (view === null || !(worktrees ?? []).some((entry) => entry.prunable && !entry.locked)) {
+      return;
+    }
+    await changeWorktrees(() => view.prune());
+  };
+
   const worktreeActions: Record<
     SideViewWorktreeAction,
     (entry: WorktreeEntry) => PromiseLike<void> | void
@@ -635,7 +669,20 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     reveal: (entry) => {
       if (!entry.prunable) deps.worktrees?.reveal(entry.path);
     },
-    copyPath: (entry) => deps.clipboard.writeText(entry.path)
+    copyPath: (entry) => deps.clipboard.writeText(entry.path),
+    // The main worktree is neither locked nor unlocked, as the menu greys
+    // both out; nor is one locked already locked again, nor one not locked
+    // unlocked.
+    lock: async (entry) => {
+      const view = deps.worktrees;
+      if (view === null || isMain(entry) || entry.locked) return;
+      await changeWorktrees(() => view.lock(entry.path));
+    },
+    unlock: async (entry) => {
+      const view = deps.worktrees;
+      if (view === null || isMain(entry) || !entry.locked) return;
+      await changeWorktrees(() => view.unlock(entry.path));
+    }
   };
 
   // The Stash view keeps itself current while the page listens, as VS Code's
@@ -795,6 +842,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       }
       case "sideViewAddWorktree":
         await addWorktree(message.branch);
+        break;
+      case "sideViewPruneWorktrees":
+        await pruneWorktrees();
         break;
       case "sideViewResize":
         resizeSeq = Math.max(resizeSeq, message.seq);
