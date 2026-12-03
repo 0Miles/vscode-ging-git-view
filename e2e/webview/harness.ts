@@ -3,7 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 export const ROOT = path.resolve(__dirname, "../..");
 
@@ -81,6 +81,34 @@ export function posted(page: Page, command?: string): Promise<Record<string, unk
       ? harnessRequests
       : harnessRequests.filter((m) => m.command === wanted);
   }, command);
+}
+
+/** A test's details when it measures a scrollbar (#500): its tag sends it to
+ *  the project whose browser draws them (playwright.config.ts), and keeps it
+ *  out of the one whose browser does not. */
+export const DRAWS_SCROLLBARS = { tag: "@scrollbars" };
+
+/** How thick the desktop pages draw a scrollbar (#500), in px: VS Code's
+ *  webview scrollbar (`::-webkit-scrollbar` 10px in VS Code's webview
+ *  `index.html`). */
+export const DESKTOP_SCROLLBAR = 10;
+
+/** How much of `element` its scrollbars take, in px: along its foot and down
+ *  its side. Its box less its borders and what it has room for inside. */
+export function scrollbarsOf(element: Locator): Promise<{ foot: number; side: number }> {
+  return element.evaluate((el: HTMLElement) => {
+    const s = globalThis.getComputedStyle(el);
+    const [top, right, bottom, left] = [
+      s.borderTopWidth,
+      s.borderRightWidth,
+      s.borderBottomWidth,
+      s.borderLeftWidth
+    ].map(parseFloat);
+    return {
+      foot: el.offsetHeight - el.clientHeight - top - bottom,
+      side: el.offsetWidth - el.clientWidth - left - right
+    };
+  });
 }
 
 /** The repository the harness's graph shows. */

@@ -1,6 +1,14 @@
 import { expect, test } from "@playwright/test";
 
-import { desktopPage, hostSays, pageErrors, posted } from "./harness";
+import {
+  DESKTOP_SCROLLBAR,
+  desktopPage,
+  DRAWS_SCROLLBARS,
+  hostSays,
+  pageErrors,
+  posted,
+  scrollbarsOf
+} from "./harness";
 
 // The desktop window's own page (#393) in a real browser: the tab strip the
 // main process lays the Tabs' views out below — so it must be exactly
@@ -99,6 +107,66 @@ test("a Tab clicked, or its close button, is asked of the host", async ({ page }
   ]);
 });
 
+/** `count` Tabs with names too long for more than a few to fit side by side,
+ *  the `front`th (from 1) in front. */
+function manyTabs(count: number, front: number) {
+  return Array.from({ length: count }, (_, n) =>
+    tab(n + 1, `repository-${n + 1}-with-a-long-name`, n + 1 === front)
+  );
+}
+
+test(
+  "a strip of more Tabs than fit draws no scrollbar, and the wheel scrolls it along (#500)",
+  DRAWS_SCROLLBARS,
+  async ({ page }) => {
+    await hostSays(page, windowState(manyTabs(30, 1)));
+    const strip = page.locator("#tabStrip");
+    expect(await strip.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
+
+    // None under the Tabs, and none for the page beside the strip: the strip
+    // runs the window's whole width.
+    expect(await scrollbarsOf(strip)).toEqual({ foot: 0, side: 0 });
+    expect((await strip.boundingBox())!.width).toBe(page.viewportSize()!.width);
+
+    // Turned as most mice only turn, the wheel moves the strip along.
+    await strip.hover();
+    await page.mouse.wheel(0, 300);
+    await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  }
+);
+
+test("the Tab in front is scrolled into view whenever another comes to the front (#500)", async ({
+  page
+}) => {
+  const strip = page.locator("#tabStrip");
+  /** Whether the front Tab lies wholly inside the strip's visible width. */
+  const frontShown = () =>
+    page.evaluate(() => {
+      const { document } = globalThis;
+      const shown = document.getElementById("tabStrip")!.getBoundingClientRect();
+      const front = document.querySelector("#tabStrip .tab.focused")!.getBoundingClientRect();
+      return front.left >= shown.left && front.right <= shown.right;
+    });
+
+  // The last, then the first, then one in the middle: each lies out of view
+  // where the one before left the strip.
+  await hostSays(page, windowState(manyTabs(30, 30)));
+  expect(await frontShown()).toBe(true);
+  await hostSays(page, windowState(manyTabs(30, 1)));
+  expect(await frontShown()).toBe(true);
+  await hostSays(page, windowState(manyTabs(30, 17)));
+  expect(await frontShown()).toBe(true);
+
+  // Moved away from it, the strip stays where it was put while the same Tab
+  // stays in front: the host sends the strip again several times a second
+  // while a clone runs, and that must not pull it back.
+  await strip.evaluate((el) => {
+    el.scrollLeft = 0;
+  });
+  await hostSays(page, windowState(manyTabs(30, 17)));
+  expect(await strip.evaluate((el) => el.scrollLeft)).toBe(0);
+});
+
 const WELCOME = {
   recent: [
     { path: "/repos/beta", name: "beta", missing: false },
@@ -118,6 +186,23 @@ const WELCOME = {
     forget: "Remove from Recent"
   }
 };
+
+test(
+  "a Welcome page longer than the window scrolls on the desktop's thin scrollbar (#500)",
+  DRAWS_SCROLLBARS,
+  async ({ page }) => {
+    const recent = Array.from({ length: 60 }, (_, n) => ({
+      path: `/repos/r${n}`,
+      name: `r${n}`,
+      missing: false
+    }));
+    await hostSays(page, windowState([], null, { ...WELCOME, recent }));
+    const welcome = page.locator("#welcome");
+    expect(await welcome.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+
+    expect(await scrollbarsOf(welcome)).toEqual({ foot: 0, side: DESKTOP_SCROLLBAR });
+  }
+);
 
 test("the Welcome page offers its entries and the recent list, and asks the host for each", async ({
   page

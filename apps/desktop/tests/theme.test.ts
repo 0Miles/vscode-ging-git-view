@@ -57,4 +57,30 @@ describe("themeFor", () => {
       expect(missing).toEqual([]);
     }
   );
+
+  // The desktop pages' own scrollbars (#500) are drawn in these, as VS Code
+  // draws a webview's. Neither Modern theme sets them, so the values are the
+  // colour registry's defaults (VS Code 1.148.0, `scrollbarSlider.*`):
+  // #797979 / #646464 / #BFBFBF at 0.4 / 0.7 / 0.4 in dark, #646464 / #646464
+  // / #000000 at 0.4 / 0.7 / 0.6 in light, the alpha written as its byte.
+  it.each([
+    [
+      "dark",
+      {
+        "--vscode-scrollbarSlider-background": "#79797966",
+        "--vscode-scrollbarSlider-hoverBackground": "#646464b3",
+        "--vscode-scrollbarSlider-activeBackground": "#bfbfbf66"
+      }
+    ],
+    [
+      "light",
+      {
+        "--vscode-scrollbarSlider-background": "#64646466",
+        "--vscode-scrollbarSlider-hoverBackground": "#646464b3",
+        "--vscode-scrollbarSlider-activeBackground": "#00000099"
+      }
+    ]
+  ] as const)("gives the %s theme VS Code's scrollbar slider colours", (kind, sliders) => {
+    expect(themeFor(kind, "linux").variables).toMatchObject(sliders);
+  });
 });
