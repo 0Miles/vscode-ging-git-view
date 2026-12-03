@@ -1,4 +1,6 @@
 import * as fs from "node:fs";
+import * as http from "node:http";
+import type { AddressInfo, Socket } from "node:net";
 import * as path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -44,6 +46,52 @@ function service(dir: string, more: Partial<FileHistoryServiceDeps> = {}) {
     ...more
   });
   return Object.assign(made, { ran });
+}
+
+/**
+ * A clone of `source` without its trees (`--filter=tree:0`), its promised
+ * remote a server that takes a connection and never answers: `git log --raw`
+ * needs a commit's tree before it prints that commit, so it waits on the
+ * server for as long as it is let — a git that cannot finish a page however
+ * the event loop turns. `close` cuts what is still connected, so the fetch git
+ * left behind fails rather than hold the test, and removes the clone.
+ */
+async function neverFinishingRepo(source: string) {
+  const sockets = new Set<Socket>();
+  const server = http.createServer(() => {
+    /* never answered */
+  });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  // Read by the upload-pack the clone runs here, not by the clone.
+  git(["config", "uploadpack.allowFilter", "true"], source);
+  const parent = makeTempDir("ngg-test-");
+  const clone = path.join(parent, "treeless");
+  git(
+    [
+      "clone",
+      "-q",
+      "--no-checkout",
+      "--filter=tree:0",
+      // `file:///C:/…` on Windows, `file:///tmp/…` elsewhere.
+      `file://${source.startsWith("/") ? "" : "/"}${source.replace(/\\/g, "/")}`,
+      clone
+    ],
+    parent
+  );
+  git(["remote", "set-url", "origin", `http://127.0.0.1:${port}/repo.git`], clone);
+  return {
+    dir: clone,
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmrf(parent);
+    }
+  };
 }
 
 const subjects = (answer: { entries: { subject: string }[] } | null) =>
@@ -151,10 +199,18 @@ describe("createFileHistoryService", () => {
   });
 
   it("stops git and says so when a page takes too long", async () => {
-    const answer = await service(repo, { readMs: 0 }).open({ path: "f", start: null });
+    // A git that cannot finish: against a real git that can, a time limit of
+    // 0 is a race the read wins whenever git's output and exit are taken in
+    // before the timer (a loaded machine, CI).
+    const slow = await neverFinishingRepo(repo);
+    try {
+      const answer = await service(slow.dir, { readMs: 0 }).open({ path: "f", start: null });
 
-    expect(answer?.entries).toEqual([]);
-    expect(answer?.error).toMatch(/took longer/);
+      expect(answer?.entries).toEqual([]);
+      expect(answer?.error).toMatch(/took longer/);
+    } finally {
+      await slow.close();
+    }
   });
 
   it("tells a tracked file from an untracked or ignored one", async () => {
