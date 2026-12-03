@@ -181,6 +181,14 @@ function setUp() {
   return { shared, repos, open, logged, opened, revealed, copied };
 }
 
+/** A branch `feat` a commit ahead of `main` in `repo`: one the Branches view
+ *  lists, as it hides a branch merged into the default one. */
+function featAhead(repo: string): void {
+  git(["checkout", "-q", "-b", "feat"], repo);
+  git(["commit", "-q", "--allow-empty", "-m", "feat"], repo);
+  git(["checkout", "-q", "main"], repo);
+}
+
 /** A known repository's path whose folder is not there. */
 function goneFolder(): string {
   const parent = makeTempDir("ging-desktop-gone-");
@@ -487,6 +495,61 @@ describe("a graph instance", () => {
 
     expect(page.openedInNewTab).toEqual([linked]);
     expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.elsewhere)).toEqual([false, true]);
+  });
+
+  it.each([
+    ["the Worktrees view's Add Worktree…", null, ["feat"]],
+    ["the branch menu's Checkout in New Worktree…", "feat", []]
+  ])(
+    "adds a worktree from %s, then switches its Tab to it (#509)",
+    async (_entry, branch, picked) => {
+      const { repos, open } = setUp();
+      const main = repos[0];
+      featAhead(main);
+      const added = `${main}-feat`;
+      onTestFinished(() => rmrf(added));
+      const page = open(main);
+      await page.instance.sideView({ command: "sideViewReady" });
+      await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+      // The folder offered: beside the main worktree, named for the branch.
+      page.answers.replies.push(...picked, added);
+
+      await page.instance.sideView({ command: "sideViewAddWorktree", branch });
+
+      expect(page.asked.filter((call) => call[0] === "input")).toEqual([
+        ["input", expect.objectContaining({ value: added })]
+      ]);
+      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, added]);
+      expect(page.switched).toEqual([added]);
+      expect(
+        cp
+          .execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: added })
+          .toString()
+          .trim()
+      ).toBe("feat");
+      expect(page.asked.filter((call) => call[0] === "showError")).toEqual([]);
+    }
+  );
+
+  it("switches nowhere when adding a worktree fails, saying git's line (#509)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    featAhead(main);
+    const target = `${main}-feat`;
+    onTestFinished(() => rmrf(target));
+    // Where git keeps its worktrees is a file: it cannot add one.
+    fs.writeFileSync(path.join(main, ".git", "worktrees"), "");
+    const page = open(main);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+    page.answers.replies.push(target);
+
+    await page.instance.sideView({ command: "sideViewAddWorktree", branch: "feat" });
+
+    expect(page.switched).toEqual([]);
+    expect(page.asked.filter((call) => call[0] === "showError")).toEqual([
+      ["showError", expect.stringMatching(/^Unable to add worktree: \S/)]
+    ]);
   });
 
   it("shows its own worktree alone in a standalone worktree Tab: no Worktrees view, nothing to switch to (#516)", async () => {

@@ -41,14 +41,17 @@ const REPO = "/repos/alpha";
 const DAY = 86_400;
 const NOW_SEC = 1_000 * DAY;
 
-function facts(filter: string[] = []): BranchFactsResult {
+function facts(
+  filter: string[] = [],
+  checkedOutElsewhere: Record<string, string> = {}
+): BranchFactsResult {
   return {
     branches: ["main", "old", "done", "remotes/origin/main"],
     head: "main",
     isRepo: true,
     defaultBranch: "main",
     dates: { old: NOW_SEC - 40 * DAY },
-    checkedOutElsewhere: {},
+    checkedOutElsewhere,
     filter,
     merged: { matched: new Set(["done"]), hidable: new Set(["done"]) },
     inactive: { matched: new Set(["old"]), hidable: new Set(["old"]) },
@@ -138,8 +141,15 @@ function setUp(
     worktrees = [worktree(REPO, { branch: "main" })],
     unusable = {},
     elsewhere = new Set<string>(),
-    standalone = false
+    standalone = false,
+    checkedOutElsewhere = {},
+    adds = () => null
   }: {
+    /** Branches another worktree has checked out, with its path. */
+    checkedOutElsewhere?: Record<string, string>;
+    /** What adding a worktree on a branch (null: one asked for) makes: the
+     *  worktree listed from then on, or null for none. */
+    adds?: (branch: string | null) => WorktreeEntry | null;
     /** What listing the repository's worktrees answers. */
     worktrees?: WorktreeEntry[];
     /** The worktrees, by path, another Tab shows (#516). */
@@ -184,8 +194,10 @@ function setUp(
   const openedInNewTab: string[] = [];
   const revealed: string[] = [];
   const listings: (readonly WorktreeEntry[])[] = [];
+  /** The branches each add was asked on (#509). */
+  const addAsked: (string | null)[] = [];
   const reads = vi.fn(async (_repo: string, _opts?: { hard?: boolean }) =>
-    facts(filterStore.get(REPO))
+    facts(filterStore.get(REPO), checkedOutElsewhere)
   );
   /** The app's column layout, over storage kept in memory. */
   const layoutStorage = fakeStorage();
@@ -294,7 +306,14 @@ function setUp(
           openInNewTab: async (target) => void openedInNewTab.push(target),
           shownElsewhere: (target) => elsewhere.has(target),
           reveal: (target) => void revealed.push(target),
-          listed: (entries) => void listings.push(entries)
+          listed: (entries) => void listings.push(entries),
+          add: async (branch) => {
+            addAsked.push(branch);
+            const entry = adds(branch);
+            if (entry === null) return null;
+            worktrees.push(entry);
+            return entry.path;
+          }
         },
     formatDate: (unixSec) => `date ${unixSec}`,
     logger: { logError: (line) => told.push(`ERROR: ${line}`) },
@@ -334,6 +353,7 @@ function setUp(
     openedInNewTab,
     revealed,
     listings,
+    addAsked,
     nextStashList: () => stashClient!.nextStashList(),
     holdNextStashList: () => stashClient!.holdNextStashList()
   };
@@ -880,6 +900,112 @@ describe("the desktop Worktrees view's host half", () => {
     expect(sent.at(-1)).toMatchObject({ worktrees: null, worktreesShown: false });
     expect(listings).toEqual([]);
     expect(await views.switchWorktree(LINKED)).toBe("refused");
+  });
+
+  describe("adding a worktree (#509)", () => {
+    const ADDED = "/repos/alpha-new";
+    const added = (branch: string | null) => worktree(ADDED, { branch: branch ?? "picked" });
+
+    it("adds one asked for, then switches the Tab to it once listed", async () => {
+      const { views, sent, settled, switched, addAsked, listings } = setUp(
+        {},
+        { worktrees: listed(), adds: added }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await settled();
+      await listedState(sent);
+
+      await views.receive({ command: "sideViewAddWorktree", branch: null });
+
+      expect(addAsked).toEqual([null]);
+      // Listed first, so it is one the Tab may switch to.
+      expect(listings.at(-1)?.map((entry) => entry.path)).toContain(ADDED);
+      expect(sent.at(-1)?.worktrees?.map((row) => row.path)).toContain(ADDED);
+      expect(switched).toEqual([ADDED]);
+    });
+
+    it.each(["old", "remotes/origin/main"])(
+      "adds one on %s, a branch listed, then switches to it",
+      async (branch) => {
+        const { views, settled, switched, addAsked } = setUp(
+          {},
+          { worktrees: listed(), adds: added }
+        );
+        await views.receive({ command: "sideViewReady" });
+        await settled();
+
+        await views.receive({ command: "sideViewAddWorktree", branch });
+
+        expect(addAsked).toEqual([branch]);
+        expect(switched).toEqual([ADDED]);
+      }
+    );
+
+    it.each([
+      ["HEAD", "main"],
+      ["a branch another worktree has", "done"],
+      ["a branch not listed", "nope"]
+    ])("adds none on %s", async (_case, branch) => {
+      const { views, settled, switched, addAsked } = setUp(
+        {},
+        { worktrees: listed(), adds: added, checkedOutElsewhere: { done: LINKED } }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await settled();
+
+      await views.receive({ command: "sideViewAddWorktree", branch });
+
+      expect(addAsked).toEqual([]);
+      expect(switched).toEqual([]);
+    });
+
+    it("does not switch when none was added", async () => {
+      const { views, settled, switched, addAsked } = setUp(
+        {},
+        { worktrees: listed(), adds: () => null }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await settled();
+
+      await views.receive({ command: "sideViewAddWorktree", branch: "old" });
+
+      expect(addAsked).toEqual(["old"]);
+      expect(switched).toEqual([]);
+    });
+
+    it("adds none in a standalone worktree Tab (#516)", async () => {
+      const { views, settled, switched, addAsked } = setUp(
+        {},
+        { standalone: true, worktrees: listed(), adds: added }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await settled();
+
+      await views.receive({ command: "sideViewAddWorktree", branch: null });
+
+      expect(addAsked).toEqual([]);
+      expect(switched).toEqual([]);
+    });
+
+    it("words both entries, and why the branch menu's is greyed out", async () => {
+      const { views, settled } = setUp({}, { worktrees: listed() });
+      await views.receive({ command: "sideViewReady" });
+      const { strings } = await settled();
+
+      expect(strings).toMatchObject({
+        addWorktree: "desktop.sideView.addWorktree",
+        checkoutInNewWorktree: "desktop.sideView.checkoutInNewWorktree",
+        checkoutInNewWorktreeHead: "desktop.sideView.checkoutInNewWorktree.head",
+        checkoutInNewWorktreeElsewhere: "desktop.sideView.checkoutInNewWorktree.elsewhere"
+      });
+    });
+
+    it("takes the page's ask only well formed", () => {
+      expect(isSideViewRequest({ command: "sideViewAddWorktree", branch: null })).toBe(true);
+      expect(isSideViewRequest({ command: "sideViewAddWorktree", branch: "old" })).toBe(true);
+      expect(isSideViewRequest({ command: "sideViewAddWorktree", branch: 1 })).toBe(false);
+      expect(isSideViewRequest({ command: "sideViewAddWorktree" })).toBe(false);
+    });
   });
 
   it("switches for the graph's own ask, as for the view's", async () => {

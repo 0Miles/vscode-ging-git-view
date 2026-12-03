@@ -160,6 +160,14 @@ export type SideViewStrings = {
   alreadyInThisTab: string;
   locked: string;
   prunable: string;
+  /** The Worktrees view's Add Worktree… (#509). */
+  addWorktree: string;
+  /** The branch menu's Checkout in New Worktree… (#509), and why it is
+   *  greyed out: on HEAD, and on a branch another worktree has checked out —
+   *  that worktree's path is written after it. */
+  checkoutInNewWorktree: string;
+  checkoutInNewWorktreeHead: string;
+  checkoutInNewWorktreeElsewhere: string;
 };
 
 /** Host → page: every view, whole each time. `null` for a view whose read has
@@ -219,8 +227,9 @@ export type SideViewRemoteAction = "fetch" | "editUrl" | "rename" | "remove" | "
 
 /** What the Worktrees view asks of one worktree it lists (#506): switch the
  *  Tab to it, open it in a Tab of its own (#516), show its folder in the
- *  system's file manager, copy its path. Later actions (#509–#511) join this
- *  list. */
+ *  system's file manager, copy its path. Later actions on one listed worktree
+ *  (#510, #511) join this list; adding one is `sideViewAddWorktree` (#509),
+ *  which names no worktree. */
 export type SideViewWorktreeAction = "switch" | "openInNewTab" | "reveal" | "copyPath";
 
 /** Page → host. */
@@ -255,6 +264,12 @@ export type SideViewRequest =
   /** Run `action` on the worktree listed at `path`. The host acts only on a
    *  worktree it listed last: any other path is nothing it does. */
   | { command: "sideViewWorktree"; action: SideViewWorktreeAction; path: string }
+  /** Add a worktree (#509): on `branch`, a branch as the Branches view lists
+   *  it (the branch menu's Checkout in New Worktree…), or — null — one the
+   *  host asks for (the Worktrees view's Add Worktree…). The host takes
+   *  `branch` only as a branch it listed last, neither HEAD nor checked out
+   *  by another worktree. */
+  | { command: "sideViewAddWorktree"; branch: string | null }
   /** The user left the column `width` wide (#459): the app's, from now on.
    *  `seq` counts the page's resizes, from 1 at each load. */
   | { command: "sideViewResize"; width: number; seq: number };
@@ -386,6 +401,8 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
         typeof data.action === "string" &&
         WORKTREE_ACTIONS.includes(data.action)
       );
+    case "sideViewAddWorktree":
+      return data.branch === null || typeof data.branch === "string";
     default:
       return false;
   }
