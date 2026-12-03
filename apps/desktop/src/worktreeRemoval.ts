@@ -14,7 +14,7 @@ import type {
   WorktreeRemovalOutcome,
   WorktreeRemovalRequest
 } from "@ging/core/extension/worktreeRemoval";
-import type { HostLogger } from "@ging/core/host/ports";
+import type { HostLogger, L10n } from "@ging/core/host/ports";
 
 import type { Tab } from "./tabs";
 import type { TabContent, TabPageLike, TabWindow } from "./tabWindow";
@@ -33,6 +33,7 @@ export type WorktreeRemoverDeps<V, P extends TabPageLike> = {
   refresh(tab: Tab<TabContent<V, P>>): void;
   /** Show `folder` in the system's file manager. */
   reveal(folder: string): void;
+  l10n: L10n;
   logger: Pick<HostLogger, "log" | "logError">;
 };
 
@@ -41,9 +42,10 @@ export type WorktreeRemover = {
    * Remove `worktree`, a linked worktree of the repository Tab `id` is on, as
    * its Worktrees view listed it, git run in `main` — the main worktree as
    * listed. `signal` aborts once the page that asked is gone. Resolves to
-   * what came of it, or null when it was not started: no such Tab, or the
+   * what came of it, or null when it was not started: no such Tab; the
    * Tab showing the worktree waits for an answer, which letting go of it
-   * would drop.
+   * would drop; or — the Tab's own worktree — another Tab shows the main
+   * worktree it would go back to, which is said.
    */
   remove(
     id: number,
@@ -90,6 +92,22 @@ export function createWorktreeRemover<V, P extends TabPageLike>(
           return now.showError(message, ...actions);
         }
       };
+      /** The Tab's own worktree, with another Tab on the main worktree: it
+       *  cannot go back there (a working tree is in one Tab at a time), so
+       *  nothing is removed — said in the Tab that asked. */
+      const mainHeldElsewhere = () => {
+        const shownMain = window.resolve(main);
+        if (
+          !current ||
+          !window.tabs.list().some((t) => t !== tab && t.content.worktree === shownMain)
+        ) {
+          return false;
+        }
+        deps.logger.log(`worktree.remove: ${shownMain} is shown in another Tab, ${worktree} kept`);
+        void prompts.showError(deps.l10n.t("desktop.worktree.cannotRemove.mainElsewhere"));
+        return true;
+      };
+      if (mainHeldElsewhere()) return null;
       /** The standalone worktree Tab closed to let go of the worktree. */
       let closed: { repository: string } | null = null;
       return deps.removal.remove({
@@ -99,6 +117,8 @@ export function createWorktreeRemover<V, P extends TabPageLike>(
         leaving: { switchBack: current, closeTab: holder() !== null },
         signal,
         release: async () => {
+          // Opened there while the user was asked.
+          if (mainHeldElsewhere()) return false;
           if (current && !(await window.switchWorktree(tab.id, window.resolve(main)))) {
             deps.logger.log(
               `worktree.remove: the Tab on ${worktree} stayed there, nothing removed`

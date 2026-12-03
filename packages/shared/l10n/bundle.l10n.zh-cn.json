@@ -667,6 +667,7 @@
   "desktop.worktree.cannotRemove.main": "主 worktree 无法移除",
   "desktop.worktree.cannotRemove.locked": "已锁定：先解除锁定才能移除",
   "desktop.worktree.cannotRemove.asking": "打开它的标签页正在等待你回答",
+  "desktop.worktree.cannotRemove.mainElsewhere": "主 worktree 在其他标签页中打开：先关闭那个标签页，才能在这里切回去",
   "desktop.worktree.cannotRemove.noMain": "这个标签页没有主 worktree 可以切回",
   "worktree.remove.confirm": "要移除 worktree {0} 吗？",
   "worktree.remove.confirmDetail": "它的文件夹及其中的所有内容都会被删除，包括 Git 忽略的文件。",

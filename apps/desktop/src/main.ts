@@ -893,6 +893,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       asking: (tab) => tab.content.page.asking,
       refresh: (tab) => tab.content.page.instance?.refresh(),
       reveal: (folder) => host.os.showItemInFolder(path.normalize(folder)),
+      l10n: host.l10n,
       logger
     });
 

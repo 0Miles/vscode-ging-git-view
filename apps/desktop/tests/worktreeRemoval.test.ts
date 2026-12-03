@@ -152,6 +152,7 @@ function setUp() {
     asking: (tab) => tab.content.page.asking,
     refresh: (tab) => void tab.content.page.refreshes++,
     reveal: () => {},
+    l10n: { t: (key: string, ...args: unknown[]) => [key, ...args].join("|") },
     logger: {
       log: (line) => logged.push(line),
       logError: (line) => logged.push(`ERROR ${line}`)
@@ -240,8 +241,9 @@ describe("removing a worktree from a repository's Tab", () => {
     answer("worktree.remove.action");
 
     expect(await remover.remove(tab.id, linked, main, signal())).toBe("failed");
-    // Opened in turn, as the Tabs' opens are: settled once this one is.
-    await window.openRepo(main);
+    // Opened in turn, as the Tabs' opens are: settled once this one is,
+    // which — the Tab already there — focuses nothing either.
+    await window.openStandalone(linked, main, { background: true });
 
     expect(shown()).toEqual([
       { shows: main, focused: true, standalone: false },
@@ -266,6 +268,48 @@ describe("removing a worktree from a repository's Tab", () => {
 
     expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
     expect(asked.at(-1)).toMatchObject({ page: main, kind: "showError" });
+  });
+
+  it("removes nothing, saying why in the Tab that asked, while the main worktree it would go back to is open in another Tab", async () => {
+    const { main, linked, window, remover, asked, shown } = setUp();
+    const tab = await window.openRepo(linked);
+    await window.openStandalone(main, main);
+    window.tabs.focus(tab.id);
+
+    expect(await remover.remove(tab.id, linked, main, signal())).toBeNull();
+
+    expect(asked).toEqual([
+      {
+        page: linked,
+        kind: "showError",
+        message: "desktop.worktree.cannotRemove.mainElsewhere"
+      }
+    ]);
+    expect(shown()).toEqual([
+      { shows: linked, focused: true, standalone: false },
+      { shows: main, focused: false, standalone: true }
+    ]);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+    expect(fs.existsSync(linked)).toBe(true);
+  });
+
+  it("removes nothing, saying why, when the main worktree is opened in another Tab while the user is asked", async () => {
+    const { main, linked, window, remover, asked, shown, answer, onAsk } = setUp();
+    const tab = await window.openRepo(linked);
+    onAsk(() => void window.openStandalone(main, main, { background: true }));
+    answer("worktree.remove.action");
+
+    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+
+    expect(asked.map(({ kind, message }) => [kind, message])).toEqual([
+      ["choose", `worktree.remove.confirm|${linked}`],
+      ["showError", "desktop.worktree.cannotRemove.mainElsewhere"]
+    ]);
+    expect(shown()).toEqual([
+      { shows: linked, focused: true, standalone: false },
+      { shows: main, focused: false, standalone: true }
+    ]);
+    expect(worktreePaths(main)).toEqual([main, linked]);
   });
 
   it("stops what watched the worktree before git runs, even when disposing of what showed it throws", async () => {

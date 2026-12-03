@@ -339,7 +339,8 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
    *  now, or null when it can (#510): the main worktree; a locked one, git
    *  refusing it; one whose Tab waits for an answer, which closing or
    *  switching that Tab would drop; the Tab's own when there is no main
-   *  working tree to go back to. */
+   *  working tree to go back to, or when another Tab shows it — a working
+   *  tree is in one Tab at a time, so this one could not go back to it. */
   const removeRefused = (
     listed: readonly WorktreeEntry[],
     at: number,
@@ -353,6 +354,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     }
     if (entry.path === current && (listed[0]?.bare ?? true)) {
       return l10n.t("desktop.worktree.cannotRemove.noMain");
+    }
+    if (entry.path === current && deps.worktrees?.shownElsewhere(listed[0].path) === true) {
+      return l10n.t("desktop.worktree.cannotRemove.mainElsewhere");
     }
     return null;
   };

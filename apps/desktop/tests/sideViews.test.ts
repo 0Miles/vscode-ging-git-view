@@ -957,6 +957,34 @@ describe("the desktop Worktrees view's host half", () => {
     expect(removed).toEqual([[OTHER, BARE]]);
   });
 
+  it("offers no Remove on the Tab's own worktree while the main worktree is open in another Tab (#510)", async () => {
+    const MAIN = "/repos/alpha-main";
+    const OTHER = "/repos/alpha-other";
+    const { views, sent, removed } = setUp(
+      {},
+      {
+        worktrees: [
+          worktree(MAIN, { branch: "main" }),
+          worktree(REPO, { branch: "x" }),
+          worktree(OTHER, { branch: "y" })
+        ],
+        elsewhere: new Set([MAIN])
+      }
+    );
+    await views.receive({ command: "sideViewReady" });
+    await listedState(sent);
+
+    expect(sent.at(-1)?.worktrees?.map((w) => [w.path, w.removeRefused])).toEqual([
+      [MAIN, "desktop.worktree.cannotRemove.main"],
+      [REPO, "desktop.worktree.cannotRemove.mainElsewhere"],
+      // Another worktree goes without this Tab leaving its own.
+      [OTHER, null]
+    ]);
+    await views.receive({ command: "sideViewWorktree", action: "remove", path: REPO });
+    await views.receive({ command: "sideViewWorktree", action: "remove", path: OTHER });
+    expect(removed).toEqual([[OTHER, MAIN]]);
+  });
+
   it("switches for the graph's own ask, as for the view's", async () => {
     const { views, sent, switched } = setUp({}, { worktrees: listed() });
     await views.receive({ command: "sideViewReady" });

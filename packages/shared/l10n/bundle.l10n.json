@@ -667,6 +667,7 @@
   "desktop.worktree.cannotRemove.main": "The main worktree cannot be removed",
   "desktop.worktree.cannotRemove.locked": "Locked: unlock it before removing it",
   "desktop.worktree.cannotRemove.asking": "The Tab it is open in is waiting for your answer",
+  "desktop.worktree.cannotRemove.mainElsewhere": "The main worktree is open in another Tab: close that Tab to go back to it here",
   "desktop.worktree.cannotRemove.noMain": "This Tab has no main worktree to go back to",
   "worktree.remove.confirm": "Remove the worktree {0}?",
   "worktree.remove.confirmDetail": "Its folder is deleted with everything in it, including the files Git ignores.",
