@@ -202,8 +202,12 @@ test("a branch another worktree has checked out wears the worktree icon in the g
   // one waits out its timeout. `capturePage` copies the page's own surface,
   // which the window's opacity does not touch. Each image is read back too: a
   // pixel of the graph's empty area is the theme's editor background, so the
-  // file shows that theme and not the frame before the switch.
-  const editorBackground = { dark: "1f1f1f", light: "ffffff" } as const;
+  // file shows that theme and not the frame before the switch. Within a few
+  // levels of it, not exactly: macOS converts the capture to the display's
+  // colour profile (#1f1f1f reads back #202020 there).
+  const editorBackground = { dark: [0x1f, 0x1f, 0x1f], light: [0xff, 0xff, 0xff] } as const;
+  const isBackground = (kind: "dark" | "light", rgb: number[]) =>
+    rgb.every((c, i) => Math.abs(c - editorBackground[kind][i]) <= 8);
   const capture = () =>
     app!.evaluate(async ({ webContents }, url) => {
       const contents = webContents.getAllWebContents().find((wc) => wc.getURL() === url)!;
@@ -213,7 +217,7 @@ test("a branch another worktree has checked out wears the worktree icon in the g
       const [b, g, r] = image.crop({ x: width - 8, y: height - 8, width: 1, height: 1 }).toBitmap();
       return {
         png: image.toPNG().toString("base64"),
-        corner: [r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("")
+        corner: [r, g, b]
       };
     }, page.url());
   const shoot = async (kind: "dark" | "light") => {
@@ -222,7 +226,11 @@ test("a branch another worktree has checked out wears the worktree icon in the g
     }, kind);
     await expect(page.locator("body")).toContainClass(`vscode-${kind}`);
     let shot = await capture();
-    await expect.poll(async () => (shot = await capture()).corner).toBe(editorBackground[kind]);
+    await expect
+      .poll(async () => isBackground(kind, (shot = await capture()).corner), {
+        message: `the ${kind} capture shows the ${kind} editor background`
+      })
+      .toBe(true);
     writeFileSync(
       test.info().outputPath(`worktree-branch-${kind}.png`),
       Buffer.from(shot.png, "base64")
