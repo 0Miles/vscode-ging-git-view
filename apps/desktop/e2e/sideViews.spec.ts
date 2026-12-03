@@ -160,6 +160,52 @@ test("Search Branches filters the graph by the branches checked in the page's pr
   expect(logged).not.toMatch(/ERROR:|"reportError"/);
 });
 
+test("a branch another worktree has checked out wears the worktree icon in the graph and the Branches view, its path in the tooltip (#508)", async () => {
+  git("worktree", "add", path.join(scratch, "feature-wt"), "feature");
+  const page = await launchOnRepo();
+  await showInactive(page);
+  // The codicon `worktree` glyph (@vscode/codicons src/icons/worktree.svg),
+  // and the Octicons `git-branch` one.
+  const worktreeGlyph = /^M12\.854 14\.8542L14\.854 12\.8542/;
+  const branchGlyph = /^M9\.5 3\.25a2\.25 2\.25 0 1 1 3 2\.122V6/;
+  const tooltip = /^Checked out in another worktree: .*feature-wt$/;
+
+  const chip = (name: string) => page.locator(`#commitTable .gitRef.head[data-name="${name}"]`);
+  await expect(chip("feature").locator(":scope > svg path")).toHaveAttribute("d", worktreeGlyph);
+  await expect(chip("feature")).toHaveAttribute("title", tooltip);
+  await expect(chip("feature")).not.toContainClass("active");
+  // The head's marking is as it was: active, the branch icon, no such tooltip.
+  await expect(chip("main")).toContainClass("active");
+  await expect(chip("main").locator(":scope > svg path")).toHaveAttribute("d", branchGlyph);
+  await expect(chip("main")).not.toHaveAttribute("title");
+
+  await expect(branchRow(page, "feature").locator(".sideViewIcon svg path")).toHaveAttribute(
+    "d",
+    worktreeGlyph
+  );
+  await expect(branchRow(page, "feature")).toHaveAttribute(
+    "title",
+    /^feature\nChecked out in another worktree: .*feature-wt$/
+  );
+  await expect(branchRow(page, "main").locator(".sideViewIcon svg path")).not.toHaveAttribute(
+    "d",
+    worktreeGlyph
+  );
+  await expect(branchRow(page, "main")).toHaveAttribute("title", "main");
+
+  // Both themes, as the system's switch reaches the app, kept with the run.
+  for (const kind of ["dark", "light"] as const) {
+    await app!.evaluate(({ nativeTheme }, source) => {
+      nativeTheme.themeSource = source;
+    }, kind);
+    await expect(page.locator("body")).toContainClass(`vscode-${kind}`);
+    await page.screenshot({ path: test.info().outputPath(`worktree-branch-${kind}.png`) });
+  }
+
+  const logged = await closeAndReadLog();
+  expect(logged).not.toMatch(/ERROR:|"reportError"/);
+});
+
 test("the View menu's Side Views hides the column, and the app opens it as it was left, hidden or as wide (#459)", async () => {
   let page = await launchOnRepo();
   const column = page.locator("#sideViews");

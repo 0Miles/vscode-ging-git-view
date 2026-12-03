@@ -5,6 +5,7 @@ import {
   batchNoTargetsMessage,
   resolveSideViewToggle,
   sideViewBranchRoots,
+  sideViewBranchTooltip,
   sideViewSearchGroups
 } from "@ging/core/extension/branchSideView";
 import type { BranchTreeLeaf, BranchTreeNode } from "@ging/shared/backend/utils/branchTree";
@@ -202,5 +203,35 @@ describe("batchNoTargetsMessage", () => {
         { ref: "also", reason: "checkedOutElsewhere" }
       ])
     ).toBe("branchView.batch.noTargets dialog.batch.skippedCheckedOutElsewhere|held, also");
+  });
+});
+
+describe("sideViewBranchTooltip", () => {
+  const l10n = { t: (key: string, ...args: unknown[]) => [key, ...args].join("|") };
+  const leafOf = (branch: string, more: Partial<BranchFactsResult> = {}) =>
+    leaves(sideViewBranchRoots(facts(more), showBoth, [])).find((l) => l.branch === branch)!;
+
+  it("is the ref alone for a branch with nothing more to say", () => {
+    expect(sideViewBranchTooltip(l10n, leafOf("work"), "main")).toBe("work");
+  });
+
+  it("says what a merged branch was merged into", () => {
+    expect(sideViewBranchTooltip(l10n, leafOf("done"), "main")).toBe(
+      "done\nbranchView.mergedInto|main"
+    );
+    // No default branch, nothing to name it merged into.
+    expect(sideViewBranchTooltip(l10n, leafOf("done"), null)).toBe("done");
+  });
+
+  it("names the other worktree that has the branch checked out", () => {
+    const elsewhere = { checkedOutElsewhere: { work: "/wt/work", done: "/wt/done" } };
+    expect(sideViewBranchTooltip(l10n, leafOf("work", elsewhere), "main")).toBe(
+      "work\nbranchView.checkedOutElsewhere|/wt/work"
+    );
+    expect(sideViewBranchTooltip(l10n, leafOf("done", elsewhere), "main")).toBe(
+      "done\nbranchView.mergedInto|main\nbranchView.checkedOutElsewhere|/wt/done"
+    );
+    // This worktree's own branch is the head, never another worktree's.
+    expect(sideViewBranchTooltip(l10n, leafOf("main", elsewhere), "main")).toBe("main");
   });
 });

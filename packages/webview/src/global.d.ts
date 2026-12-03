@@ -219,6 +219,9 @@ declare global {
     gitBranchHead: string | null;
     // Optional: absent in states saved before merged branches were dimmed.
     dimmedBranches?: string[];
+    // Optional: absent in states saved before worktree-held branches were
+    // marked (#508).
+    checkedOutElsewhere?: Record<string, string>;
     // Optional: absent in states saved by versions that didn't persist remotes.
     remotes?: string[];
     pushDefault?: string | null;

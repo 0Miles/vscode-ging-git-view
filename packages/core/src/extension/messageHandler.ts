@@ -473,6 +473,9 @@ export function registerMessageHandlers(
         // Only the merged half of `hidable` reaches the graph: inactivity is a
         // side-view noise-reduction concept, and the graph hides nothing.
         dimmedBranches: [...facts.merged.hidable],
+        // Which other worktree holds a branch: its chip wears the worktree icon
+        // (#508). A copy, so the facts snapshot is never what is sent away.
+        checkedOutElsewhere: { ...facts.checkedOutElsewhere },
         // The candidate set does carry inactive branches, but purely to gate one
         // context-menu item — the graph still neither dims nor hides them
         // (ADR-0017).

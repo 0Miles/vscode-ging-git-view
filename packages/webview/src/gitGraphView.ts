@@ -530,6 +530,11 @@ class GitGraphView {
   // is how the graph comes to know about inactive branches without expressing
   // them anywhere (ADR-0017).
   private cleanupCandidateRefs = new Set<string>();
+  // Local branch → the path of the other worktree that has it checked out, as
+  // the host read it (#508). Its chip wears the worktree icon and names that
+  // path in its tooltip. Never this worktree's own head: the host leaves it
+  // out, and the head keeps its own `.active` marking.
+  private checkedOutElsewhere: Record<string, string> = {};
   private currentRepo!: string;
   // The last branch-deletion request, so a failed non-force delete can offer a
   // one-click force delete.
@@ -839,7 +844,10 @@ class GitGraphView {
           prevState.currentBranches ?? [],
           // Restore the dimmed set too: without it the saved commits render
           // undimmed until the next load resolves, a visible flash.
-          prevState.dimmedBranches ?? []
+          prevState.dimmedBranches ?? [],
+          [],
+          // And the worktree marks, for the same flash.
+          prevState.checkedOutElsewhere ?? {}
         );
         this.loadCommits(
           prevState.commits,
@@ -1609,7 +1617,8 @@ class GitGraphView {
     isRepo: boolean,
     filter: string[],
     dimmedBranches: string[] = [],
-    cleanupCandidates: string[] = []
+    cleanupCandidates: string[] = [],
+    checkedOutElsewhere: Record<string, string> = {}
   ) {
     // The callback runs whichever way this leaves, as {@link loadCommits}'s
     // does: a throw that skipped it would leave the busy claim up and
@@ -1632,7 +1641,9 @@ class GitGraphView {
       // item is offered, so a stale set has nothing to flash and self-corrects
       // on the next load.
       this.cleanupCandidateRefs = new Set(cleanupCandidates.map(displayRef));
-      const dimmedUnchanged = arraysEqual(this.dimmedBranches, dimmedBranches, (a, b) => a === b);
+      const dimmedUnchanged =
+        arraysEqual(this.dimmedBranches, dimmedBranches, (a, b) => a === b) &&
+        recordsEqual(this.checkedOutElsewhere, checkedOutElsewhere);
       const branchesUnchanged =
         arraysEqual(this.gitBranches, branchOptions, (a, b) => a === b) &&
         this.gitBranchHead === branchHead;
@@ -1642,6 +1653,7 @@ class GitGraphView {
       this.gitBranches = branchOptions;
       this.gitBranchHead = branchHead;
       this.dimmedBranches = dimmedBranches;
+      this.checkedOutElsewhere = checkedOutElsewhere;
       this.updateRepoTitle();
       // The branch filter is owned by the extension host (the Branches
       // side-view); apply whatever it resolved for this repo. An empty list
@@ -2307,6 +2319,7 @@ class GitGraphView {
       gitBranches: this.gitBranches,
       gitBranchHead: this.gitBranchHead,
       dimmedBranches: this.dimmedBranches,
+      checkedOutElsewhere: this.checkedOutElsewhere,
       remotes: this.remotes,
       pushDefault: this.pushDefault,
       commits: this.commits,
@@ -2666,6 +2679,10 @@ class GitGraphView {
     // remote chips would silently never match and never dim.
     const dimmedRefs = new Set(this.dimmedBranches.map(displayRef));
     const isDimmedRef = (name: string) => dimmedRefs.has(name);
+    // The other worktree holding a local branch, or null. Own keys only: a
+    // branch named `toString` must not read what every object inherits.
+    const otherWorktreeOf = (name: string): string | null =>
+      Object.hasOwn(this.checkedOutElsewhere, name) ? this.checkedOutElsewhere[name] : null;
     // A bare `<span class="gitRef …">`; `dataName`/`label` are pre-escaped.
     const refSpan = (
       type: string,
@@ -2742,14 +2759,24 @@ class GitGraphView {
               "</span>";
           }
         }
+        // A branch another worktree has checked out wears the worktree icon in
+        // place of the branch icon, and names that worktree in its tooltip
+        // (#508). Only the icon: the head's `.active` stays the head's alone.
+        const otherWorktree = head.active ? null : otherWorktreeOf(head.name);
         const headHtml =
           '<span class="gitRef head' +
           (head.active ? " active" : "") +
           (isDimmedRef(head.name) ? " dimmedRef" : "") +
           '" tabindex="-1" data-name="' +
           escapeHtml(head.name) +
-          '">' +
-          svgIcons.branch +
+          '"' +
+          (otherWorktree === null
+            ? ""
+            : ' title="' +
+              escapeHtml(fillTemplate(l10n.tooltipCheckedOutElsewhere, otherWorktree)) +
+              '"') +
+          ">" +
+          (otherWorktree === null ? svgIcons.branch : svgIcons.worktree) +
           '<span class="gitRefName">' +
           escapeHtml(head.name) +
           "</span>" +
@@ -3939,6 +3966,7 @@ class GitGraphView {
     this.gitBranches = [];
     this.gitBranchHead = null;
     this.dimmedBranches = [];
+    this.checkedOutElsewhere = {};
     this.setCurrentBranches(null);
     this.invalidateBranchSearchIndex();
     this.saveState();
@@ -9633,7 +9661,8 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
         msg.isRepo,
         msg.filter,
         msg.dimmedBranches ?? [],
-        msg.cleanupCandidates ?? []
+        msg.cleanupCandidates ?? [],
+        msg.checkedOutElsewhere ?? {}
       );
       break;
     case "setBranchFilter":
@@ -9830,6 +9859,15 @@ function refreshGraphOrDisplayError(status: GitCommandStatus, errorMessage: stri
     // manual refresh. (Harmless for non-operation failures — state is unchanged.)
     raiseAnswerError(errorMessage, status, () => gitGraph.refresh(false));
   }
+}
+
+/** Whether two string records hold the same keys with the same values. */
+function recordsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key])
+  );
 }
 
 /** A failure header, followed — when the host found another worktree holding

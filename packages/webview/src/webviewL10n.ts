@@ -374,6 +374,9 @@ export function getWebviewLocalizedStrings(t: Translate) {
     tooltipCommitNodeHead: t("tooltip.commitNode.head"),
     tooltipCommitNodeBranches: t("tooltip.commitNode.branches"),
     tooltipCommitNodeTags: t("tooltip.commitNode.tags"),
+    // A branch chip another worktree has checked out (#508): the Branches
+    // side views' words for the same fact.
+    tooltipCheckedOutElsewhere: t("branchView.checkedOutElsewhere"),
     pushingTag: t("status.pushingTag"),
     rebasing: t("status.rebasing"),
     dropping: t("status.dropping"),

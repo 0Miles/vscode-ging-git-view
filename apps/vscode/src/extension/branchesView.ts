@@ -10,6 +10,7 @@ import {
 } from "@ging/core/extension/branchSelectionReconciler";
 import {
   sideViewBranchRoots,
+  sideViewBranchTooltip,
   type SideViewSearchItem,
   sideViewSearchGroups
 } from "@ging/core/extension/branchSideView";
@@ -19,7 +20,7 @@ import {
   type BranchActionTargets,
   resolveActionTargets
 } from "@ging/shared/backend/utils/branchActionTargets";
-import { displayRef, REMOTE_PREFIX } from "@ging/shared/backend/utils/branchRef";
+import { REMOTE_PREFIX } from "@ging/shared/backend/utils/branchRef";
 import {
   branchSelectionOf,
   type BranchTreeLeaf,
@@ -92,8 +93,17 @@ class BranchItem extends vscode.TreeItem {
       this.contextValue =
         (node.isRemote ? "branch-remote" : node.isHead ? "branch-current" : "branch-local") +
         (node.isCleanupCandidate ? "-candidate" : "");
+      // A branch another worktree has checked out wears VS Code's own
+      // worktree codicon, as its Source Control Repositories list draws a
+      // worktree (#508); the head keeps its check.
       this.iconPath = new vscode.ThemeIcon(
-        node.isHead ? "check" : node.isRemote ? "cloud" : "git-branch"
+        node.isHead
+          ? "check"
+          : node.isRemote
+            ? "cloud"
+            : node.otherWorktreePath !== null
+              ? "worktree"
+              : "git-branch"
       );
       // The description carries the facts that read as words. Both can apply at
       // once now that the age is no longer gated on the branch being hideable —
@@ -105,10 +115,7 @@ class BranchItem extends vscode.TreeItem {
         description.push(l10n.t("branchView.age." + age.unit, age.value));
       }
       if (description.length > 0) this.description = description.join(" · ");
-      this.tooltip =
-        node.isMerged && defaultBranch !== null
-          ? node.branch + "\n" + l10n.t("branchView.mergedInto", displayRef(defaultBranch))
-          : node.branch;
+      this.tooltip = sideViewBranchTooltip(l10n, node, defaultBranch);
       // Dimming (hidable) and the merged badge both arrive through the
       // FileDecorationProvider, keyed on the flags in this URI. They're
       // independent: an exempt merged branch is badged but not dimmed. A leaf

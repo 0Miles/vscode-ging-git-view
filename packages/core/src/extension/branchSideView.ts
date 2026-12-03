@@ -135,6 +135,26 @@ export function sideViewSearchGroups(
 }
 
 /**
+ * A leaf's tooltip, the same in both hosts' Branches views: the ref, what it
+ * was merged into when it is merged, and the other worktree that has it
+ * checked out when one does (#508) — the path its worktree icon stands for.
+ */
+export function sideViewBranchTooltip(
+  l10n: L10n,
+  leaf: BranchTreeLeaf,
+  defaultBranch: string | null
+): string {
+  const lines = [leaf.branch];
+  if (leaf.isMerged && defaultBranch !== null) {
+    lines.push(l10n.t("branchView.mergedInto", displayRef(defaultBranch)));
+  }
+  if (leaf.otherWorktreePath !== null) {
+    lines.push(l10n.t("branchView.checkedOutElsewhere", leaf.otherWorktreePath));
+  }
+  return lines.join("\n");
+}
+
+/**
  * What to say when every selected branch was ruled out of a batch action: that
  * nothing can take it, then the same "skipped, because X" lines the batch
  * confirmation dialog shows — naming them and the reason is the whole point;
