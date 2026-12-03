@@ -564,12 +564,16 @@ describe("a graph instance", () => {
     const page = open(main);
     await page.instance.sideView({ command: "sideViewReady" });
     await vi.waitFor(() => expect(page.sideViews.at(-1)?.worktrees).not.toBeNull());
+    // By path: git lists the linked worktrees in whatever order it reads
+    // them back.
     const rows = () =>
-      page.sideViews.at(-1)?.worktrees?.map((w) => [w.path, w.lockedLabel, w.prunable]);
+      page.sideViews
+        .at(-1)
+        ?.worktrees?.map((w) => [w.path, w.lockedLabel, w.prunable])
+        .toSorted(([a], [b]) => String(a).localeCompare(String(b)));
 
     page.answers.replies.push("on a USB disk");
     await page.instance.sideView({ command: "sideViewWorktree", action: "lock", path: locked });
-    // Linked worktrees in the order git keeps them, by name.
     expect(rows()).toEqual([
       [main, "", false],
       [gone, "", true],

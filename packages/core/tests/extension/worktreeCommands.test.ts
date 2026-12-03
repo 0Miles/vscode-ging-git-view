@@ -567,7 +567,8 @@ describe("prune", () => {
 
     expect(await h.commands.prune(r)).toBe(true);
 
-    expect(worktreePaths(r)).toEqual([toRepoPath(r), kept, here]);
+    // Linked worktrees in whatever order git reads them back.
+    expect(worktreePaths(r).toSorted()).toEqual([toRepoPath(r), kept, here].toSorted());
     const dialogs = h.calls.filter(([name]) => name === "choose");
     expect(dialogs).toEqual([
       [
