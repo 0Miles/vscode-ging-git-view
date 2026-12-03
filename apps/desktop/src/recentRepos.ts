@@ -61,7 +61,9 @@ type RecentReposDeps = {
   /** Whether a folder is there to open: `resolveCurrentRepo`'s test, the one
    *  a Current repository is held to (GLOSSARY.md's Known repository). */
   isUsable?: (folder: string) => Promise<boolean>;
-  /** What `check` found differs from what `list` said. */
+  /** What `list` says changed otherwise than by `opened` or `forget`: what
+   *  `check` found differs from what it said, or the list a version before
+   *  #506 left now names its repositories. */
   onChange?: () => void;
 };
 
@@ -96,16 +98,29 @@ export function createRecentRepos({
   })();
   // What it started from stands in for a write the store has not taken.
   const kept = (): string[] => read(KEY) ?? startedFrom;
+  /** What `opened` was told since the list started, the one opened last
+   *  first: ahead of the earlier list, whatever git says of it. */
+  let openedSince: string[] = [];
+  /** While the earlier list's repositories join the known set: an order
+   *  written ahead of them is not an order of repositories it dropped. */
+  let joining = false;
   // Each linked worktree the earlier list held stands for its repository:
   // its main worktree takes its place, known from now on, once git has said
-  // so. What was opened meanwhile stays first.
+  // so. What was opened meanwhile stays first. The order is written before
+  // they join the known set, so that whatever hears of the set's change (the
+  // main process's Open Recent menu) lists them; and told after, for when
+  // every one of them was known already and the set did not change.
   if (startedFrom.length > 0) {
     void Promise.all(startedFrom.map((p) => repositoryOf(p).catch(() => null))).then((mains) => {
       const mapped = startedFrom.map((p, i) => mains[i] ?? p);
       if (mapped.every((p, i) => p === startedFrom[i])) return;
-      for (const main of mapped) repoSource.addRepo(main);
-      const openedSince = kept().filter((p) => !startedFrom.includes(p));
       keep([...new Set([...openedSince, ...mapped])]);
+      joining = true;
+      try {
+        for (const main of mapped) repoSource.addRepo(main);
+      } finally {
+        joining = false;
+      }
       onChange();
     });
   }
@@ -123,6 +138,7 @@ export function createRecentRepos({
 
   // A repository that leaves the set leaves the order, whatever dropped it.
   const changed = repoSource.onDidChangeRepos((repos) => {
+    if (joining) return;
     const order = kept();
     if (order.some((p) => !Object.hasOwn(repos, p))) {
       keep(order.filter((p) => Object.hasOwn(repos, p)));
@@ -132,6 +148,7 @@ export function createRecentRepos({
 
   return {
     opened: (repo) => {
+      openedSince = [repo, ...openedSince.filter((p) => p !== repo)];
       const known = repoSource.getRepos();
       keep([repo, ...kept().filter((p) => p !== repo && Object.hasOwn(known, p))]);
     },
@@ -157,6 +174,7 @@ export function createRecentRepos({
       }
     },
     forget: (repo) => {
+      openedSince = openedSince.filter((p) => p !== repo);
       repoSource.dropRepo(repo);
       keep(kept().filter((p) => p !== repo));
     },

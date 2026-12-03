@@ -201,6 +201,44 @@ describe("the recently opened list", () => {
     await expect.poll(() => paths(recent.list())).toEqual([main, other]);
   });
 
+  it("keeps what was opened while git was asked first, and is listed so wherever the known set's change is heard", async () => {
+    const { userData, folder, session } = setUp();
+    const [a, b, c] = [folder("a"), folder("b"), folder("c")];
+    // Listed by a version before #506 as a repository of its own; git says
+    // it is a linked worktree of `a`, which that version never opened.
+    const aLinked = folder("a-linked");
+    fs.writeFileSync(
+      path.join(userData, "state.json"),
+      JSON.stringify({
+        "workspace:repoStates": Object.fromEntries(
+          [aLinked, b, c].map((p) => [p, { columnWidths: null }])
+        ),
+        "workspace:desktopRecentRepos": [aLinked, b, c]
+      })
+    );
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { repoSource, recent, open } = session({
+      repositoryOf: async (target) => {
+        await answered;
+        return target === aLinked ? a : target;
+      }
+    });
+    // What the main process rebuilds Open Recent's menu from, each time the
+    // known set changes.
+    const menus: string[][] = [];
+    repoSource.onDidChangeRepos(() => menus.push(paths(recent.list())));
+
+    open(c);
+    expect(paths(recent.list())).toEqual([c, aLinked, b]);
+    answer();
+
+    await expect.poll(() => paths(recent.list())).toEqual([c, a, b]);
+    expect(menus.at(-1)).toEqual([c, a, b]);
+  });
+
   it("keeps a submodule an earlier version listed, which has no main worktree to stand for it", async () => {
     const { userData, session } = setUp();
     const library = toRepoPath(makeRepo());

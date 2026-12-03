@@ -1040,8 +1040,12 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       // (#506).
       repositoryOf: async (folder) =>
         (await identifyRepository(folder, desktopGitPath()))?.main ?? null,
-      // A folder found otherwise than the list said: the Welcome page says so.
-      onChange: postWindowState
+      // A folder found otherwise than the list said, or the list otherwise
+      // ordered: the Welcome page and Open Recent's menu say so.
+      onChange: () => {
+        postWindowState();
+        syncMenu();
+      }
     });
     // Asked in the window it opens in; a failed `git init` is said in a box
     // over it (`Prompts.showError` is a system dialog either way).
