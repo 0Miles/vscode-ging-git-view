@@ -27,6 +27,7 @@ import { loadWorktrees, worktreeUnusable } from "@ging/core/extension/repoWorktr
 import { SequenceEditorManager } from "@ging/core/extension/sequenceEditor/sequenceEditorManager";
 import { type WebviewChannel, webviewBridgeFactory } from "@ging/core/extension/webviewBridge";
 import { createWorkingTreeService } from "@ging/core/extension/workingTreeService";
+import { createWorktreeCommands } from "@ging/core/extension/worktreeCommands";
 import type { Prompts, RepoSource } from "@ging/core/host/ports";
 import { createShowDiff, createShowFile, type ShowFile } from "@ging/desktop/diffViewer";
 import { createDesktopOpener } from "@ging/desktop/ports/opener";
@@ -572,6 +573,8 @@ export function createGraphInstance(
     refreshGraph: () => void bridge.post({ command: "refresh" })
   });
   const reflog = createReflogCommand({ ...kitDeps, clipboard: shared.clipboard });
+  // Adding a worktree (#509), asked in this page as the remote commands are.
+  const worktreeCommands = createWorktreeCommands(kitDeps);
   const commands: InstanceCommands = {
     ...appCommands,
     fetch: () => fetchService.fetchCommand(),
@@ -635,7 +638,8 @@ export function createGraphInstance(
           reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
           listed: worktreesListed,
           remove: (folder, main) => removeWorktree(folder, main, disposed.signal),
-          asking: worktreeAsking
+          asking: worktreeAsking,
+          add: (branch) => worktreeCommands.add(repo, branch)
         },
     formatDate: (unixSec) => new Date(unixSec * 1000).toLocaleString(),
     logger,

@@ -2,7 +2,9 @@ import { displayRef } from "@ging/shared/backend/utils/branchRef";
 
 import { fillTemplate } from "./html";
 
-export const refInvalid = /^[-/].*|[\\" ><~^:?*[]|\.\.|\/\/|\/\.|@{|[./]$|\.lock$|^@$/g;
+// The rule is shared with the host, which checks the names its own prompts
+// ask for (#509).
+export { refInvalid } from "@ging/shared/backend/utils/refName";
 export const ELLIPSIS = "&#8230;";
 
 /** Split a DISPLAY-form remote ref ("origin/main", the spelling the graph's

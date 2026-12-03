@@ -47,7 +47,8 @@ const STRINGS = Object.fromEntries(
     "stashes",
     "noStashes",
     "search",
-    "resize"
+    "resize",
+    "addWorktree"
   ].map((key) => [key, key])
 );
 

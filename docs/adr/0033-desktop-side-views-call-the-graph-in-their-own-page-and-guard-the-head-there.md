@@ -48,3 +48,14 @@ _與 ADR-0009、ADR-0010 看起來衝突:那兩篇說側檢視的分支動作由
 - **點檔案開 `Opener.openCommitDiff`**,和 VS Code 的 Stash 側檢視一樣;桌面版在 #404 之前是 stub,先說「尚未支援」。
 
 驗證:`packages/core/tests/extension/stashList.test.ts`(`mutate` 只包同意後的 git)、`packages/webview/tests/desktopSideViews.test.ts`(第三段、catalogue 選單與 cmv、展開與 diff 請求,不經圖形)、`apps/desktop/tests/sideViews.test.ts` 與 `graphInstance.test.ts`(main process 那一半、真 git)、`apps/desktop/e2e/sideViews.spec.ts`(外部 push 的 stash 出現、經 overlay pop)、`e2e/webview/sideViews.spec.ts`(版面)。
+
+## 補記(2026-12-03,#509):「Checkout in New Worktree…」是 catalogue 之外、由宿主執行的單選列項目
+
+**桌面版 Branches 段的單選列選單多了「Checkout in New Worktree…」。它不在 `REF_ACTION_CATALOGUE` 裡,也不呼叫圖形,而是由宿主執行。** 頁面只送分支名稱(`sideViewAddWorktree { branch }`);main process([sideViews.ts](../../apps/desktop/src/sideViews.ts))拿它去比對自己最後一次讀到的 branches,只接受列出來的、不是 HEAD、也沒有被別的 worktree checkout 的那一條,再執行 core 的 `createWorktreeCommands().add`(問題問在該 Tab 的 host prompt overlay)。成功後同一個 Tab 走 #506 的切換流程換到新的 worktree。Worktrees 段標題列的「新增 Worktree…」送的是同一個請求,`branch` 為 null,分支在 overlay 裡選。
+
+- **為什麼不放進 catalogue。** catalogue 是兩個宿主共用的分支動作清單(ADR-0010),每一筆在 VS Code 都對應 `package.json` 的選單與 when-clause,由 `branchMenuConsistency.test.ts` 鎖住。新增 worktree 在 VS Code 不做(#503),而它的結果是把整個 Tab 換到另一個 worktree,這是桌面 Tab 才有的概念。放進 catalogue,等於在 VS Code 那邊留一筆永遠不顯示的例外。
+- **為什麼不呼叫圖形。** 本文讓分支動作直接呼叫圖形,是為了沿用圖內選單已有的對話框;新增 worktree 沒有這樣的對話框可以沿用。流程要讀分支、worktree 列表與檔案系統,所以寫成 core 的命令服務,透過 `Prompts` 問,和 Remotes 的動作一樣。
+- **恆顯示,沒有 `contextMenuActionsVisibility` 的鍵**,比照 stash 的 rename。多選時不出現:它只對一條分支。
+- **對 HEAD 與被別的 worktree checkout 的分支,項目停用並附原因,而不是像 head-guarded 的 catalogue 動作那樣不出現。** 會在這兩種分支上找這一項的使用者,要的正是「在另一個 worktree 開這條分支」;項目消失看起來像沒有這個功能,停用加上 tooltip 則說出為什麼不行,被別的 worktree checkout 時還附上那個 worktree 的路徑。宿主收到請求時仍再判斷一次,擋下時保持靜默:頁面不會送出停用的項目,送來的只可能是頁面不該被相信的那一種。
+
+驗證:`packages/webview/tests/desktopSideViews.test.ts`(兩個入口、停用與原因、不受 cmv 影響、standalone Tab 沒有這一項)、`apps/desktop/tests/sideViews.test.ts`(宿主比對分支、拒絕 HEAD 與別處 checkout 的分支、成功才切換)、`apps/desktop/tests/graphInstance.test.ts`(真 git:兩個入口各建立一次並切換、失敗不切換)、`packages/core/tests/extension/worktreeCommands.test.ts`(流程與依狀態判斷成敗)。
