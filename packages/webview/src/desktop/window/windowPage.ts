@@ -25,12 +25,18 @@ import {
 /** Only the desktop bundle carries these, so they live here rather than in
  *  `media/main.css`, which ships in the extension too (ADR-0031). The strip is
  *  `TAB_STRIP_HEIGHT` tall whatever it holds: the host lays the Tabs' views
- *  out by that number, not by measuring the page. */
+ *  out by that number, not by measuring the page. Too many Tabs to fit, it
+ *  scrolls along but draws no scrollbar, which would take its height from the
+ *  Tabs (#500): the wheel moves it, and the Tab in front is kept in view
+ *  (`startWindowPage`). Nor does the page keep the document scrollbar
+ *  `main.css` holds open on `<html>` for the graph: this page never scrolls,
+ *  and it would stand beside the strip. */
 const STYLES = `
+html { overflow: hidden; }
 body.windowPage { margin: 0; padding: 0; overflow: hidden; }
 #tabStrip {
   position: fixed; top: 0; left: 0; right: 0; height: ${TAB_STRIP_HEIGHT}px; box-sizing: border-box;
-  display: flex; align-items: stretch; overflow-x: auto; overflow-y: hidden;
+  display: flex; align-items: stretch; overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
   background: var(--vscode-editorWidget-background); border-bottom: 1px solid var(--vscode-panel-border);
   user-select: none;
 }
@@ -218,6 +224,32 @@ function welcomeHtml({ recent, strings }: WelcomeContent): string {
   }</section>`;
 }
 
+/** Move the strip along just far enough to show `entry` whole (#500). */
+function scrollIntoStrip(strip: HTMLElement, entry: HTMLElement): void {
+  // The strip is the entries' offset parent (it is fixed), and their offsets
+  // do not count its scrolling.
+  const left = entry.offsetLeft;
+  const right = left + entry.offsetWidth;
+  if (left < strip.scrollLeft) strip.scrollLeft = left;
+  else if (right > strip.scrollLeft + strip.clientWidth)
+    strip.scrollLeft = right - strip.clientWidth;
+}
+
+/** Keep the strip's entry in front in view (#500): shown whenever another
+ *  comes to the front or it moves along the strip, by a Tab opened or closed
+ *  before it. Not on every drawing — the strip comes again several times a
+ *  second while a clone runs, and the user may have wheeled it elsewhere. */
+function frontKeeper(strip: HTMLElement): () => void {
+  let shown: { entry: HTMLElement; index: number } | null = null;
+  return () => {
+    const entry = strip.querySelector<HTMLElement>(".tab.focused");
+    const index = entry === null ? -1 : Array.prototype.indexOf.call(strip.children, entry);
+    if (entry === shown?.entry && index === shown.index) return;
+    shown = entry === null ? null : { entry, index };
+    if (entry !== null) scrollIntoStrip(strip, entry);
+  };
+}
+
 /** Draw `state`: the strip, hidden when there is no Tab, and the Welcome page:
  *  why a launch opened nothing, if it did not, over what it offers. */
 function render(strip: HTMLElement, welcome: HTMLElement, state: WindowStateMessage): void {
@@ -338,6 +370,19 @@ export function startWindowPage(strip: HTMLElement, welcome: HTMLElement): void 
       closing && request.command === "focusTab" ? { command: "closeTab", id: request.id } : request
     );
   });
+  // The wheel turned as most mice only turn moves the strip along: with no
+  // scrollbar (#500), it has no other handle. A sideways turn, from a
+  // trackpad or a tilting wheel, the browser moves it by itself.
+  strip.addEventListener(
+    "wheel",
+    (event) => {
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      event.preventDefault();
+      strip.scrollLeft += event.deltaY;
+    },
+    { passive: false }
+  );
+  const keepFrontShown = frontKeeper(strip);
   // A middle click closes a Tab, as in a browser's tab strip.
   strip.addEventListener("auxclick", (event) => {
     const id = tabIdOf(event.target);
@@ -361,6 +406,7 @@ export function startWindowPage(strip: HTMLElement, welcome: HTMLElement): void 
   window.addEventListener("message", (event: MessageEvent) => {
     if (!isWindowStateMessage(event.data)) return;
     render(strip, welcome, event.data);
+    keepFrontShown();
     showClonePanel(clonePanel, welcome, event.data.clone ?? null);
   });
   post({ command: "windowReady" });

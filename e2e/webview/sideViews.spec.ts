@@ -1,6 +1,16 @@
 import { expect, type Page, test } from "@playwright/test";
 
-import { harnessPage, harnessRepo, hostSays, pageErrors, posted, sideViewWidth } from "./harness";
+import {
+  DESKTOP_SCROLLBAR,
+  DRAWS_SCROLLBARS,
+  harnessPage,
+  harnessRepo,
+  hostSays,
+  pageErrors,
+  posted,
+  scrollbarsOf,
+  sideViewWidth
+} from "./harness";
 
 // The desktop side views' column (#399) in a real browser: the region ADR-0031
 // drew for it — the window's left edge, full height, fixed, owning `body`'s
@@ -394,3 +404,16 @@ test("the Stash view is the column's third section, a long list scrolling inside
     await badges.evaluateAll((els) => els.map((el) => globalThis.getComputedStyle(el).color))
   ).toEqual(["rgb(1, 2, 3)", "rgb(4, 5, 6)"]);
 });
+
+test(
+  "a side view longer than its body scrolls on the desktop's thin scrollbar (#500)",
+  DRAWS_SCROLLBARS,
+  async ({ page }) => {
+    await hostSays(page, await sideViewState(page, [], stashList(60)));
+    await expect(page.locator("#stashView .sideViewRow.stash")).toHaveCount(60);
+    const body = page.locator("#stashView .sideViewBody");
+    expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+
+    expect(await scrollbarsOf(body)).toEqual({ foot: 0, side: DESKTOP_SCROLLBAR });
+  }
+);

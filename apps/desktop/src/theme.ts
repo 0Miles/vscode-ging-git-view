@@ -117,6 +117,12 @@ const COLORS: Record<string, readonly [dark: string, light: string]> = {
   "--vscode-quickInputList-focusForeground": ["#ffffff", "#000000"],
   // registry
   "--vscode-scrollbar-shadow": ["#000000", "#dddddd"],
+  // registry: #797979 / #646464 at 0.4 (#500)
+  "--vscode-scrollbarSlider-background": ["#79797966", "#64646466"],
+  // registry: #646464 at 0.7
+  "--vscode-scrollbarSlider-hoverBackground": ["#646464b3", "#646464b3"],
+  // registry: #bfbfbf at 0.4 / #000000 at 0.6
+  "--vscode-scrollbarSlider-activeBackground": ["#bfbfbf66", "#00000099"],
   // registry: darken(editorWarning.foreground, 0.4)
   "--vscode-statusBarItem-warningBackground": ["#7a6400", "#735202"],
   "--vscode-textLink-activeForeground": ["#4daafc", "#005fb8"],
