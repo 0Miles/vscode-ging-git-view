@@ -57,6 +57,10 @@ export type NetworkGit = {
    *  exit before them — on Windows the kill is a `taskkill` of its own, which
    *  an app exiting at once can cut short (#450). */
   onAborted?: (exited: Promise<void>) => void;
+  /** Handed, for each run as it starts, what settles once it has ended,
+   *  however it ended: for a host that must know a git is still out on the
+   *  network — not to drop it unasked (#506). */
+  onRun?: (ended: Promise<void>) => void;
 };
 
 /** The gits a `NetworkGit`'s signal stopped, until each has gone with all it
@@ -123,7 +127,7 @@ export async function runNetworkGitOutput(
   // a command of its choosing.
   const unsafe = args.find((a) => /^--(upload-pack|receive-pack|exec)(=|$)/.test(a));
   if (unsafe !== undefined) throw new Error(`${name}: ${unsafe} is not permitted`);
-  const result = await spawnGit({
+  const running = spawnGit({
     gitPath: net.gitPath(),
     cwd: repo,
     args,
@@ -132,6 +136,8 @@ export async function runNetworkGitOutput(
     signal: net.signal,
     ownProcessGroup: true
   });
+  net.onRun?.(running.then(() => {}));
+  const result = await running;
   switch (result.kind) {
     case "ok":
       if (result.exitCode === 0) return result.stdout.toString();

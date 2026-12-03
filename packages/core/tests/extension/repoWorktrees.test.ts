@@ -76,16 +76,29 @@ const entry = (folder: string, flags: Partial<WorktreeEntry> = {}): WorktreeEntr
 
 describe("worktreeUnusable", () => {
   it("lets a working tree be switched to", async () => {
-    expect(await worktreeUnusable(entry(linked), "git")).toBeNull();
+    expect(await worktreeUnusable(entry(linked), repo, "git")).toBeNull();
   });
 
   it("refuses a bare one and a prunable one without looking", async () => {
-    expect(await worktreeUnusable(entry(bare, { bare: true }), "git")).toBe("bare");
-    expect(await worktreeUnusable(entry(linked, { prunable: true }), "git")).toBe("prunable");
+    expect(await worktreeUnusable(entry(bare, { bare: true }), repo, "git")).toBe("bare");
+    expect(await worktreeUnusable(entry(linked, { prunable: true }), repo, "git")).toBe("prunable");
   });
 
   it("says a folder that is not there is missing, and one that is no working tree's top is not one", async () => {
-    expect(await worktreeUnusable(entry(`${plain}/gone`), "git")).toBe("missing");
-    expect(await worktreeUnusable(entry(plain), "git")).toBe("notWorkingTree");
+    expect(await worktreeUnusable(entry(`${plain}/gone`), repo, "git")).toBe("missing");
+    expect(await worktreeUnusable(entry(plain), repo, "git")).toBe("notWorkingTree");
+  });
+
+  it("refuses a listed folder that is now another repository's working tree", async () => {
+    // A worktree's folder replaced since it was listed: here, another
+    // repository altogether, at the top of its own working tree.
+    const other = toRepoPath(makeRepo());
+    try {
+      expect(await worktreeUnusable(entry(other), repo, "git")).toBe("otherRepository");
+      // From a linked worktree of the same repository, its main one is its own.
+      expect(await worktreeUnusable(entry(repo), linked, "git")).toBeNull();
+    } finally {
+      rmrf(other);
+    }
   });
 });

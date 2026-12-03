@@ -253,6 +253,31 @@ describe("a network run that fails", () => {
   });
 });
 
+describe("a network run's host (#506)", () => {
+  it("is handed, as each run starts, what settles once it has ended, failed or not", async () => {
+    const repo = makeRepo();
+    onTestFinished(() => rmrf(repo));
+    const runs: Promise<void>[] = [];
+    let ended = 0;
+    const net = {
+      gitPath: () => "git",
+      onRun: (run: Promise<void>) => {
+        runs.push(run);
+        void run.then(() => ended++);
+      }
+    };
+
+    const ok = runNetworkGitOutput(net, repo, ["-c", "alias.say=!echo hi", "say"]);
+    expect(runs).toHaveLength(1);
+    await ok;
+    await runNetworkGitOutput(net, repo, ["-c", "alias.no=!exit 1", "no"]).catch(() => {});
+    await Promise.all(runs);
+
+    expect(runs).toHaveLength(2);
+    expect(ended).toBe(2);
+  });
+});
+
 describe("a remote named like an option", () => {
   it("is fetched as a name, never run as one", async () => {
     const controller = new AbortController();

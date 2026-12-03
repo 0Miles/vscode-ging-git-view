@@ -76,18 +76,34 @@ export function loadWorktrees(git: SimpleGit): Promise<WorktreeEntry[]> {
 }
 
 /** Why a listed worktree is not one to switch to: it has no working tree
- *  (bare), git would prune it, its folder is not there now, or the folder is
- *  there but is no longer the top of a working tree. */
-export type WorktreeUnusable = "bare" | "prunable" | "missing" | "notWorkingTree";
+ *  (bare), git would prune it, its folder is not there now, the folder is
+ *  there but is no longer the top of a working tree, or it is the top of
+ *  another repository's (the folder replaced since it was listed). */
+export type WorktreeUnusable =
+  | "bare"
+  | "prunable"
+  | "missing"
+  | "notWorkingTree"
+  | "otherRepository";
 
-/** Whether `entry`, as listed, is a working tree to show now; asked of the
- *  disk and of git, off the caller's thread. */
+/** Whether `entry`, listed as a worktree of the repository `repository`
+ *  (a working tree of it: the one shown now), is a working tree of that
+ *  repository to show now; asked of the disk and of git, off the caller's
+ *  thread. */
 export async function worktreeUnusable(
   entry: WorktreeEntry,
+  repository: string,
   gitPath: string
 ): Promise<WorktreeUnusable | null> {
   if (entry.bare) return "bare";
   if (entry.prunable) return "prunable";
   if (!(await isUsableRepoPathAsync(entry.path))) return "missing";
-  return (await gitFolderPlaceFor(entry.path, gitPath)) === "workTreeTop" ? null : "notWorkingTree";
+  if ((await gitFolderPlaceFor(entry.path, gitPath)) !== "workTreeTop") return "notWorkingTree";
+  const [its, ours] = await Promise.all(
+    [entry.path, repository].map(async (folder) => {
+      const dirs = await findGitDirs({ gitPath, repoPath: folder });
+      return dirs === null ? null : realpath(dirs.commonDir);
+    })
+  );
+  return its !== null && its === ours ? null : "otherRepository";
 }
