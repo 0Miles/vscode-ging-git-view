@@ -304,6 +304,44 @@ describe("add", () => {
       expect(String(message).split("\n")).toHaveLength(1);
     });
 
+    describe("at a path git has registered already, its folder gone and an empty one there now", () => {
+      /** A repository with a worktree registered at a folder since removed,
+       *  an empty one made in its place: git refuses to add another there. */
+      function staleRegistered() {
+        const r = repo();
+        git(["branch", "old"], r);
+        const stale = path.join(place(), "stale");
+        git(["worktree", "add", stale, "old"], r);
+        fs.rmSync(stale, { recursive: true, force: true });
+        fs.mkdirSync(stale);
+        return { r, stale };
+      }
+
+      it("says the new branch was made though the worktree was not, and answers none", async () => {
+        const { r, stale } = staleRegistered();
+        const h = harness(r);
+        h.answer("worktree.add.newBranch", "newb", "main", stale);
+
+        expect(await h.commands.add(r)).toBeNull();
+        expect(hasBranch(r, "newb")).toBe(true);
+        const [message] = h.errors();
+        expect(message).toMatch(/^worktree\.add\.failed: worktree\.add\.branchLeft\|newb\n\S/);
+      });
+
+      it("shows git's line for a branch checked out, and answers none", async () => {
+        const { r, stale } = staleRegistered();
+        git(["branch", "feat"], r);
+        const h = harness(r);
+        h.answer(stale);
+
+        expect(await h.commands.add(r, "feat")).toBeNull();
+        const [message] = h.errors();
+        expect(message).toMatch(/^worktree\.add\.failed: \S/);
+        expect(String(message).split("\n")).toHaveLength(1);
+        expect(message).not.toContain("dialog.branchCheckedOutElsewhere");
+      });
+    });
+
     it("says which worktree has the branch, as #507 says it", async () => {
       const r = repo();
       git(["branch", "held"], r);

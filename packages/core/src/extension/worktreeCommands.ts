@@ -215,6 +215,12 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
    *  repository whether it went through: the new worktree as git lists it,
    *  or null after saying why not. */
   const run = async (repo: string, folder: string, checkout: Checkout): Promise<string | null> => {
+    const git = deps.gitClientFor(repo);
+    // What git listed before: a worktree it had registered at `folder`
+    // already — its folder gone, an empty one there now — is no new one.
+    const before = new Set(
+      (await listWorktrees(git).catch(() => [] as WorktreeEntry[])).map((entry) => entry.path)
+    );
     const args =
       "branch" in checkout
         ? ["worktree", "add", folder, checkout.branch]
@@ -227,13 +233,13 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
         failure = e;
       }
     });
-    const git = deps.gitClientFor(repo);
-    // Judged by the worktrees as they are now, not by what git said.
+    // Judged by the worktrees as they are now, not by what git said: one at
+    // `folder` that git refused to add counts only if it was not there before.
     const real = realpathOf(folder);
     const listed = await listWorktrees(git).catch(() => [] as WorktreeEntry[]);
     const added =
       real === null ? undefined : listed.find((entry) => realpathOf(entry.path) === real);
-    if (added !== undefined) return added.path;
+    if (added !== undefined && (failure === null || !before.has(added.path))) return added.path;
     if (isGitAborted(failure)) {
       deps.logger?.log(`worktree.add.failed: ${failure.message}`);
       return null;
