@@ -1,6 +1,7 @@
 /* The desktop host's Branches and Remotes side views (#399): VS Code's two
  * TreeViews, drawn in the Tab's own page beside its graph, with the Stash
- * view under them (stashView.ts, #400). What is listed, and
+ * view under them (stashView.ts, #400) and the Worktrees view under that
+ * (worktreesView.ts, #506). What is listed, and
  * how each branch is marked, the host reads through core (`branchSideView`),
  * as VS Code's side view does; this module only draws it and answers the
  * user's gestures.
@@ -70,6 +71,7 @@ import {
   rowOf,
   treeKeys
 } from "./tree";
+import { createWorktreesView } from "./worktreesView";
 
 /** How long the tree waits after a click before it writes the filter, so a
  *  run of Ctrl/Cmd-clicks reloads the graph once: VS Code's side view waits as
@@ -132,7 +134,10 @@ export function startSideViews(
   aside.innerHTML =
     sectionHtml("branchesView", true) +
     sectionHtml("remotesView", false /* VS Code's too */) +
-    sectionHtml("stashView", true);
+    sectionHtml("stashView", true) +
+    // Closed until the listing says whether there is a linked worktree to go
+    // to (worktreesView.ts).
+    sectionHtml("worktreesView", false);
   // The column's edge, dragged or moved by the arrows to resize it (#459):
   // beside the column rather than in it, which clips what overflows it.
   const resizer = document.createElement("div");
@@ -153,6 +158,11 @@ export function startSideViews(
   const remotesBody = remotesView.querySelector<HTMLElement>(".sideViewBody")!;
   const stashView = aside.querySelector<HTMLElement>("#stashView")!;
   const stashes = createStashView(stashView, {
+    post,
+    showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
+  });
+  const worktreesView = aside.querySelector<HTMLElement>("#worktreesView")!;
+  const worktrees = createWorktreesView(worktreesView, {
     post,
     showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
   });
@@ -460,6 +470,7 @@ export function startSideViews(
     setTitle(branchesView, strings.branches);
     setTitle(remotesView, strings.remotes);
     setTitle(stashView, strings.stashes);
+    setTitle(worktreesView, strings.worktrees);
     const actions = (view: HTMLElement, buttons: [string, string, string][]) => {
       view.querySelector<HTMLElement>(".sideViewActions")!.innerHTML = buttons
         .map(
@@ -480,13 +491,17 @@ export function startSideViews(
       ["more", svgIcons.chevronDown, strings.more]
     ]);
     actions(stashView, [["refresh", svgIcons.refresh, strings.refresh]]);
+    actions(worktreesView, [["refresh", svgIcons.refresh, strings.refresh]]);
   };
 
   const render = () => {
     renderHeaders();
     renderBranches();
     renderRemotes();
-    if (state !== null) stashes.update(state);
+    if (state !== null) {
+      stashes.update(state);
+      worktrees.update(state);
+    }
   };
 
   // --- The branch filter -------------------------------------------------
@@ -785,7 +800,8 @@ export function startSideViews(
   for (const [view, name] of [
     [branchesView, "branches"],
     [remotesView, "remotes"],
-    [stashView, "stashes"]
+    [stashView, "stashes"],
+    [worktreesView, "worktrees"]
   ] as const) {
     view.querySelector(".sideViewTitle")!.addEventListener("click", () => {
       const open = view.classList.toggle("open");
@@ -809,8 +825,10 @@ export function startSideViews(
           post({ command: "sideViewRefresh" });
           break;
         case "more":
-          // The Stash view has no More Actions, as VS Code's has none.
-          if (name !== "stashes") graph.showContextMenu(e, moreMenu(name), button);
+          // Only Branches and Remotes have More Actions, as in VS Code.
+          if (name === "branches" || name === "remotes") {
+            graph.showContextMenu(e, moreMenu(name), button);
+          }
           break;
       }
     });
