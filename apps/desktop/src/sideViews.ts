@@ -48,7 +48,7 @@ import type {
 } from "@ging/core/host/ports";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 import { displayRef } from "@ging/shared/backend/utils/branchRef";
-import type { BranchTreeNode } from "@ging/shared/backend/utils/branchTree";
+import type { BranchTreeLeaf, BranchTreeNode } from "@ging/shared/backend/utils/branchTree";
 import type { GitRepoState } from "@ging/shared/types";
 import type {
   SideViewBranches,
@@ -142,6 +142,11 @@ export type SideViewsDeps = {
     reveal(path: string): void;
     /** Told each listing that landed: what the Tab may switch to. */
     listed(entries: readonly WorktreeEntry[]): void;
+    /** Add a worktree (#509, core's `WorktreeCommands.add`): on `branch`, as
+     *  the Branches view lists it, or on one asked for. Resolves to its path
+     *  as git lists it, or null when none was added — dismissed, refused or
+     *  failed, which was said. */
+    add(branch: string | null): Promise<string | null>;
   } | null;
   logger: Pick<HostLogger, "logError">;
   nowMs(): number;
@@ -194,6 +199,19 @@ const fileRow = ({ name, dir, badge, diff }: StashFile): SideViewStashFile => ({
 
 /** What came of asking the Tab to switch to a worktree (`switchWorktree`). */
 export type WorktreeSwitch = "switched" | "kept" | "refused";
+
+/** The leaf for `branch` among `nodes`, or null when none is. */
+function leafOf(nodes: readonly BranchTreeNode[], branch: string): BranchTreeLeaf | null {
+  for (const node of nodes) {
+    if (node.type === "leaf") {
+      if (node.branch === branch) return node;
+      continue;
+    }
+    const found = leafOf(node.children, branch);
+    if (found !== null) return found;
+  }
+  return null;
+}
 
 /** A commit's SHA, as short as a row shows it. */
 const SHORT_SHA = 7;
@@ -300,6 +318,10 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       alreadyInThisTab: t("desktop.worktree.alreadyInThisTab"),
       locked: t("desktop.worktree.locked"),
       prunable: t("desktop.worktree.prunable"),
+      addWorktree: t("desktop.sideView.addWorktree"),
+      checkoutInNewWorktree: t("desktop.sideView.checkoutInNewWorktree"),
+      checkoutInNewWorktreeHead: t("desktop.sideView.checkoutInNewWorktree.head"),
+      checkoutInNewWorktreeElsewhere: t("desktop.sideView.checkoutInNewWorktree.elsewhere"),
       // The application menu's words: the same command.
       viewReflog: t("desktop.menu.viewReflog"),
       resize: t("desktop.sideView.resize")
@@ -510,7 +532,21 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     send();
   };
 
-  const readWorktrees = async () => {
+  /** The worktree read started last, as with the stashes': a read a newer
+   *  one superseded lists nothing. */
+  let latestWorktreeRead: Promise<void> = Promise.resolve();
+  const readWorktrees = (): Promise<void> => {
+    latestWorktreeRead = readWorktreesOnce();
+    return latestWorktreeRead;
+  };
+  /** Settles once the worktrees last read — or read since — are listed. */
+  const worktreesLanded = async (): Promise<void> => {
+    const read = latestWorktreeRead;
+    await read;
+    if (read !== latestWorktreeRead) await worktreesLanded();
+  };
+
+  const readWorktreesOnce = async () => {
     // A standalone worktree Tab has no Worktrees view (#516).
     const view = deps.worktrees;
     if (view === null) return;
@@ -567,6 +603,28 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       return;
     }
     await view.openInNewTab(entry.path);
+  };
+
+  /** Add a worktree on `branch` — a branch listed last, neither HEAD nor
+   *  checked out by another worktree, as the menu that names it greys those
+   *  out — or on one asked for; then switch the Tab to it, as choosing it in
+   *  the Worktrees view does. One that failed was said, and nothing
+   *  switches. */
+  const addWorktree = async (branch: string | null): Promise<void> => {
+    const view = deps.worktrees;
+    if (view === null) return;
+    if (branch !== null) {
+      // A page is not to be taken at its word.
+      const leaf = branches === null ? null : leafOf(branches.roots, branch);
+      if (leaf === null || leaf.isHead || leaf.otherWorktreePath !== null) return;
+    }
+    const added = await view.add(branch);
+    if (added === null) return;
+    // Listed now, so the Tab may switch to it.
+    void readWorktrees();
+    await worktreesLanded();
+    const entry = listedWorktree(added);
+    if (entry !== null) await switchTo(entry);
   };
 
   const worktreeActions: Record<
@@ -737,6 +795,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
         if (entry !== null) await worktreeActions[message.action](entry);
         break;
       }
+      case "sideViewAddWorktree":
+        await addWorktree(message.branch);
+        break;
       case "sideViewResize":
         resizeSeq = Math.max(resizeSeq, message.seq);
         deps.layout.setWidth(message.width);

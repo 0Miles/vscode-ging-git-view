@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -32,6 +32,9 @@ let scratch: string;
 let env: NodeJS.ProcessEnv;
 let app: ElectronApplication | null = null;
 let repo: FixtureRepo;
+/** Folders a test made outside `scratch` and the repository: a worktree
+ *  added beside it (#509). */
+let alsoMade: string[] = [];
 
 /** Close the app and read its whole log, once it is written out. */
 async function closeAndReadLog(): Promise<string> {
@@ -90,6 +93,8 @@ test.afterEach(async () => {
   rmSync(scratch, { recursive: true, force: true });
   rmSync(repo.path, { recursive: true, force: true });
   rmSync(`${repo.path}-remote.git`, { recursive: true, force: true });
+  for (const folder of alsoMade) rmSync(folder, { recursive: true, force: true });
+  alsoMade = [];
 });
 
 test("the Branches view filters the graph by the branch clicked, and the graph's Show All clears it", async () => {
@@ -208,7 +213,15 @@ test("a branch action from the Branches view runs in the graph, and none of the 
   const items = page.locator("#contextMenu .contextMenuItem");
   await expect(items.first()).toBeVisible();
   // `main` is checked out: no Checkout, Delete, Merge, Rebase or Fast Forward.
-  await expect(items.filter({ hasText: /^(Checkout|Delete|Merge|Rebase|Fast)/ })).toHaveCount(0);
+  // Checkout in New Worktree… is the desktop host's own, outside the
+  // catalogue: shown there, greyed out (#509).
+  await expect(
+    items.filter({ hasText: /^(Checkout(?! in New Worktree)|Delete|Merge|Rebase|Fast)/ })
+  ).toHaveCount(0);
+  await expect(items.filter({ hasText: "Checkout in New Worktree…" })).toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
   await page.keyboard.press("Escape");
 
   await branchRow(page, "feature").click({ button: "right" });
@@ -304,6 +317,52 @@ test("the Stash view lists every stash as git does, follows one pushed outside t
   await files.first().click();
   await diffShown(page);
   await expect(page.locator("#diffViewer .diffViewerTitle")).toContainText("other.txt");
+
+  const logged = await closeAndReadLog();
+  expect(logged).not.toMatch(/ERROR:|"reportError"/);
+});
+
+test("Checkout in New Worktree… adds a worktree on the branch beside the repository, and the Tab switches to it, its graph on the branch (#509)", async () => {
+  const page = await launchOnRepo();
+  await showInactive(page);
+  // Offered where git lists the repository, named for it and the branch.
+  const added = `${realpathSync.native(repo.path)}-feature`.replace(/\\/g, "/");
+  alsoMade.push(added);
+
+  // Greyed out on the branch checked out here, saying why.
+  await branchRow(page, "main").click({ button: "right" });
+  const item = page.locator("#contextMenu .contextMenuItem", {
+    hasText: "Checkout in New Worktree…"
+  });
+  await expect(item).toHaveAttribute("aria-disabled", "true");
+  await expect(item).toHaveAttribute("title", "This branch is checked out here already.");
+  await page.keyboard.press("Escape");
+
+  await branchRow(page, "feature").click({ button: "right" });
+  await item.click();
+  const overlay = page.locator("#hostPrompt");
+  await expect(overlay).toBeVisible();
+  await expect(page.locator("#hostPromptInput")).toHaveValue(added);
+  await page.keyboard.press("Enter");
+
+  await expect
+    .poll(() => git("worktree", "list", "--porcelain"))
+    .toContain(`worktree ${added}\nHEAD`);
+  // The same Tab, now on the new worktree: its Worktrees view marks it
+  // current, and its graph has the branch checked out.
+  await expect
+    .poll(async () => {
+      const now = await focusedTabPage(app!);
+      return now
+        .locator('#worktreesView .sideViewRow[aria-current="true"]')
+        .getAttribute("data-path", { timeout: 1_000 })
+        .catch(() => null);
+    })
+    .toBe(added);
+  const switched = await focusedTabPage(app!);
+  await expect(
+    switched.locator('#commitTable .gitRef.head.active[data-name="feature"]')
+  ).toBeVisible();
 
   const logged = await closeAndReadLog();
   expect(logged).not.toMatch(/ERROR:|"reportError"/);

@@ -20,6 +20,7 @@ import {
 } from "@ging/shared/backend/utils/refActionCatalogue";
 import type { BatchAction, ContextMenuActionsVisibility } from "@ging/shared/types";
 import { ELLIPSIS } from "@ging/webview/utils/git";
+import { escapeHtml } from "@ging/webview/utils/html";
 import type { SvgIconName } from "@ging/webview/utils/icons";
 
 /** What a row's menu is decided from, besides the row. */
@@ -85,6 +86,36 @@ const PRESENTATION: Record<CatalogueRefAction, ActionPresentation> = {
 
 /** The group the cleanup item joins: the one that changes branches. */
 const CLEANUP_GROUP = 2;
+/** The group Checkout in New Worktree… joins: checkout's. */
+const CHECKOUT_GROUP = 1;
+
+/** The host's words for Checkout in New Worktree… (#509): its label, ellipsis
+ *  and all, and why it is greyed out. */
+export type NewWorktreeWords = { label: string; head: string; elsewhere: string };
+
+/**
+ * The desktop Branches view's Checkout in New Worktree… (#509). The desktop
+ * host's own, outside the action catalogue, so no `contextMenuActionsVisibility`
+ * key hides it (ADR-0033's addendum). Greyed out, saying why, on HEAD and on a
+ * branch another worktree has checked out — that worktree's path under the
+ * reason: git checks a branch out in one worktree at a time. Choosing it
+ * sends the branch alone; the host takes it only as a branch it listed.
+ */
+export function checkoutInNewWorktreeItem(
+  row: { isHead: boolean; otherWorktreePath: string | null },
+  words: NewWorktreeWords,
+  onClick: () => void
+): ContextMenuItem {
+  const item: ContextMenuItem = { title: escapeHtml(words.label), icon: "worktree", onClick };
+  if (row.isHead) {
+    item.disabled = true;
+    item.tooltip = words.head;
+  } else if (row.otherWorktreePath !== null) {
+    item.disabled = true;
+    item.tooltip = words.elsewhere + "\n" + row.otherWorktreePath;
+  }
+  return item;
+}
 
 const categoryOf = (row: BranchRowFacts): BranchCmvCategory =>
   row.isRemote ? "remoteBranch" : "branch";
@@ -148,14 +179,21 @@ export function singleBranchMenu(
   handlers: {
     run: (action: CatalogueRefAction) => void;
     cleanup: () => void;
+    /** Checkout in New Worktree…, where the host has it (#509): beside
+     *  checkout. */
+    newWorktree?: ContextMenuItem;
   }
 ): ContextMenuElement[] {
-  const items = CATALOGUE_REF_ACTIONS.filter((action) => singleActionApplies(action, row, ctx)).map(
-    (action) => {
-      const { group, label, icon } = PRESENTATION[action];
-      return { group, item: { title: label(row), icon, onClick: () => handlers.run(action) } };
-    }
-  );
+  const items: { group: number; item: ContextMenuItem }[] = CATALOGUE_REF_ACTIONS.filter((action) =>
+    singleActionApplies(action, row, ctx)
+  ).map((action) => {
+    const { group, label, icon } = PRESENTATION[action];
+    return { group, item: { title: label(row), icon, onClick: () => handlers.run(action) } };
+  });
+  if (handlers.newWorktree !== undefined) {
+    // After the catalogue's own of its group: `toSorted` keeps their order.
+    items.push({ group: CHECKOUT_GROUP, item: handlers.newWorktree });
+  }
   if (row.isCleanupCandidate) {
     items.push({
       group: CLEANUP_GROUP,

@@ -44,6 +44,7 @@ import { sendMessage } from "@ging/webview/utils/vscode";
 import {
   batchBranchMenu,
   type BranchMenuContext,
+  checkoutInNewWorktreeItem,
   singleActionApplies,
   singleBranchMenu
 } from "./branchMenu";
@@ -491,7 +492,10 @@ export function startSideViews(
       ["more", svgIcons.chevronDown, strings.more]
     ]);
     actions(stashView, [["refresh", svgIcons.refresh, strings.refresh]]);
-    actions(worktreesView, [["refresh", svgIcons.refresh, strings.refresh]]);
+    actions(worktreesView, [
+      ["addWorktree", svgIcons.add, strings.addWorktree],
+      ["refresh", svgIcons.refresh, strings.refresh]
+    ]);
   };
 
   const render = () => {
@@ -598,7 +602,20 @@ export function startSideViews(
           )
         : singleBranchMenu(leaf, menuContext(), {
             run: (action) => runOn(action, leaf),
-            cleanup: () => graph.openCleanup(repo)
+            cleanup: () => graph.openCleanup(repo),
+            // The desktop host's own (#509), where the Tab has a Worktrees
+            // view: a standalone worktree Tab has none (#516).
+            newWorktree: state.worktreesShown
+              ? checkoutInNewWorktreeItem(
+                  leaf,
+                  {
+                    label: strings.checkoutInNewWorktree,
+                    head: strings.checkoutInNewWorktreeHead,
+                    elsewhere: strings.checkoutInNewWorktreeElsewhere
+                  },
+                  () => post({ command: "sideViewAddWorktree", branch: leaf.branch })
+                )
+              : undefined
           });
     graph.showContextMenu(e, items, row);
   };
@@ -823,6 +840,9 @@ export function startSideViews(
           break;
         case "refresh":
           post({ command: "sideViewRefresh" });
+          break;
+        case "addWorktree":
+          post({ command: "sideViewAddWorktree", branch: null });
           break;
         case "more":
           // Only Branches and Remotes have More Actions, as in VS Code.

@@ -72,7 +72,11 @@ const STRINGS = Object.fromEntries(
     "openWorktreeInNewTab",
     "alreadyInThisTab",
     "locked",
-    "prunable"
+    "prunable",
+    "addWorktree",
+    "checkoutInNewWorktree",
+    "checkoutInNewWorktreeHead",
+    "checkoutInNewWorktreeElsewhere"
   ].map((key) => [key, `<${key}>`])
 ) as SideViewStrings;
 
@@ -196,6 +200,12 @@ const drawnAs = (markup: string) => {
   holder.innerHTML = markup;
   return holder.innerHTML;
 };
+
+/** The branch menu's Checkout in New Worktree… (#509), on the menu up now. */
+const newWorktreeItem = () =>
+  Array.from(document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem")).find(
+    (item) => item.textContent === "<checkoutInNewWorktree>"
+  );
 
 /** The column's edge, its handle (#459). */
 const resizer = () => document.getElementById("sideViewResizer")!;
@@ -633,6 +643,74 @@ describe("the desktop side views", () => {
     expect(worktreesSection().hidden).toBe(false);
     hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees: null, worktreesShown: false }));
     expect(worktreesSection().hidden).toBe(true);
+  });
+
+  // --- Adding a worktree (#509) --------------------------------------------
+
+  it("offers Add Worktree on the Worktrees heading, before Refresh, and asks the host for it", () => {
+    const actions = Array.from(
+      worktreesSection().querySelectorAll<HTMLElement>(".sideViewActions button")
+    );
+    expect(actions.map((b) => b.dataset.action)).toEqual(["addWorktree", "refresh"]);
+    expect(actions[0].title).toBe("<addWorktree>");
+    expect(actions[0].getAttribute("aria-label")).toBe("<addWorktree>");
+
+    clickElem(actions[0]);
+
+    expect(sideViewPosts()).toEqual([{ command: "sideViewAddWorktree", branch: null }]);
+  });
+
+  it.each(["topic", "remotes/origin/main"])(
+    "offers Checkout in New Worktree on %s, and asks the host for it by name",
+    (ref) => {
+      rightClick(row(ref));
+      const item = newWorktreeItem();
+      expect(item).toBeDefined();
+      expect(item!.getAttribute("aria-disabled")).toBeNull();
+      clickElem(item!);
+
+      expect(sideViewPosts()).toEqual([{ command: "sideViewAddWorktree", branch: ref }]);
+      // To the host, never the graph: the item is the desktop host's own.
+      expect(mock.sentMessages.filter((m) => !String(m.command).startsWith("sideView"))).toEqual(
+        []
+      );
+    }
+  );
+
+  it("greys Checkout in New Worktree out on HEAD and on a branch another worktree has, saying why", () => {
+    const roots = buildGroupedBranchRoots(BRANCHES, "main", {
+      checkedOutElsewhere: { topic: "/wt/feature" }
+    });
+    const held = state();
+    hear({ ...held, branches: { ...held.branches!, roots } });
+
+    rightClick(row("main"));
+    expect(newWorktreeItem()!.getAttribute("aria-disabled")).toBe("true");
+    expect(newWorktreeItem()!.title).toBe("<checkoutInNewWorktreeHead>");
+    clickElem(newWorktreeItem()!);
+    hideMenu();
+    rightClick(row("topic"));
+    expect(newWorktreeItem()!.getAttribute("aria-disabled")).toBe("true");
+    expect(newWorktreeItem()!.title).toBe("<checkoutInNewWorktreeElsewhere>\n/wt/feature");
+    clickElem(newWorktreeItem()!);
+
+    expect(sideViewPosts()).toEqual([]);
+  });
+
+  it("shows Checkout in New Worktree whatever the menus' visibility setting hides", () => {
+    const cmv = structuredClone(DEFAULT_CONTEXT_MENU_ACTIONS_VISIBILITY);
+    for (const key of Object.keys(cmv.branch)) {
+      (cmv.branch as Record<string, boolean>)[key] = false;
+    }
+    hear(state([], true, Number.MAX_SAFE_INTEGER, { cmv }));
+    rightClick(row("topic"));
+    expect(newWorktreeItem()).toBeDefined();
+  });
+
+  it("has no Checkout in New Worktree in a standalone worktree Tab (#516)", () => {
+    hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees: null, worktreesShown: false }));
+    rightClick(row("topic"));
+    expect(newWorktreeItem()).toBeUndefined();
   });
 
   // --- Search Branch and View Reflog (#459) ---------------------------------
