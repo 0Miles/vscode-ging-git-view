@@ -49,6 +49,27 @@ function branchDecorationUri(ref: string, flags: { dimmed: boolean; merged: bool
   });
 }
 
+/** The worktree codicon (CC BY 4.0, see LICENSE), as the extension ships it
+ *  for each theme kind. */
+export type WorktreeIconPath = { light: vscode.Uri; dark: vscode.Uri };
+
+/**
+ * A branch leaf's icon: the check for the head, the cloud for a remote branch,
+ * the worktree for a branch another worktree has checked out (#508) — as VS
+ * Code's Source Control Repositories list draws a worktree — and the branch
+ * otherwise. The worktree is the extension's own copy of the codicon: the
+ * codicon font of a VS Code older than the one that added `worktree` (1.104
+ * has none) would draw a ThemeIcon of it blank.
+ */
+export function branchLeafIcon(
+  leaf: BranchTreeLeaf,
+  worktreeIcon: WorktreeIconPath
+): vscode.ThemeIcon | WorktreeIconPath {
+  if (leaf.isHead) return new vscode.ThemeIcon("check");
+  if (leaf.isRemote) return new vscode.ThemeIcon("cloud");
+  return leaf.otherWorktreePath !== null ? worktreeIcon : new vscode.ThemeIcon("git-branch");
+}
+
 /** A TreeItem backed by one node of the branch tree. Carries the node and its
  *  repo so commands invoked from the context menu have everything they need. */
 class BranchItem extends vscode.TreeItem {
@@ -57,7 +78,8 @@ class BranchItem extends vscode.TreeItem {
     public readonly repo: string,
     selectionGen: number,
     folderGen: number,
-    defaultBranch: string | null
+    defaultBranch: string | null,
+    worktreeIcon: WorktreeIconPath
   ) {
     super(
       node.type === "group" ? l10n.t("branchView.group." + node.kind) : node.name,
@@ -93,18 +115,7 @@ class BranchItem extends vscode.TreeItem {
       this.contextValue =
         (node.isRemote ? "branch-remote" : node.isHead ? "branch-current" : "branch-local") +
         (node.isCleanupCandidate ? "-candidate" : "");
-      // A branch another worktree has checked out wears VS Code's own
-      // worktree codicon, as its Source Control Repositories list draws a
-      // worktree (#508); the head keeps its check.
-      this.iconPath = new vscode.ThemeIcon(
-        node.isHead
-          ? "check"
-          : node.isRemote
-            ? "cloud"
-            : node.otherWorktreePath !== null
-              ? "worktree"
-              : "git-branch"
-      );
+      this.iconPath = branchLeafIcon(node, worktreeIcon);
       // The description carries the facts that read as words. Both can apply at
       // once now that the age is no longer gated on the branch being hideable —
       // a long-idle checked-out branch reads "current · 3mo".
@@ -155,6 +166,8 @@ type BranchesProviderDeps = {
   /** "Always show" name/glob patterns. Needed here only to mark which leaves the
    *  cleanup dialog would propose, so the menu item can appear on those rows. */
   resolveExemptPatterns: () => string[];
+  /** The icon of a branch another worktree has checked out (#508). */
+  worktreeIcon: WorktreeIconPath;
 };
 
 class BranchesProvider implements vscode.TreeDataProvider<BranchItem> {
@@ -262,7 +275,14 @@ class BranchesProvider implements vscode.TreeDataProvider<BranchItem> {
           : [];
     return nodes.map(
       (node) =>
-        new BranchItem(node, this.repo!, this.selectionGen, this.folderGen, this.defaultBranch)
+        new BranchItem(
+          node,
+          this.repo!,
+          this.selectionGen,
+          this.folderGen,
+          this.defaultBranch,
+          this.deps.worktreeIcon
+        )
     );
   }
 
@@ -278,7 +298,8 @@ class BranchesProvider implements vscode.TreeDataProvider<BranchItem> {
       this.repo,
       this.selectionGen,
       this.folderGen,
-      this.defaultBranch
+      this.defaultBranch,
+      this.deps.worktreeIcon
     );
   }
 
@@ -293,7 +314,8 @@ class BranchesProvider implements vscode.TreeDataProvider<BranchItem> {
           this.repo,
           this.selectionGen,
           this.folderGen,
-          this.defaultBranch
+          this.defaultBranch,
+          this.deps.worktreeIcon
         );
   }
 
