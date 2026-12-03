@@ -194,12 +194,39 @@ test("a branch another worktree has checked out wears the worktree icon in the g
   await expect(branchRow(page, "main")).toHaveAttribute("title", "main");
 
   // Both themes, as the system's switch reaches the app, kept with the run.
+  //
+  // Taken by the page's webContents (`capturePage`), not Playwright's
+  // `page.screenshot`: the E2E window is shown at opacity 0 (quietWindows.js),
+  // and on Linux, Chromium answers a DevTools `Page.captureScreenshot` for such
+  // a window only once a later capture asks for a frame again, so the first
+  // one waits out its timeout. `capturePage` copies the page's own surface,
+  // which the window's opacity does not touch. Each image is read back too: a
+  // pixel of the graph's empty area is the theme's editor background, so the
+  // file shows that theme and not the frame before the switch.
+  const editorBackground = { dark: "1f1f1f", light: "ffffff" } as const;
+  const capture = () =>
+    app!.evaluate(async ({ webContents }, url) => {
+      const contents = webContents.getAllWebContents().find((wc) => wc.getURL() === url)!;
+      const image = await contents.capturePage();
+      const { width, height } = image.getSize();
+      // BGRA, top-left pixel of a one-pixel crop near the bottom-right corner.
+      const [b, g, r] = image.crop({ x: width - 8, y: height - 8, width: 1, height: 1 }).toBitmap();
+      return {
+        png: image.toPNG().toString("base64"),
+        corner: [r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("")
+      };
+    }, page.url());
   const shoot = async (kind: "dark" | "light") => {
     await app!.evaluate(({ nativeTheme }, source) => {
       nativeTheme.themeSource = source;
     }, kind);
     await expect(page.locator("body")).toContainClass(`vscode-${kind}`);
-    await page.screenshot({ path: test.info().outputPath(`worktree-branch-${kind}.png`) });
+    let shot = await capture();
+    await expect.poll(async () => (shot = await capture()).corner).toBe(editorBackground[kind]);
+    writeFileSync(
+      test.info().outputPath(`worktree-branch-${kind}.png`),
+      Buffer.from(shot.png, "base64")
+    );
   };
   await shoot("dark");
   await shoot("light");
