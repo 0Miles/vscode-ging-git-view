@@ -570,6 +570,33 @@ describe("the desktop side views", () => {
     expect(rows[2].getAttribute("aria-disabled")).toBe("true");
   });
 
+  it("draws a branch another worktree has checked out with the worktree icon, the head with its check (#508)", () => {
+    const base = state();
+    hear({
+      ...base,
+      branches: {
+        ...base.branches!,
+        roots: buildGroupedBranchRoots(BRANCHES, "main", {
+          merged: new Set(),
+          inactive: new Set(),
+          hidable: new Set(),
+          dates: {},
+          checkedOutElsewhere: { topic: "/wt/topic" }
+        }),
+        rows: { ...base.branches!.rows, topic: { description: "", tooltip: "topic at /wt/topic" } }
+      }
+    });
+    const icon = (ref: string) => row(ref).querySelector(".sideViewIcon svg path")!;
+    // The codicon `worktree` glyph (@vscode/codicons src/icons/worktree.svg).
+    expect(icon("topic").getAttribute("d")).toMatch(/^M12\.854 14\.8542L14\.854 12\.8542/);
+    expect(row("topic").title).toBe("topic at /wt/topic");
+    // The head keeps its check; a branch no worktree holds keeps the branch.
+    expect(row("main").querySelector(".sideViewIcon")!.innerHTML).toBe(drawnAs(svgIcons.check));
+    expect(row("feature/login").querySelector(".sideViewIcon")!.innerHTML).toBe(
+      drawnAs(svgIcons.branch)
+    );
+  });
+
   it("asks the host to switch to a row clicked, but not for the current row nor one offered no switch", () => {
     clickElem(worktreeRow(DEFAULT_REPO));
     clickElem(worktreeRow("/wt/gone"));

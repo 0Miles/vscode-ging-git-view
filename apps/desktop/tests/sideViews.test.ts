@@ -377,6 +377,28 @@ describe("the desktop side views' host half", () => {
     });
   });
 
+  it("names the other worktree that has a branch checked out in its tooltip and leaf (#508)", async () => {
+    const { views, settled, reads, filterStore } = setUp();
+    reads.mockImplementation(async () => ({
+      ...facts(filterStore.get(REPO)),
+      checkedOutElsewhere: { old: "/repos/alpha-old", done: "/repos/alpha-done" }
+    }));
+    views.receive({ command: "sideViewReady" });
+    const { rows, roots } = (await settled()).branches!;
+
+    expect(rows.old.tooltip).toBe("old\nbranchView.checkedOutElsewhere|/repos/alpha-old");
+    expect(rows.done.tooltip).toBe(
+      "done\nbranchView.mergedInto|main\nbranchView.checkedOutElsewhere|/repos/alpha-done"
+    );
+    expect(rows.main.tooltip).toBe("main");
+    const leaf = (ref: string) =>
+      roots
+        .flatMap((n) => (n.type === "group" ? n.children : [n]))
+        .find((n) => n.type === "leaf" && n.branch === ref);
+    expect(leaf("old")).toMatchObject({ otherWorktreePath: "/repos/alpha-old" });
+    expect(leaf("main")).toMatchObject({ isHead: true, otherWorktreePath: null });
+  });
+
   it("stops sending while the page loads anew, until it listens again", async () => {
     const { views, sent, settled } = setUp();
     views.receive({ command: "sideViewReady" });
