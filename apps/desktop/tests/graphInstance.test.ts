@@ -120,7 +120,16 @@ function setUp() {
     picked: (root: string) => string | null = () => null,
     /** Whether its Tab switches when asked: false for a busy Tab kept
      *  where it is. */
-    switches = true
+    switches = true,
+    {
+      standalone = false,
+      elsewhere = new Set<string>()
+    }: {
+      /** A standalone worktree Tab's instance (#516). */
+      standalone?: boolean;
+      /** The worktrees another Tab shows. */
+      elsewhere?: Set<string>;
+    } = {}
   ) => {
     const page = fakeWebview();
     const { ports, answers, calls } = fakePorts();
@@ -132,12 +141,17 @@ function setUp() {
     const diffs: ViewerMessage[] = [];
     /** The worktrees it asked its Tab to switch to (#506). */
     const switched: string[] = [];
+    /** The worktrees it asked to open in a Tab of their own (#516). */
+    const openedInNewTab: string[] = [];
     const instance = createGraphInstance(shared, {
       repo,
       switchWorktree: async (target) => {
         switched.push(target);
         return switches;
       },
+      standalone,
+      openInNewTab: async (target) => void openedInNewTab.push(target),
+      shownElsewhere: (target) => elsewhere.has(target),
       channel: page.webview,
       prompts: ports.prompts,
       postSideView: (message) => {
@@ -152,7 +166,17 @@ function setUp() {
       pickFile: async (root) => picked(root)
     });
     instances.push(instance);
-    return { instance, answers, state, asked: calls, diffs, sideViews, switched, ...page };
+    return {
+      instance,
+      answers,
+      state,
+      asked: calls,
+      diffs,
+      sideViews,
+      switched,
+      openedInNewTab,
+      ...page
+    };
   };
   return { shared, repos, open, logged, opened, revealed, copied };
 }
@@ -417,6 +441,48 @@ describe("a graph instance", () => {
     // Neither reached the dispatch: the Tab's own write is its Tab's to make.
     expect(page.state.getLastActiveRepo()).toBe(main);
     expect(logged).toContain(`tabs: the Tab on ${main} stays on it, not ${repos[1]}`);
+  });
+
+  it("opens a worktree of its own in a Tab of its own, and marks one another Tab shows (#516)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const linked = `${main}-linked`;
+    git(["worktree", "add", linked, "-b", "linked"], main);
+    onTestFinished(() => rmrf(linked));
+    const elsewhere = new Set<string>();
+    const page = open(main, () => null, true, { elsewhere });
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() =>
+      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked])
+    );
+
+    await page.instance.sideView({
+      command: "sideViewWorktree",
+      action: "openInNewTab",
+      path: linked
+    });
+    elsewhere.add(linked);
+    page.instance.tabsChanged();
+
+    expect(page.openedInNewTab).toEqual([linked]);
+    expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.elsewhere)).toEqual([false, true]);
+  });
+
+  it("shows its own worktree alone in a standalone worktree Tab: no Worktrees view, nothing to switch to (#516)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const linked = `${main}-linked`;
+    git(["worktree", "add", linked, "-b", "linked"], main);
+    onTestFinished(() => rmrf(linked));
+    const page = open(linked, () => null, true, { standalone: true });
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+
+    await page.receive({ command: "selectRepo", repo: main });
+
+    expect(page.sideViews.at(-1)).toMatchObject({ worktrees: null, worktreesShown: false });
+    expect(Object.keys(page.instance.pageViewState().repos)).toEqual([linked]);
+    expect(page.switched).toEqual([]);
   });
 
   it("puts its page back on its own worktree when one it asked for cannot be switched to, saying so once (#506)", async () => {
