@@ -10090,12 +10090,15 @@ function showContextMenu(e: Event, rawItems: ContextMenuElement[], sourceElem: H
     const gutter =
       item.checked === true ? svgIcons.check : item.icon !== undefined ? svgIcons[item.icon] : "";
     html +=
-      '<li class="contextMenuItem" role="' +
+      '<li class="contextMenuItem' +
+      (item.disabled === true ? " disabled" : "") +
+      '" role="' +
       (item.checked === undefined ? "menuitem" : "menuitemcheckbox") +
       '" tabindex="-1" data-index="' +
       i +
       '"' +
       (item.checked === undefined ? "" : ' aria-checked="' + item.checked + '"') +
+      (item.disabled === true ? ' aria-disabled="true"' : "") +
       '><span class="contextMenuItemGutter">' +
       gutter +
       '</span><span class="contextMenuItemLabel">' +
@@ -10140,7 +10143,9 @@ function showContextMenu(e: Event, rawItems: ContextMenuElement[], sourceElem: H
     // The click can land on the item's gutter or label span, so resolve back to
     // the <li> that carries data-index rather than trusting ev.target.
     const item = (<HTMLElement>ev.target).closest<HTMLElement>(".contextMenuItem");
-    if (item === null) return;
+    // A disabled item is chosen to no effect, the menu left open as a native
+    // one is.
+    if (item === null || item.classList.contains("disabled")) return;
     hideContextMenu();
     items[parseInt(item.dataset.index!)]!.onClick();
   });

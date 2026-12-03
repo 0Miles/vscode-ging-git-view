@@ -211,4 +211,17 @@ describe("the desktop host's Tabs", () => {
     expect(tabs.list()).toEqual([]);
     expect(changes()).toBe(before);
   });
+
+  it("move a Tab to another repository key, unless another Tab holds it (#506)", () => {
+    const { tabs, open, repos } = setUp();
+    const a = open("/a").tab;
+    open("/b");
+
+    expect(tabs.rekey(a.id, "/b")).toBe(false);
+    expect(tabs.rekey(a.id, "/a-common")).toBe(true);
+    expect(tabs.rekey(999, "/c")).toBe(false);
+
+    expect(repos()).toEqual(["/a-common", "/b"]);
+    expect(tabs.find("/a-common")).toBe(a);
+  });
 });

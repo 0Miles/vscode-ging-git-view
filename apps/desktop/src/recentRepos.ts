@@ -1,9 +1,12 @@
-/* The recently opened list (#394): on the desktop host, the known repositories
- * are what the user opened, initialized or named on a command line
- * (GLOSSARY.md), so the list is that set — the `RepoSource`'s, nothing kept
- * beside it — in the order it was last opened in. Only the order is this
- * module's, kept in `HostStorage`'s workspace tier beside the set itself, and
- * what was last found of each folder on disk. */
+/* The recently opened list (#394): on the desktop host, the repositories the
+ * user opened, initialized or named on a command line (GLOSSARY.md's Known
+ * repository), in the order they were last opened in. A repository, not each
+ * of its worktrees (#506): the known set also holds every worktree a Tab has
+ * shown — their graph state is kept there — so the list is the repositories it
+ * was told were opened (`opened`, with the main worktree's path), each still
+ * in the known set. That list and its order are this module's, kept in
+ * `HostStorage`'s workspace tier beside the set itself, and what was last
+ * found of each folder on disk. */
 
 import path from "node:path";
 
@@ -12,8 +15,12 @@ import type { StateStore } from "@ging/core/host/ports";
 import type { DesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import type { RecentRepoEntry } from "@ging/webview/desktop/window/protocol";
 
-/** Its key in the workspace tier, beside core's known repositories. */
-const KEY = "desktopRecentRepos";
+/** Its key in the workspace tier, beside core's known repositories: the
+ *  repositories, the one opened last first (#506). */
+const KEY = "desktopRecentRepositories";
+/** Where versions before #506 kept only an order over the known set, which
+ *  the list then was: read once, to start `KEY` from. */
+const KEY_BEFORE_506 = "desktopRecentRepos";
 
 /**
  * How many the list shows, and how many it keeps an order for: about what
@@ -26,12 +33,12 @@ const KEY = "desktopRecentRepos";
 export const RECENT_REPOS_SHOWN = 20;
 
 export type RecentRepos = {
-  /** `repo`, as the known set spells it, was opened: first in the list now. */
+  /** The repository `repo` — its main worktree's path, as the known set
+   *  spells it — was opened: first in the list now. */
   opened(repo: string): void;
-  /** The known repositories, the one opened last first; those never opened
-   *  since the list began keeping an order go last, in path order; no more
-   *  than `RECENT_REPOS_SHOWN`. A repository whose folder was not there when
-   *  last looked at (`check`) is listed, and marked. */
+  /** The repositories opened, the one opened last first, each still known;
+   *  no more than `RECENT_REPOS_SHOWN`. A repository whose folder was not
+   *  there when last looked at (`check`) is listed, and marked. */
   list(): RecentRepoEntry[];
   /** Look at each listed folder on disk again, without holding the caller:
    *  a folder that does not answer (a network share gone away) is left as it
@@ -45,11 +52,18 @@ export type RecentRepos = {
 
 type RecentReposDeps = {
   store: StateStore;
-  repoSource: Pick<DesktopRepoSource, "getRepos" | "dropRepo" | "onDidChangeRepos">;
+  repoSource: Pick<DesktopRepoSource, "getRepos" | "addRepo" | "dropRepo" | "onDidChangeRepos">;
+  /** The main worktree of the repository `folder` is a worktree of, as git
+   *  spells it; null when git cannot say, or the repository has none (bare).
+   *  Asked once, of the list a version before #506 left: it opened each
+   *  linked worktree as a repository of its own. */
+  repositoryOf?: (folder: string) => Promise<string | null>;
   /** Whether a folder is there to open: `resolveCurrentRepo`'s test, the one
    *  a Current repository is held to (GLOSSARY.md's Known repository). */
   isUsable?: (folder: string) => Promise<boolean>;
-  /** What `check` found differs from what `list` said. */
+  /** What `list` says changed otherwise than by `opened` or `forget`: what
+   *  `check` found differs from what it said, or the list a version before
+   *  #506 left now names its repositories. */
   onChange?: () => void;
 };
 
@@ -57,17 +71,59 @@ export function createRecentRepos({
   store,
   repoSource,
   isUsable = isUsableRepoPathAsync,
+  repositoryOf = async () => null,
   onChange = () => {}
 }: RecentReposDeps): RecentRepos {
-  /** The order kept, each entry once; anything else there (a later
-   *  version's, say) is no order at all. */
-  const kept = (): string[] => {
-    const value = store.get<unknown>(KEY, []);
+  /** The paths under `key`, each once; null when it holds no list (nothing
+   *  written yet, or a later version's). */
+  const read = (key: string): string[] | null => {
+    const value = store.get<unknown>(key, null);
     return Array.isArray(value)
       ? [...new Set(value.filter((p): p is string => typeof p === "string"))]
-      : [];
+      : null;
   };
   const keep = (order: string[]) => void store.update(KEY, order.slice(0, RECENT_REPOS_SHOWN));
+  /** The list kept. Read before it was ever written, it is what the list of
+   *  versions before #506 showed — its order, then the known repositories it
+   *  had none for, in path order — taken once, before this session's Tabs
+   *  add any worktree to the known set. */
+  const startedFrom = ((): string[] => {
+    if (read(KEY) !== null) return [];
+    const known = repoSource.getRepos();
+    const ordered = (read(KEY_BEFORE_506) ?? []).filter((p) => Object.hasOwn(known, p));
+    const rest = Object.keys(known).filter((p) => !ordered.includes(p));
+    const list = [...ordered, ...rest].slice(0, RECENT_REPOS_SHOWN);
+    keep(list);
+    return list;
+  })();
+  // What it started from stands in for a write the store has not taken.
+  const kept = (): string[] => read(KEY) ?? startedFrom;
+  /** What `opened` was told since the list started, the one opened last
+   *  first: ahead of the earlier list, whatever git says of it. */
+  let openedSince: string[] = [];
+  /** While the earlier list's repositories join the known set: an order
+   *  written ahead of them is not an order of repositories it dropped. */
+  let joining = false;
+  // Each linked worktree the earlier list held stands for its repository:
+  // its main worktree takes its place, known from now on, once git has said
+  // so. What was opened meanwhile stays first. The order is written before
+  // they join the known set, so that whatever hears of the set's change (the
+  // main process's Open Recent menu) lists them; and told after, for when
+  // every one of them was known already and the set did not change.
+  if (startedFrom.length > 0) {
+    void Promise.all(startedFrom.map((p) => repositoryOf(p).catch(() => null))).then((mains) => {
+      const mapped = startedFrom.map((p, i) => mains[i] ?? p);
+      if (mapped.every((p, i) => p === startedFrom[i])) return;
+      keep([...new Set([...openedSince, ...mapped])]);
+      joining = true;
+      try {
+        for (const main of mapped) repoSource.addRepo(main);
+      } finally {
+        joining = false;
+      }
+      onChange();
+    });
+  }
   /** Folders found not there when last looked at. */
   const missing = new Set<string>();
   /** Folders being looked at now: one look at a time each. */
@@ -75,13 +131,14 @@ export function createRecentRepos({
 
   const listed = (): string[] => {
     const known = repoSource.getRepos();
-    const ordered = kept().filter((p) => Object.hasOwn(known, p));
-    const rest = Object.keys(known).filter((p) => !ordered.includes(p));
-    return [...ordered, ...rest].slice(0, RECENT_REPOS_SHOWN);
+    return kept()
+      .filter((p) => Object.hasOwn(known, p))
+      .slice(0, RECENT_REPOS_SHOWN);
   };
 
   // A repository that leaves the set leaves the order, whatever dropped it.
   const changed = repoSource.onDidChangeRepos((repos) => {
+    if (joining) return;
     const order = kept();
     if (order.some((p) => !Object.hasOwn(repos, p))) {
       keep(order.filter((p) => Object.hasOwn(repos, p)));
@@ -91,6 +148,7 @@ export function createRecentRepos({
 
   return {
     opened: (repo) => {
+      openedSince = [repo, ...openedSince.filter((p) => p !== repo)];
       const known = repoSource.getRepos();
       keep([repo, ...kept().filter((p) => p !== repo && Object.hasOwn(known, p))]);
     },
@@ -116,6 +174,7 @@ export function createRecentRepos({
       }
     },
     forget: (repo) => {
+      openedSince = openedSince.filter((p) => p !== repo);
       repoSource.dropRepo(repo);
       keep(kept().filter((p) => p !== repo));
     },

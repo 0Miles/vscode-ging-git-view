@@ -5,8 +5,10 @@ import { DEFAULT_CONTEXT_MENU_ACTIONS_VISIBILITY } from "@ging/shared/backend/ut
 import type {
   SideViewStash,
   SideViewStateMessage,
-  SideViewStrings
+  SideViewStrings,
+  SideViewWorktree
 } from "@ging/webview/desktop/sideViews/protocol";
+import { svgIcons } from "@ging/webview/utils/icons";
 
 import {
   clickElem,
@@ -63,7 +65,12 @@ const STRINGS = Object.fromEntries(
     "noStashes",
     "search",
     "viewReflog",
-    "resize"
+    "resize",
+    "worktrees",
+    "revealWorktree",
+    "copyWorktreePath",
+    "locked",
+    "prunable"
   ].map((key) => [key, `<${key}>`])
 ) as SideViewStrings;
 
@@ -71,6 +78,44 @@ const STRINGS = Object.fromEntries(
 const STASHES: SideViewStash[] = [
   { id: "aaa111", selector: "stash@{0}", message: "On main: newer", tooltip: "newer" },
   { id: "bbb222", selector: "stash@{1}", message: "On main: older", tooltip: "older" }
+];
+
+/** The repository's worktrees, as the host lists them (#506): the main one,
+ *  the Tab's own; a linked one, locked; and one git would prune. */
+const WORKTREES: SideViewWorktree[] = [
+  {
+    path: DEFAULT_REPO,
+    main: true,
+    current: true,
+    label: "repo",
+    description: "current · main",
+    locked: false,
+    prunable: false,
+    switchable: true,
+    tooltip: "main tooltip"
+  },
+  {
+    path: "/wt/feature",
+    main: false,
+    current: false,
+    label: "feature",
+    description: "feature/x",
+    locked: true,
+    prunable: false,
+    switchable: true,
+    tooltip: "feature tooltip"
+  },
+  {
+    path: "/wt/gone",
+    main: false,
+    current: false,
+    label: "gone",
+    description: "old",
+    locked: false,
+    prunable: true,
+    switchable: false,
+    tooltip: "gone tooltip"
+  }
 ];
 
 const BRANCHES = ["main", "feature/login", "topic", "remotes/origin/main"];
@@ -106,6 +151,7 @@ function state(
         ]
       : [],
     stashes: STASHES,
+    worktrees: WORKTREES,
     cmv: DEFAULT_CONTEXT_MENU_ACTIONS_VISIBILITY,
     strings: STRINGS,
     ...more
@@ -131,6 +177,16 @@ const row = (ref: string) => {
 /** A button on the Branches view's heading. */
 const branchesAction = (action: string) =>
   document.querySelector<HTMLElement>(`#branchesView .sideViewActions [data-action="${action}"]`);
+
+/** The Worktrees view's section (#506). */
+const worktreesSection = () => document.getElementById("worktreesView")!;
+
+/** `markup` as the page serializes it once drawn. */
+const drawnAs = (markup: string) => {
+  const holder = document.createElement("div");
+  holder.innerHTML = markup;
+  return holder.innerHTML;
+};
 
 /** The column's edge, its handle (#459). */
 const resizer = () => document.getElementById("sideViewResizer")!;
@@ -363,7 +419,7 @@ describe("the desktop side views", () => {
   it("lists the stashes third in the column, newest first, each with its selector", () => {
     collapseStashes();
     const sections = Array.from(document.querySelectorAll("#sideViews > section")).map((s) => s.id);
-    expect(sections).toEqual(["branchesView", "remotesView", "stashView"]);
+    expect(sections).toEqual(["branchesView", "remotesView", "stashView", "worktreesView"]);
     expect(document.querySelector("#stashView .sideViewTitleText")?.textContent).toBe("<stashes>");
 
     const rows = Array.from(document.querySelectorAll<HTMLElement>("#stashView .sideViewRow"));
@@ -454,6 +510,81 @@ describe("the desktop side views", () => {
   it("asks the host to read the stashes again from its heading", () => {
     clickElem(document.querySelector('#stashView .sideViewActions [data-action="refresh"]')!);
     expect(sideViewPosts()).toEqual([{ command: "sideViewRefresh" }]);
+  });
+
+  // --- The Worktrees view (#506) -------------------------------------------
+
+  const worktreeRow = (path: string) => {
+    const elem = Array.from(
+      document.querySelectorAll<HTMLElement>("#worktreesView .sideViewRow")
+    ).find((r) => r.dataset.path === path);
+    expect(elem, path).not.toBeUndefined();
+    return elem!;
+  };
+
+  it("opens while the repository has a linked worktree, closes with the main one alone, until the user says otherwise", () => {
+    expect(worktreesSection().classList.contains("open")).toBe(true);
+    hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees: WORKTREES.slice(0, 1) }));
+    expect(worktreesSection().classList.contains("open")).toBe(false);
+    hear(state());
+    expect(worktreesSection().classList.contains("open")).toBe(true);
+
+    // Closed by the user: it stays closed on this page, whatever is listed.
+    clickElem(worktreesSection().querySelector(".sideViewTitle")!);
+    hear(state());
+    expect(worktreesSection().classList.contains("open")).toBe(false);
+    clickElem(worktreesSection().querySelector(".sideViewTitle")!);
+    hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees: WORKTREES.slice(0, 1) }));
+    expect(worktreesSection().classList.contains("open")).toBe(true);
+  });
+
+  it("lists the worktrees last in the column: the main one with the repo icon, a linked one with the worktree icon, the current one marked", () => {
+    expect(document.querySelector("#worktreesView .sideViewTitleText")?.textContent).toBe(
+      "<worktrees>"
+    );
+    const rows = Array.from(document.querySelectorAll<HTMLElement>("#worktreesView .sideViewRow"));
+    expect(
+      rows.map((r) => [
+        r.querySelector(".sideViewLabel")?.textContent,
+        r.querySelector(".sideViewDescription")?.textContent,
+        r.title
+      ])
+    ).toEqual([
+      ["repo", "current · main", "main tooltip"],
+      ["feature", "feature/x · <locked>", "feature tooltip"],
+      ["gone", "old · <prunable>", "gone tooltip"]
+    ]);
+    expect(rows.map((r) => r.querySelector(".sideViewIcon")!.innerHTML)).toEqual(
+      [svgIcons.repo, svgIcons.worktree, svgIcons.worktree].map(drawnAs)
+    );
+    expect(rows.map((r) => r.getAttribute("aria-current"))).toEqual(["true", null, null]);
+    expect(rows[2].getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("asks the host to switch to a row clicked, but not for the current row nor one offered no switch", () => {
+    clickElem(worktreeRow(DEFAULT_REPO));
+    clickElem(worktreeRow("/wt/gone"));
+    clickElem(worktreeRow("/wt/feature"));
+
+    expect(sideViewPosts()).toEqual([
+      { command: "sideViewWorktree", action: "switch", path: "/wt/feature" }
+    ]);
+  });
+
+  it("offers Reveal and Copy Path, Reveal greyed out and doing nothing where the folder is not there", () => {
+    rightClick(worktreeRow("/wt/gone"));
+    expect(menuItemLabels()).toEqual(["<revealWorktree>", "<copyWorktreePath>"]);
+    const reveal = document.querySelector<HTMLElement>("#contextMenu .contextMenuItem")!;
+    expect(reveal.getAttribute("aria-disabled")).toBe("true");
+    clickElem(reveal);
+    clickItem("<copyWorktreePath>");
+    rightClick(worktreeRow("/wt/feature"));
+    clickItem("<revealWorktree>");
+
+    expect(sideViewPosts()).toEqual([
+      { command: "sideViewWorktree", action: "copyPath", path: "/wt/gone" },
+      { command: "sideViewWorktree", action: "reveal", path: "/wt/feature" }
+    ]);
   });
 
   // --- Search Branch and View Reflog (#459) ---------------------------------

@@ -1,13 +1,15 @@
 /* The desktop host's Tabs (GLOSSARY.md), as a list apart from Electron: which
  * Tabs are open, in what order, which one is focused, and the rule that a
- * repository is open in at most one of them (#393). What a Tab shows — its
- * view, its webview instance — is the main process's, handed in as `C`. */
+ * repository is open in at most one of them (#393, #506). What a Tab shows —
+ * its view, its webview instance, which of its repository's worktrees — is
+ * the main process's, handed in as `C`. */
 
 export type Tab<C> = {
   /** Unique for the life of the process; never reused. */
   readonly id: number;
-  /** Its Current repository's path, as the Tab was opened on it. */
-  readonly repo: string;
+  /** What tells its repository from any other (tabWindow.ts: its common dir,
+   *  or a path where git could not say). Changed only by `rekey`. */
+  repo: string;
   content: C;
 };
 
@@ -19,8 +21,12 @@ export type Tabs<C> = {
   focused(): Tab<C> | null;
   /** The Tab open on `repo`, spelled exactly so, if any. */
   find(repo: string): Tab<C> | null;
+  /** Tab `id` is on `repo` from now on — unless another Tab already is,
+   *  which would break the rule; false then, and for an id no Tab has. */
+  rekey(id: number, repo: string): boolean;
   /** Focus the Tab open on `repo`, or else open one after the others, with
-   *  what `make` makes, and focus that. `opened` says which. */
+   *  what `make` makes, and focus that. `opened` says which. Throws once
+   *  `disposeAll` has run: the window is gone. */
   open(repo: string, make: () => C): { tab: Tab<C>; opened: boolean };
   /** Bring Tab `id` to the front; an id no Tab has changes nothing. */
   focus(id: number): void;
@@ -37,8 +43,11 @@ export type Tabs<C> = {
   /** Leave the Welcome page for `returnTo`, if there is one. */
   restoreFocus(): void;
   /** Close every Tab without a word to `onChange`: the window is going, and
-   *  the list as it stood is what the next session opens. */
+   *  the list as it stood is what the next session opens. No Tab opens after
+   *  it (`open`). */
   disposeAll(): void;
+  /** Whether `disposeAll` has run. */
+  disposed(): boolean;
 };
 
 type TabsDeps<C> = {
@@ -69,6 +78,7 @@ export function createTabs<C>({
   let focusedId: number | null = null;
   let welcomeInFront = false;
   let nextId = 0;
+  let gone = false;
 
   const find = (repo: string) => tabs.find((tab) => tab.repo === repo) ?? null;
   const byId = (id: number | null) => tabs.find((tab) => tab.id === id) ?? null;
@@ -83,7 +93,15 @@ export function createTabs<C>({
     list: () => tabs,
     focused: () => (welcomeInFront ? null : byId(focusedId)),
     find,
+    rekey(id, repo) {
+      const tab = byId(id);
+      const holder = find(repo);
+      if (tab === null || (holder !== null && holder !== tab)) return false;
+      tab.repo = repo;
+      return true;
+    },
     open(repo, make) {
+      if (gone) throw new Error(`tabs: the window is gone, no Tab opens on ${repo}`);
       const existing = find(repo);
       if (existing !== null) {
         focus(existing.id);
@@ -116,11 +134,13 @@ export function createTabs<C>({
       if (welcomeInFront && focusedId !== null) focus(focusedId);
     },
     disposeAll() {
+      gone = true;
       const closing = tabs;
       tabs = [];
       focusedId = null;
       welcomeInFront = false;
       closing.forEach((tab) => dispose(tab.content));
-    }
+    },
+    disposed: () => gone
   };
 }

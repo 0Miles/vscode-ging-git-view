@@ -10,9 +10,11 @@ import { createBranchFilterStore } from "@ging/core/extension/branchFilterStore"
 import type { CommitDiffRequest } from "@ging/core/extension/commitDiff";
 import type { RemoteTarget } from "@ging/core/extension/remoteCommands";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
+import type { WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import type { ListedStashHost } from "@ging/core/extension/stashList";
 import { createSideViewLayoutStore } from "@ging/desktop/sideViewLayout";
 import { createSideViews } from "@ging/desktop/sideViews";
+import type { WorktreeEntry } from "@ging/shared/backend/types";
 import type { GitRepoSet, GitRepoState } from "@ging/shared/types";
 import {
   isSideViewRequest,
@@ -55,6 +57,20 @@ function facts(filter: string[] = []): BranchFactsResult {
 }
 
 type SimpleGit = ListedStashHost["git"];
+
+/** A worktree as git lists one, with nothing more said of it. */
+const worktree = (folder: string, flags: Partial<WorktreeEntry> = {}): WorktreeEntry => ({
+  path: folder,
+  head: "0123456789abcdef0123456789abcdef01234567",
+  branch: null,
+  detached: false,
+  bare: false,
+  locked: false,
+  lockedReason: null,
+  prunable: false,
+  prunableReason: null,
+  ...flags
+});
 
 /** A git that lists no stash, and never runs: the tests on branches and
  *  remotes have no repository on disk. */
@@ -118,8 +134,14 @@ function setUp(
   {
     stashRepo,
     diffOpens = true,
-    watchDebounceMs = 60_000
+    watchDebounceMs = 60_000,
+    worktrees = [worktree(REPO, { branch: "main" })],
+    unusable = {}
   }: {
+    /** What listing the repository's worktrees answers. */
+    worktrees?: WorktreeEntry[];
+    /** Why a worktree, by path, is not one to switch to now. */
+    unusable?: Record<string, WorktreeUnusable>;
     /** A real repository whose stashes the Stash view lists. */
     stashRepo?: string;
     /** What opening a diff answers. */
@@ -150,6 +172,10 @@ function setUp(
   const copied: string[] = [];
   const remoteCalls: [string, RemoteTarget | string][] = [];
   const showRemote: boolean[] = [];
+  /** What the Worktrees view asked of the Tab and the system. */
+  const switched: string[] = [];
+  const revealed: string[] = [];
+  const listings: (readonly WorktreeEntry[])[] = [];
   const reads = vi.fn(async (_repo: string, _opts?: { hard?: boolean }) =>
     facts(filterStore.get(REPO))
   );
@@ -248,6 +274,16 @@ function setUp(
       diffs.push(request);
       return diffOpens;
     },
+    worktrees: {
+      list: async () => worktrees,
+      unusable: async (entry) => unusable[entry.path] ?? null,
+      switchTo: async (target) => {
+        switched.push(target);
+        return true;
+      },
+      reveal: (target) => void revealed.push(target),
+      listed: (entries) => void listings.push(entries)
+    },
     formatDate: (unixSec) => `date ${unixSec}`,
     logger: { logError: (line) => told.push(`ERROR: ${line}`) },
     nowMs: () => NOW_SEC * 1000
@@ -282,6 +318,9 @@ function setUp(
     watched,
     layout,
     layoutStorage,
+    switched,
+    revealed,
+    listings,
     nextStashList: () => stashClient!.nextStashList(),
     holdNextStashList: () => stashClient!.holdNextStashList()
   };
@@ -617,6 +656,147 @@ describe("the desktop side views' host half", () => {
 
 // The Stash view (#400), on a real repository: what it lists and runs is
 // core's stash list, as VS Code's Stash view's is.
+// #506: the Worktrees view's host half.
+describe("the desktop Worktrees view's host half", () => {
+  const LINKED = "/repos/alpha-feature";
+  const DETACHED = "/repos/alpha-detached";
+  const GONE = "/repos/alpha-gone";
+  const listed = () => [
+    worktree(REPO, { branch: "main" }),
+    worktree(LINKED, { branch: "feature/x", locked: true, lockedReason: "on a USB disk" }),
+    worktree(DETACHED, { detached: true }),
+    worktree(GONE, {
+      branch: "old",
+      prunable: true,
+      prunableReason: "gitdir file points to non-existent location"
+    })
+  ];
+  /** The state once the worktrees are listed. */
+  const listedState = async (sent: SideViewStateMessage[]) => {
+    await vi.waitFor(() => expect(sent.at(-1)?.worktrees).not.toBeNull());
+    return sent.at(-1)!;
+  };
+
+  it("lists the worktrees, the main one first, worded, the Tab's own marked current", async () => {
+    const { views, sent, listings } = setUp({}, { worktrees: listed() });
+    await views.receive({ command: "sideViewReady" });
+    const { worktrees, strings } = await listedState(sent);
+
+    expect(strings).toMatchObject({ worktrees: "desktop.sideView.worktrees" });
+    expect(worktrees).toEqual([
+      {
+        path: REPO,
+        main: true,
+        current: true,
+        label: "alpha",
+        description: `desktop.worktree.current · main · ${REPO}`,
+        locked: false,
+        prunable: false,
+        switchable: true,
+        tooltip: `${REPO}\ndesktop.worktree.main\nmain`
+      },
+      expect.objectContaining({
+        path: LINKED,
+        main: false,
+        current: false,
+        description: `feature/x · ${LINKED}`,
+        locked: true,
+        switchable: true,
+        tooltip: `${LINKED}\ndesktop.worktree.linked\nfeature/x\ndesktop.worktree.lockedBecause|on a USB disk`
+      }),
+      // Detached: its commit's short SHA where a branch would be.
+      expect.objectContaining({ path: DETACHED, description: `0123456 · ${DETACHED}` }),
+      expect.objectContaining({
+        path: GONE,
+        prunable: true,
+        switchable: false,
+        tooltip: `${GONE}\ndesktop.worktree.linked\nold\ndesktop.worktree.prunable\ngitdir file points to non-existent location`
+      })
+    ]);
+    // What the Tab may switch to, told to the instance.
+    expect(listings.at(-1)?.map((entry) => entry.path)).toEqual([REPO, LINKED, DETACHED, GONE]);
+  });
+
+  it("switches the Tab to a listed worktree, and does nothing for its own", async () => {
+    const { views, sent, switched, asked } = setUp({}, { worktrees: listed() });
+    await views.receive({ command: "sideViewReady" });
+    await listedState(sent);
+
+    await views.receive({ command: "sideViewWorktree", action: "switch", path: REPO });
+    await views.receive({ command: "sideViewWorktree", action: "switch", path: LINKED });
+
+    expect(switched).toEqual([LINKED]);
+    expect(asked.filter((call) => call[0] === "showError")).toEqual([]);
+  });
+
+  it("says why a worktree cannot be switched to, and stays", async () => {
+    const { views, sent, switched, asked } = setUp(
+      {},
+      {
+        worktrees: listed(),
+        unusable: { [DETACHED]: "notWorkingTree", [GONE]: "prunable", [LINKED]: "otherRepository" }
+      }
+    );
+    await views.receive({ command: "sideViewReady" });
+    await listedState(sent);
+
+    await views.receive({ command: "sideViewWorktree", action: "switch", path: DETACHED });
+    await views.receive({ command: "sideViewWorktree", action: "switch", path: GONE });
+    // A folder now another repository's: the graph's own ask is refused too.
+    expect(await views.switchWorktree(LINKED)).toBe("refused");
+
+    expect(switched).toEqual([]);
+    expect(asked.filter((call) => call[0] === "showError")).toEqual([
+      ["showError", `desktop.worktree.cannotSwitch.notWorkingTree|${DETACHED}`],
+      ["showError", `desktop.worktree.cannotSwitch.prunable|${GONE}`],
+      ["showError", `desktop.worktree.cannotSwitch.otherRepository|${LINKED}`]
+    ]);
+  });
+
+  it("does nothing at all for a path it did not list last", async () => {
+    const { views, sent, switched, revealed, copied, asked } = setUp({}, { worktrees: listed() });
+    await views.receive({ command: "sideViewReady" });
+    await listedState(sent);
+
+    await Promise.all(
+      (["switch", "reveal", "copyPath"] as const).flatMap((action) => [
+        views.receive({ command: "sideViewWorktree", action, path: "/somewhere/else" }),
+        // Another spelling of a listed one is not what was listed either.
+        views.receive({ command: "sideViewWorktree", action, path: `${LINKED}/` })
+      ])
+    );
+    expect(await views.switchWorktree("/somewhere/else")).toBe("refused");
+
+    expect(switched).toEqual([]);
+    expect(revealed).toEqual([]);
+    expect(copied).toEqual([]);
+    expect(asked.filter((call) => call[0] === "showError")).toEqual([]);
+  });
+
+  it("reveals a worktree's folder unless git says it is not there, and copies its path", async () => {
+    const { views, sent, revealed, copied } = setUp({}, { worktrees: listed() });
+    await views.receive({ command: "sideViewReady" });
+    await listedState(sent);
+
+    await views.receive({ command: "sideViewWorktree", action: "reveal", path: LINKED });
+    await views.receive({ command: "sideViewWorktree", action: "reveal", path: GONE });
+    await views.receive({ command: "sideViewWorktree", action: "copyPath", path: GONE });
+
+    expect(revealed).toEqual([LINKED]);
+    expect(copied).toEqual([GONE]);
+  });
+
+  it("switches for the graph's own ask, as for the view's", async () => {
+    const { views, sent, switched } = setUp({}, { worktrees: listed() });
+    await views.receive({ command: "sideViewReady" });
+    await listedState(sent);
+
+    expect(await views.switchWorktree(LINKED)).toBe("switched");
+
+    expect(switched).toEqual([LINKED]);
+  });
+});
+
 describe("the desktop Stash view's host half", () => {
   /** A repository with two stashes, `newer` on top. */
   function twoStashes() {

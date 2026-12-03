@@ -1,5 +1,5 @@
 /* What the desktop host and a Tab's page say to each other about the page's
- * Branches, Remotes and Stash side views (#399, #400). Desktop-only, so declared under
+ * Branches, Remotes, Stash and Worktrees side views (#399, #400, #506). Desktop-only, so declared under
  * desktop/ and never part of `RequestMessage` / `ResponseMessage` (ADR-0031):
  * they share the page's `message` event and the host's channel with the
  * graph's, and the compiler keeps their command names apart. */
@@ -89,6 +89,29 @@ export type SideViewStashFile = {
   tooltip: string;
 };
 
+/** One worktree of the Tab's repository, as the Worktrees view lists it,
+ *  worded by the host. */
+export type SideViewWorktree = {
+  /** Its folder, as git listed it: what the page names it by. */
+  path: string;
+  /** The repository's main worktree (bare or not), not a linked one. */
+  main: boolean;
+  /** The Tab's current worktree: its Current repository. */
+  current: boolean;
+  /** Its folder's name. */
+  label: string;
+  /** What follows it: "current", its branch — its commit's short SHA when
+   *  detached — and its folder. */
+  description: string;
+  locked: boolean;
+  prunable: boolean;
+  /** Whether choosing it is offered at all: not bare, not prunable. One
+   *  offered is still checked by the host before the Tab switches to it. */
+  switchable: boolean;
+  /** Its folder, what it is, and why it is locked or prunable. */
+  tooltip: string;
+};
+
 /** The side views' own words. The branch actions' labels are the graph's
  *  (the page's `l10n`): the same actions, under the same names. */
 export type SideViewStrings = {
@@ -125,6 +148,12 @@ export type SideViewStrings = {
   viewReflog: string;
   /** The column's drag handle (#459). */
   resize: string;
+  /** The Worktrees view (#506). */
+  worktrees: string;
+  revealWorktree: string;
+  copyWorktreePath: string;
+  locked: string;
+  prunable: string;
 };
 
 /** Host → page: every view, whole each time. `null` for a view whose read has
@@ -136,6 +165,8 @@ export type SideViewStateMessage = {
   remotes: SideViewRemote[] | null;
   /** Newest first, as git lists them. */
   stashes: SideViewStash[] | null;
+  /** The repository's worktrees, the main one first, as git lists them. */
+  worktrees: SideViewWorktree[] | null;
   /** The `seq` of the last `sideViewSetFilter` the host had taken when it
    *  sent this; 0 before any since the page loaded. The page keeps its own
    *  highlight against a state from before its latest ask. */
@@ -177,6 +208,11 @@ export type SideViewMessage =
 /** What the Remotes view does to one remote it lists. */
 export type SideViewRemoteAction = "fetch" | "editUrl" | "rename" | "remove" | "copyUrl";
 
+/** What the Worktrees view asks of one worktree it lists (#506): switch the
+ *  Tab to it, show its folder in the system's file manager, copy its path.
+ *  Later actions (#509–#511) join this list. */
+export type SideViewWorktreeAction = "switch" | "reveal" | "copyPath";
+
 /** Page → host. */
 export type SideViewRequest =
   /** The page listens: until it says so after each load, the host holds the
@@ -206,6 +242,9 @@ export type SideViewRequest =
   | { command: "sideViewSearch" }
   /** The instance's View Reflog, as the application menu runs it (#459). */
   | { command: "sideViewViewReflog" }
+  /** Run `action` on the worktree listed at `path`. The host acts only on a
+   *  worktree it listed last: any other path is nothing it does. */
+  | { command: "sideViewWorktree"; action: SideViewWorktreeAction; path: string }
   /** The user left the column `width` wide (#459): the app's, from now on.
    *  `seq` counts the page's resizes, from 1 at each load. */
   | { command: "sideViewResize"; width: number; seq: number };
@@ -273,6 +312,11 @@ const REMOTE_ACTIONS: readonly string[] = [
   "remove",
   "copyUrl"
 ] satisfies SideViewRemoteAction[];
+const WORKTREE_ACTIONS: readonly string[] = [
+  "switch",
+  "reveal",
+  "copyPath"
+] satisfies SideViewWorktreeAction[];
 
 /** Whether `data`, posted by a Tab's page, is one of its side views' requests.
  *  A page is not to be taken at its word, so every field is checked. */
@@ -325,6 +369,12 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
       return typeof data.id === "string";
     case "sideViewStashDiff":
       return typeof data.id === "string" && typeof data.path === "string";
+    case "sideViewWorktree":
+      return (
+        typeof data.path === "string" &&
+        typeof data.action === "string" &&
+        WORKTREE_ACTIONS.includes(data.action)
+      );
     default:
       return false;
   }
