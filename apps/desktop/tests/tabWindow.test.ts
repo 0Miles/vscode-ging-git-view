@@ -241,6 +241,38 @@ describe("the desktop window's Tabs", () => {
     ]);
   });
 
+  it("open no Tab for a folder asked for just before the window went, leaving it the Tabs it had (#506)", async () => {
+    /** What git's answers wait for. */
+    const gate = { answered: Promise.resolve() };
+    const { folder, session } = setUp(async (target) => {
+      await gate.answered;
+      return folderIdentity(target);
+    });
+    const [a, b, c] = [folder(), folder(), folder()];
+    const first = session();
+    await first.window.openRepo(a);
+    await first.window.openRepo(b);
+    let answer!: () => void;
+    gate.answered = new Promise((resolve) => {
+      answer = resolve;
+    });
+
+    // A launch forwarded as the app quits: git answers once the Tabs are gone.
+    const opening = first.window.openRepo(c);
+    first.window.tabs.disposeAll();
+    answer();
+    await expect(opening).rejects.toThrow();
+    await first.storage.flush();
+
+    expect(first.window.tabs.list()).toEqual([]);
+    const second = session();
+    await second.window.restore();
+    expect(second.shown()).toEqual([
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: true }
+    ]);
+  });
+
   it("dispose of a closed Tab's page and view", async () => {
     const { folder, session } = setUp();
     const { window, views } = session();
@@ -346,6 +378,28 @@ describe("a repository's Tab and its worktrees", () => {
     expect(window.tabs.list()).toHaveLength(1);
     // What git did not say leaves the repository the Tab knew.
     expect(tab.content.repository).toBe(main);
+  });
+
+  it("shows a working tree in one Tab only, after git could not say once which repository it is", async () => {
+    const { session, repoWithWorktree, silenceGit } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, shown } = session();
+    const tab = await window.openRepo(main);
+    silenceGit(true);
+    // Keyed by its path: nothing tells it is the same repository's.
+    const byPath = await window.openRepo(linked);
+    silenceGit(false);
+
+    // Opened again, git answering: the Tab that shows it.
+    expect(await window.openRepo(linked)).toBe(byPath);
+    // Chosen in the repository's Tab: the Tab that shows it comes to the front.
+    window.tabs.focus(tab.id);
+    expect(await window.switchWorktree(tab.id, linked)).toBe(false);
+
+    expect(shown()).toEqual([
+      { repo: main, page: "graph", focused: false },
+      { repo: linked, page: "graph", focused: true }
+    ]);
   });
 
   it("asks before switching a busy Tab away, and leaves it be when the user says no", async () => {

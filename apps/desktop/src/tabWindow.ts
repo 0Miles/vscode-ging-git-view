@@ -225,15 +225,19 @@ export function createTabWindow<V, P extends TabPageLike>(
   const openRepo = (worktree: string) =>
     inTurn(async () => {
       const { key, repository, identified } = await identityOf(worktree);
+      // The window went while git was asked (a launch forwarded as the app
+      // quits): no Tab opens, and the list stays as the next session gets it.
+      if (tabs.disposed()) throw new Error(`tabs: the window is gone, not opening ${worktree}`);
       repoSource.addRepo(repository);
       repoSource.addRepo(worktree);
-      // Its repository's Tab; or a Tab on this very folder — one that could
-      // not show it when the app started, keyed by its path until now, or
-      // any, when git could not say which repository it is — or, git saying
-      // nothing, a Tab whose repository's main worktree this folder is.
+      // A Tab on this very folder — its repository's, or one keyed by its
+      // path: it could not show it when the app started, or git could not
+      // say which repository it is when it opened — so that one working tree
+      // is in one Tab only; or its repository's Tab; or, git saying nothing,
+      // a Tab whose repository's main worktree this folder is.
       const existing =
-        tabs.find(key) ??
         tabs.list().find((tab) => tab.content.worktree === worktree) ??
+        tabs.find(key) ??
         (identified ? null : tabs.list().find((tab) => tab.content.repository === worktree)) ??
         null;
       if (existing !== null) {
@@ -269,7 +273,19 @@ export function createTabWindow<V, P extends TabPageLike>(
   const switchWorktree = (id: number, worktree: string) =>
     inTurn(async () => {
       const tab = tabs.list().find((t) => t.id === id);
-      if (tab === undefined || !(await show(tab, worktree))) return false;
+      if (tab === undefined) return false;
+      // Another Tab on it already — one keyed by its path, git having said
+      // nothing when it opened — stays the only one: brought to the front,
+      // its graph shown there if it could not show it before.
+      const holder = tabs.list().find((t) => t !== tab && t.content.worktree === worktree);
+      if (holder !== undefined) {
+        logger.log(`tabs: ${worktree} is shown in another Tab, focusing it`);
+        if (!holder.content.page.graph) await show(holder, worktree);
+        if (tabs.focused() === holder) changed();
+        else tabs.focus(holder.id);
+        return false;
+      }
+      if (!(await show(tab, worktree))) return false;
       logger.log(`tabs: switching the Tab of ${tab.content.repository} to ${worktree}`);
       changed();
       return true;
@@ -335,6 +351,8 @@ export function createTabWindow<V, P extends TabPageLike>(
           return { state, persisted, worktree, identity };
         })
       );
+      // The window went while git was asked: the list stays as it was.
+      if (tabs.disposed()) return;
       let front: OpenTab | null = null;
       for (const plan of plans) {
         if (plan === null) continue;

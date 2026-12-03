@@ -25,7 +25,8 @@ export type Tabs<C> = {
    *  which would break the rule; false then, and for an id no Tab has. */
   rekey(id: number, repo: string): boolean;
   /** Focus the Tab open on `repo`, or else open one after the others, with
-   *  what `make` makes, and focus that. `opened` says which. */
+   *  what `make` makes, and focus that. `opened` says which. Throws once
+   *  `disposeAll` has run: the window is gone. */
   open(repo: string, make: () => C): { tab: Tab<C>; opened: boolean };
   /** Bring Tab `id` to the front; an id no Tab has changes nothing. */
   focus(id: number): void;
@@ -42,8 +43,11 @@ export type Tabs<C> = {
   /** Leave the Welcome page for `returnTo`, if there is one. */
   restoreFocus(): void;
   /** Close every Tab without a word to `onChange`: the window is going, and
-   *  the list as it stood is what the next session opens. */
+   *  the list as it stood is what the next session opens. No Tab opens after
+   *  it (`open`). */
   disposeAll(): void;
+  /** Whether `disposeAll` has run. */
+  disposed(): boolean;
 };
 
 type TabsDeps<C> = {
@@ -74,6 +78,7 @@ export function createTabs<C>({
   let focusedId: number | null = null;
   let welcomeInFront = false;
   let nextId = 0;
+  let gone = false;
 
   const find = (repo: string) => tabs.find((tab) => tab.repo === repo) ?? null;
   const byId = (id: number | null) => tabs.find((tab) => tab.id === id) ?? null;
@@ -96,6 +101,7 @@ export function createTabs<C>({
       return true;
     },
     open(repo, make) {
+      if (gone) throw new Error(`tabs: the window is gone, no Tab opens on ${repo}`);
       const existing = find(repo);
       if (existing !== null) {
         focus(existing.id);
@@ -128,11 +134,13 @@ export function createTabs<C>({
       if (welcomeInFront && focusedId !== null) focus(focusedId);
     },
     disposeAll() {
+      gone = true;
       const closing = tabs;
       tabs = [];
       focusedId = null;
       welcomeInFront = false;
       closing.forEach((tab) => dispose(tab.content));
-    }
+    },
+    disposed: () => gone
   };
 }
