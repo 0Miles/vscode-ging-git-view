@@ -15,7 +15,7 @@ import {
 } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
 import { clickMenu } from "./mainProcess";
-import { focusedTabPage } from "./tabPages";
+import { focusedTabPage, stripTabs, windowPage } from "./tabPages";
 
 // The Branches and Remotes side views (#399), beside the graph in each Tab's
 // page. Driven through the page as a user drives them; what they did is read
@@ -446,6 +446,92 @@ test("Checkout in New Worktree… adds a worktree on the branch beside the repos
   await expect(
     switched.locator('#commitTable .gitRef.head.active[data-name="feature"]')
   ).toBeVisible();
+
+  const logged = await closeAndReadLog();
+  expect(logged).not.toMatch(/ERROR:|"reportError"/);
+});
+
+/** The worktree the focused Tab is on, as its Worktrees view marks it
+ *  current; null while no Tab's page shows one. */
+async function currentWorktree(): Promise<string | null> {
+  const now = await focusedTabPage(app!).catch(() => null);
+  if (now === null) return null;
+  return now
+    .locator('#worktreesView .sideViewRow[aria-current="true"]')
+    .getAttribute("data-path", { timeout: 1_000 })
+    .catch(() => null);
+}
+
+/** Check out `feature` from the Branches view of `page`, where another
+ *  worktree has it: git refuses, and the graph's dialog says which worktree
+ *  has it (#507), offering the switch to it (#512). */
+async function checkoutHeldFeature(page: Page, holder: string) {
+  await branchRow(page, "feature").click({ button: "right" });
+  await page.locator("#contextMenu .contextMenuItem", { hasText: /^Checkout Branch$/ }).click();
+  const dialog = page.locator("#dialog");
+  await expect(dialog).toContainText(`The branch is checked out in another worktree: ${holder}`);
+  await expect(page.locator("#dialogAction")).toHaveText("Switch to That Worktree");
+}
+
+test("a checkout refused for a branch another worktree has offers to switch to that worktree, and the Tab switches to it (#512)", async () => {
+  const holder = path.join(scratch, "feature-wt");
+  git("worktree", "add", holder, "feature");
+  // As git lists it, which is what the dialog names and the view marks.
+  const listed = realpathSync.native(holder).replace(/\\/g, "/");
+  const page = await launchOnRepo();
+  await showInactive(page);
+  const main = await currentWorktree();
+
+  await checkoutHeldFeature(page, listed);
+  await page.locator("#dialogAction").click();
+
+  // The same Tab, the only one, now on the worktree that has the branch.
+  await expect.poll(currentWorktree).toBe(listed);
+  expect(main).not.toBe(listed);
+  expect((await stripTabs(await windowPage(app!))).length).toBe(1);
+  expect(git("rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+
+  const logged = await closeAndReadLog();
+  expect(logged).not.toMatch(/ERROR:|"reportError"/);
+});
+
+test("the switch to the worktree that has the branch focuses the Tab of its own it is open in, the Tab staying where it was (#512)", async () => {
+  const holder = path.join(scratch, "feature-wt");
+  git("worktree", "add", holder, "feature");
+  const listed = realpathSync.native(holder).replace(/\\/g, "/");
+  const page = await launchOnRepo();
+  await showInactive(page);
+  const main = await currentWorktree();
+  const window = await windowPage(app!);
+  const [repoTab] = await stripTabs(window);
+
+  // Open in a Tab of its own (#516), then back to the repository's Tab.
+  await page.locator(`#worktreesView .sideViewRow[data-path="${listed}"]`).click({
+    button: "right"
+  });
+  await page.locator("#contextMenu .contextMenuItem", { hasText: "Open in New Tab" }).click();
+  await expect.poll(async () => (await stripTabs(window)).length).toBe(2);
+  await expect
+    .poll(async () => (await stripTabs(window)).find(({ focused }) => focused)?.id)
+    .not.toBe(repoTab.id);
+  const standalone = (await stripTabs(window)).find(({ focused }) => focused)!;
+  await window.locator(`#tabStrip .tab[data-tab-id="${repoTab.id}"]`).click();
+  await expect
+    .poll(async () => (await stripTabs(window)).find(({ focused }) => focused)?.id)
+    .toBe(repoTab.id);
+
+  await checkoutHeldFeature(page, listed);
+  await page.locator("#dialogAction").click();
+
+  // The Tab of its own in front; the repository's Tab still on its own.
+  await expect
+    .poll(async () => (await stripTabs(window)).find(({ focused }) => focused)?.id)
+    .toBe(standalone.id);
+  expect((await stripTabs(window)).length).toBe(2);
+  await expect(page.locator('#worktreesView .sideViewRow[aria-current="true"]')).toHaveAttribute(
+    "data-path",
+    main!
+  );
 
   const logged = await closeAndReadLog();
   expect(logged).not.toMatch(/ERROR:|"reportError"/);
