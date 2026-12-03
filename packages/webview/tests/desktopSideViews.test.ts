@@ -679,6 +679,10 @@ describe("the desktop side views", () => {
 
   it("greys Checkout in New Worktree out on HEAD and on a branch another worktree has, saying why", () => {
     const roots = buildGroupedBranchRoots(BRANCHES, "main", {
+      merged: new Set(),
+      inactive: new Set(),
+      hidable: new Set(),
+      dates: {},
       checkedOutElsewhere: { topic: "/wt/feature" }
     });
     const held = state();
