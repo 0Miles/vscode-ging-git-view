@@ -143,6 +143,9 @@ function setUp() {
     const switched: string[] = [];
     /** The worktrees it asked to open in a Tab of their own (#516). */
     const openedInNewTab: string[] = [];
+    /** The worktrees it asked its Tab to remove (#510): each with where git
+     *  runs, and the signal handed over. */
+    const removed: { worktree: string; main: string; signal: AbortSignal }[] = [];
     const instance = createGraphInstance(shared, {
       repo,
       switchWorktree: async (target) => {
@@ -152,6 +155,9 @@ function setUp() {
       standalone,
       openInNewTab: async (target) => void openedInNewTab.push(target),
       shownElsewhere: (target) => elsewhere.has(target),
+      removeWorktree: async (worktree, main, signal) =>
+        void removed.push({ worktree, main, signal }),
+      worktreeAsking: () => false,
       channel: page.webview,
       prompts: ports.prompts,
       postSideView: (message) => {
@@ -175,11 +181,16 @@ function setUp() {
       sideViews,
       switched,
       openedInNewTab,
+      removed,
       ...page
     };
   };
   return { shared, repos, open, logged, opened, revealed, copied };
 }
+
+/** The folder watches open in this process. */
+const watches = () =>
+  process.getActiveResourcesInfo().filter((kind) => kind === "FSEventWrap").length;
 
 /** A known repository's path whose folder is not there. */
 function goneFolder(): string {
@@ -382,6 +393,31 @@ describe("a graph instance", () => {
     ]);
   });
 
+  it("stops watching its folder when disposed of, even when another part of it throws (#510)", async () => {
+    const { shared, repos, open } = setUp();
+    // An earlier test's watches, closed as it ended, are gone once the loop
+    // has turned.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const before = watches();
+    // Once: the test's own clean-up disposes of it again.
+    let fails = true;
+    vi.spyOn(shared.repoSource, "onDidChangeRepos").mockReturnValue({
+      dispose: () => {
+        if (!fails) return;
+        fails = false;
+        throw new Error("a part of it failed");
+      }
+    });
+    const page = open(repos[0]);
+    await page.receive({ command: "selectRepo", repo: repos[0] });
+    await page.instance.sideView({ command: "sideViewReady" });
+    expect(watches()).toBeGreaterThan(before);
+
+    expect(() => page.instance.dispose()).toThrow("a part of it failed");
+
+    await vi.waitFor(() => expect(watches()).toBe(before));
+  });
+
   it("says nothing more in its page once disposed, not even what it was asked before (#506)", async () => {
     const { repos, open } = setUp();
     const page = open(repos[0]);
@@ -487,6 +523,25 @@ describe("a graph instance", () => {
 
     expect(page.openedInNewTab).toEqual([linked]);
     expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.elsewhere)).toEqual([false, true]);
+  });
+
+  it("asks its Tab to remove a linked worktree its Worktrees view listed, git run in the main worktree, until it is disposed of (#510)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const linked = `${main}-linked`;
+    git(["worktree", "add", linked, "-b", "linked"], main);
+    onTestFinished(() => rmrf(linked));
+    const page = open(linked);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.worktrees).toHaveLength(2));
+
+    await page.instance.sideView({ command: "sideViewWorktree", action: "remove", path: main });
+    await page.instance.sideView({ command: "sideViewWorktree", action: "remove", path: linked });
+
+    expect(page.removed.map(({ worktree, main: at }) => [worktree, at])).toEqual([[linked, main]]);
+    expect(page.removed[0].signal.aborted).toBe(false);
+    page.instance.dispose();
+    expect(page.removed[0].signal.aborted).toBe(true);
   });
 
   it("shows its own worktree alone in a standalone worktree Tab: no Worktrees view, nothing to switch to (#516)", async () => {

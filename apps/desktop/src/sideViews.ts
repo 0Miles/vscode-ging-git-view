@@ -143,6 +143,13 @@ export type SideViewsDeps = {
     reveal(path: string): void;
     /** Told each listing that landed: what the Tab may switch to. */
     listed(entries: readonly WorktreeEntry[]): void;
+    /** Remove the linked worktree at `path` (#510), git run in `main` — the
+     *  main worktree as listed. Settles once it is done with: removed, or
+     *  not, which was said. */
+    remove(path: string, main: string): Promise<void>;
+    /** Whether the Tab showing the worktree at `path` — this one or
+     *  another — waits for an answer to one of its prompts (#510). */
+    asking(path: string): boolean;
   } | null;
   logger: Pick<HostLogger, "logError">;
   nowMs(): number;
@@ -174,8 +181,9 @@ export type SideViews = {
    *  dispatch's `showAllBranches` hook (#399): the empty filter, for this
    *  repository and no other (`showAllRepo`). */
   showAll(requested: string): void;
-  /** The Tabs, or which one is in front, changed: the Worktrees view's
-   *  "open in another Tab" marks are drawn again (#516). */
+  /** The Tabs, or which one is in front, changed — or whether one of them
+   *  waits for an answer: the Worktrees view's "open in another Tab" marks
+   *  (#516), and which worktree can be removed (#510), are drawn again. */
   tabsChanged(): void;
   dispose(): void;
 };
@@ -301,6 +309,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       alreadyInThisTab: t("desktop.worktree.alreadyInThisTab"),
       locked: t("desktop.worktree.locked"),
       prunable: t("desktop.worktree.prunable"),
+      removeWorktree: t("desktop.sideView.removeWorktree"),
       // The application menu's words: the same command.
       viewReflog: t("desktop.menu.viewReflog"),
       resize: t("desktop.sideView.resize")
@@ -326,6 +335,28 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     );
   };
 
+  /** Why the worktree `entry`, listed `at` in `listed`, cannot be removed
+   *  now, or null when it can (#510): the main worktree; a locked one, git
+   *  refusing it; one whose Tab waits for an answer, which closing or
+   *  switching that Tab would drop; the Tab's own when there is no main
+   *  working tree to go back to. */
+  const removeRefused = (
+    listed: readonly WorktreeEntry[],
+    at: number,
+    current: string | null
+  ): string | null => {
+    const entry = listed[at];
+    if (at === 0) return l10n.t("desktop.worktree.cannotRemove.main");
+    if (entry.locked) return l10n.t("desktop.worktree.cannotRemove.locked");
+    if (deps.worktrees?.asking(entry.path) === true) {
+      return l10n.t("desktop.worktree.cannotRemove.asking");
+    }
+    if (entry.path === current && (listed[0]?.bare ?? true)) {
+      return l10n.t("desktop.worktree.cannotRemove.noMain");
+    }
+    return null;
+  };
+
   /** A worktree's row: "current" — or, another Tab showing it, "open in
    *  another Tab" (#516) — its branch or short SHA, and its folder after its
    *  name; what it is, and why it is locked or prunable, in its tooltip. */
@@ -333,7 +364,8 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     entry: WorktreeEntry,
     main: boolean,
     current: boolean,
-    elsewhere: boolean
+    elsewhere: boolean,
+    removeRefusedBecause: string | null
   ): SideViewWorktree => {
     const at = entry.bare
       ? l10n.t("desktop.worktree.bare")
@@ -371,6 +403,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       prunable: entry.prunable,
       switchable: !entry.bare && !entry.prunable,
       elsewhere,
+      removeRefused: removeRefusedBecause,
       tooltip
     };
   };
@@ -379,12 +412,13 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     if (worktrees === null || deps.worktrees === null) return null;
     const current = currentPath(worktrees);
     const { shownElsewhere } = deps.worktrees;
-    return worktrees.map((entry, i) =>
+    return worktrees.map((entry, i, listed) =>
       worktreeRow(
         entry,
         i === 0,
         entry.path === current,
-        entry.path !== current && shownElsewhere(entry.path)
+        entry.path !== current && shownElsewhere(entry.path),
+        removeRefused(listed, i, current)
       )
     );
   };
@@ -577,7 +611,15 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     reveal: (entry) => {
       if (!entry.prunable) deps.worktrees?.reveal(entry.path);
     },
-    copyPath: (entry) => deps.clipboard.writeText(entry.path)
+    copyPath: (entry) => deps.clipboard.writeText(entry.path),
+    // Only one the view offers removing: the page is not taken at its word.
+    remove: async (entry) => {
+      const view = deps.worktrees;
+      const listed = worktrees;
+      if (view === null || listed === null) return;
+      if (removeRefused(listed, listed.indexOf(entry), currentPath(listed)) !== null) return;
+      await view.remove(entry.path, listed[0].path);
+    }
   };
 
   // The Stash view keeps itself current while the page listens, as VS Code's

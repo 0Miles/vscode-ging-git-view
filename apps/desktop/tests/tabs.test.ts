@@ -29,6 +29,21 @@ describe("the desktop host's Tabs", () => {
     expect(tabs.focused()).toBe(tab);
   });
 
+  it("open a repository in the background after the others, the focused Tab left in front (#510)", () => {
+    const { tabs, open, repos, changes } = setUp();
+    const front = open("/a").tab;
+    open("/b");
+    tabs.focus(front.id);
+    const before = changes();
+
+    const { opened } = tabs.open("/c", () => "/c", { background: true });
+
+    expect(opened).toBe(true);
+    expect(repos()).toEqual(["/a", "/b", "/c"]);
+    expect(tabs.focused()).toBe(front);
+    expect(changes()).toBe(before + 1);
+  });
+
   it("focus the Tab a repository is open in rather than open it twice", () => {
     const { tabs, open, repos, changes } = setUp();
     const first = open("/a").tab;
