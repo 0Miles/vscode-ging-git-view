@@ -1,5 +1,5 @@
-/* The host half of a Tab's Branches, Remotes and Stash side views (#399,
- * #400). The page draws them (packages/webview/src/desktop/sideViews/); this
+/* The host half of a Tab's Branches, Remotes, Stash and Worktrees side views
+ * (#399, #400, #506). The page draws them (packages/webview/src/desktop/sideViews/); this
  * reads what they show through core, as VS Code's side views read it, and
  * answers what they ask. One per webview instance, on its one repository.
  *
@@ -14,6 +14,7 @@
  * core's own (`LISTED_STASH_ACTIONS`), asked in the page's host prompt
  * overlay, on the stash as it was listed here. */
 
+import { resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import { relativeAge } from "@ging/core/extension/branchActivity";
 import type { BranchFacts } from "@ging/core/extension/branchFacts";
 import { showAllRepo } from "@ging/core/extension/branchFilter";
@@ -27,6 +28,7 @@ import {
 import type { CommitDiffRequest } from "@ging/core/extension/commitDiff";
 import type { RemoteCommands, RemoteTarget } from "@ging/core/extension/remoteCommands";
 import { type SideViewField, sideViewStateChanged } from "@ging/core/extension/repoSettings";
+import type { WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import {
   LISTED_STASH_ACTIONS,
   type ListedStashHost,
@@ -44,6 +46,7 @@ import type {
   Prompts,
   RepoSource
 } from "@ging/core/host/ports";
+import type { WorktreeEntry } from "@ging/shared/backend/types";
 import { displayRef } from "@ging/shared/backend/utils/branchRef";
 import type { BranchTreeNode } from "@ging/shared/backend/utils/branchTree";
 import type { GitRepoState } from "@ging/shared/types";
@@ -57,7 +60,9 @@ import type {
   SideViewStash,
   SideViewStashFile,
   SideViewStrings,
-  SideViewToggleField
+  SideViewToggleField,
+  SideViewWorktree,
+  SideViewWorktreeAction
 } from "@ging/webview/desktop/sideViews/protocol";
 
 import type { SideViewLayoutStore } from "./sideViewLayout";
@@ -115,6 +120,22 @@ export type SideViewsDeps = {
   openCommitDiff(request: CommitDiffRequest): PromiseLike<boolean>;
   /** A stash's date, as its tooltip shows it. */
   formatDate(unixSec: number): string;
+  /** The Worktrees view's (#506): the Tab's repository's worktrees, and
+   *  what choosing one does. */
+  worktrees: {
+    /** Every worktree of the repository, the main one first; throws when git
+     *  cannot list them. */
+    list(): Promise<WorktreeEntry[]>;
+    /** Why `entry` is not a working tree to switch to now, or null when it
+     *  is (core's `worktreeUnusable`). */
+    unusable(entry: WorktreeEntry): Promise<WorktreeUnusable | null>;
+    /** Switch the Tab to the worktree at `path`, one of the repository's. */
+    switchTo(path: string): void;
+    /** Show the folder at `path` in the system's file manager. */
+    reveal(path: string): void;
+    /** Told each listing that landed: what the Tab may switch to. */
+    listed(entries: readonly WorktreeEntry[]): void;
+  };
   logger: Pick<HostLogger, "logError">;
   nowMs(): number;
 };
@@ -134,6 +155,10 @@ export type SideViews = {
   repoStateWritten(before: GitRepoState | undefined, after: GitRepoState): void;
   /** The page is loading anew: nothing is sent until it says it listens. */
   pageLoading(): void;
+  /** Switch the Tab to the worktree at `path`, as choosing it in the
+   *  Worktrees view does — the graph asked, with a `selectRepo` for it. Only
+   *  a worktree this view listed last; anything else does nothing. */
+  switchWorktree(path: string): Promise<void>;
   /** Show All for `requested` — the graph's filter chip, through the
    *  dispatch's `showAllBranches` hook (#399): the empty filter, for this
    *  repository and no other (`showAllRepo`). */
@@ -154,6 +179,9 @@ const fileRow = ({ name, dir, badge, diff }: StashFile): SideViewStashFile => ({
       : diff.newFilePath
 });
 
+/** A commit's SHA, as short as a row shows it. */
+const SHORT_SHA = 7;
+
 export function createSideViews(deps: SideViewsDeps): SideViews {
   const { repo, l10n, config } = deps;
 
@@ -172,6 +200,10 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   let branchesRead = 0;
   let remotesRead = 0;
   let stashesRead = 0;
+  /** The worktrees as last listed: what the page's requests name by path,
+   *  and the only ones an action is run on. */
+  let worktrees: WorktreeEntry[] | null = null;
+  let worktreesRead = 0;
 
   const toggles = (): Record<SideViewToggleField, boolean> => {
     const state = deps.repoSource.getRepos()[repo];
@@ -226,6 +258,11 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       stashes: t("desktop.sideView.stashes"),
       noStashes: t("desktop.sideView.noStashes"),
       search: t("desktop.sideView.search"),
+      worktrees: t("desktop.sideView.worktrees"),
+      revealWorktree: t("desktop.sideView.revealWorktree"),
+      copyWorktreePath: t("desktop.sideView.copyWorktreePath"),
+      locked: t("desktop.worktree.locked"),
+      prunable: t("desktop.worktree.prunable"),
       // The application menu's words: the same command.
       viewReflog: t("desktop.menu.viewReflog"),
       resize: t("desktop.sideView.resize")
@@ -241,6 +278,64 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     tooltip: [selector, message, ...(date === null ? [] : [deps.formatDate(date)])].join("\n")
   });
 
+  /** The listed worktree that is the Tab's own: its path spelled as git
+   *  lists it, or — spelled otherwise (a link, say) — the same folder. */
+  const currentPath = (listed: readonly WorktreeEntry[]): string | null => {
+    if (listed.some((entry) => entry.path === repo)) return repo;
+    return resolveToKnownRepo(
+      repo,
+      listed.map((entry) => entry.path)
+    );
+  };
+
+  /** A worktree's row: "current", its branch or short SHA, and its folder
+   *  after its name; what it is, and why it is locked or prunable, in its
+   *  tooltip. */
+  const worktreeRow = (entry: WorktreeEntry, main: boolean, current: boolean): SideViewWorktree => {
+    const at = entry.bare
+      ? l10n.t("desktop.worktree.bare")
+      : entry.detached || entry.branch === null
+        ? (entry.head ?? "").slice(0, SHORT_SHA)
+        : entry.branch;
+    const description = [
+      ...(current ? [l10n.t("desktop.worktree.current")] : []),
+      ...(at === "" ? [] : [at]),
+      entry.path
+    ].join(" · ");
+    const tooltip = [
+      entry.path,
+      l10n.t(main ? "desktop.worktree.main" : "desktop.worktree.linked"),
+      ...(entry.bare ? [] : at === "" ? [] : [at]),
+      ...(entry.locked
+        ? [
+            entry.lockedReason === null
+              ? strings.locked
+              : l10n.t("desktop.worktree.lockedBecause", entry.lockedReason)
+          ]
+        : []),
+      ...(entry.prunable
+        ? [strings.prunable, ...(entry.prunableReason === null ? [] : [entry.prunableReason])]
+        : [])
+    ].join("\n");
+    return {
+      path: entry.path,
+      main,
+      current,
+      label: entry.path.split("/").findLast((part) => part !== "") ?? entry.path,
+      description,
+      locked: entry.locked,
+      prunable: entry.prunable,
+      switchable: !entry.bare && !entry.prunable,
+      tooltip
+    };
+  };
+
+  const worktreeRows = (): SideViewWorktree[] | null => {
+    if (worktrees === null) return null;
+    const current = currentPath(worktrees);
+    return worktrees.map((entry, i) => worktreeRow(entry, i === 0, entry.path === current));
+  };
+
   const send = () => {
     if (!listening) return;
     deps.post({
@@ -249,6 +344,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       branches,
       remotes,
       stashes: stashes?.map(stashRow) ?? null,
+      worktrees: worktreeRows(),
       filterSeq,
       cmv: config.contextMenuActionsVisibility(),
       strings
@@ -361,8 +457,56 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     send();
   };
 
+  const readWorktrees = async () => {
+    const read = ++worktreesRead;
+    try {
+      const listed = await deps.worktrees.list();
+      if (read !== worktreesRead) return;
+      worktrees = listed;
+      deps.worktrees.listed(listed);
+    } catch (e: unknown) {
+      if (read !== worktreesRead) return;
+      deps.logger.logError(`side views: cannot list the worktrees of ${repo}: ${String(e)}`);
+      worktrees = null;
+    }
+    send();
+  };
+
   const refresh = async (hard = false) => {
-    await Promise.all([readBranches(hard), readRemotes(), readStashes().then(stashesSent)]);
+    await Promise.all([
+      readBranches(hard),
+      readRemotes(),
+      readStashes().then(stashesSent),
+      readWorktrees()
+    ]);
+  };
+
+  /** The worktree a request names, as it was listed last. */
+  const listedWorktree = (path: string): WorktreeEntry | null =>
+    worktrees?.find((entry) => entry.path === path) ?? null;
+
+  /** Switch the Tab to `entry` — unless it is the Tab's own already, or is
+   *  no working tree to show now, which is said, and nothing switches. */
+  const switchTo = async (entry: WorktreeEntry) => {
+    if (worktrees === null || entry.path === currentPath(worktrees)) return;
+    const why = await deps.worktrees.unusable(entry);
+    if (why !== null) {
+      void deps.stash.prompts.showError(l10n.t(`desktop.worktree.cannotSwitch.${why}`, entry.path));
+      return;
+    }
+    deps.worktrees.switchTo(entry.path);
+  };
+
+  const worktreeActions: Record<
+    SideViewWorktreeAction,
+    (entry: WorktreeEntry) => PromiseLike<void> | void
+  > = {
+    switch: switchTo,
+    // A folder git says is not there has nothing to show.
+    reveal: (entry) => {
+      if (!entry.prunable) deps.worktrees.reveal(entry.path);
+    },
+    copyPath: (entry) => deps.clipboard.writeText(entry.path)
   };
 
   // The Stash view keeps itself current while the page listens, as VS Code's
@@ -514,6 +658,12 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       case "sideViewViewReflog":
         await deps.viewReflog();
         break;
+      case "sideViewWorktree": {
+        // Only a worktree listed last: a page is not to be taken at its word.
+        const entry = listedWorktree(message.path);
+        if (entry !== null) await worktreeActions[message.action](entry);
+        break;
+      }
       case "sideViewResize":
         resizeSeq = Math.max(resizeSeq, message.seq);
         deps.layout.setWidth(message.width);
@@ -577,6 +727,10 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       stashWatch.setVisible(false);
       // The new page counts its asks from 1 again.
       filterSeq = 0;
+    },
+    switchWorktree: async (path) => {
+      const entry = listedWorktree(path);
+      if (entry !== null) await switchTo(entry);
     },
     showAll: (requested) => {
       if (showAllRepo(repo, requested) !== null) deps.filterStore.set(repo, []);

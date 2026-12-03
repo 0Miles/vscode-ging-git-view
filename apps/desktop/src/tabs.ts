@@ -1,13 +1,15 @@
 /* The desktop host's Tabs (GLOSSARY.md), as a list apart from Electron: which
  * Tabs are open, in what order, which one is focused, and the rule that a
- * repository is open in at most one of them (#393). What a Tab shows — its
- * view, its webview instance — is the main process's, handed in as `C`. */
+ * repository is open in at most one of them (#393, #506). What a Tab shows —
+ * its view, its webview instance, which of its repository's worktrees — is
+ * the main process's, handed in as `C`. */
 
 export type Tab<C> = {
   /** Unique for the life of the process; never reused. */
   readonly id: number;
-  /** Its Current repository's path, as the Tab was opened on it. */
-  readonly repo: string;
+  /** What tells its repository from any other (tabWindow.ts: its common dir,
+   *  or a path where git could not say). Changed only by `rekey`. */
+  repo: string;
   content: C;
 };
 
@@ -19,6 +21,9 @@ export type Tabs<C> = {
   focused(): Tab<C> | null;
   /** The Tab open on `repo`, spelled exactly so, if any. */
   find(repo: string): Tab<C> | null;
+  /** Tab `id` is on `repo` from now on — unless another Tab already is,
+   *  which would break the rule; false then, and for an id no Tab has. */
+  rekey(id: number, repo: string): boolean;
   /** Focus the Tab open on `repo`, or else open one after the others, with
    *  what `make` makes, and focus that. `opened` says which. */
   open(repo: string, make: () => C): { tab: Tab<C>; opened: boolean };
@@ -83,6 +88,13 @@ export function createTabs<C>({
     list: () => tabs,
     focused: () => (welcomeInFront ? null : byId(focusedId)),
     find,
+    rekey(id, repo) {
+      const tab = byId(id);
+      const holder = find(repo);
+      if (tab === null || (holder !== null && holder !== tab)) return false;
+      tab.repo = repo;
+      return true;
+    },
     open(repo, make) {
       const existing = find(repo);
       if (existing !== null) {

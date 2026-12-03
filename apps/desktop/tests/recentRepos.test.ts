@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished } from "vitest";
 
@@ -68,10 +69,10 @@ function setUp() {
       recent.check();
       return told;
     };
-    const order = () => storage.workspace.get<unknown>("desktopRecentRepos", null);
+    const order = () => storage.workspace.get<unknown>("desktopRecentRepositories", null);
     return { repoSource, recent, open, checked, order };
   };
-  return { folder, session, settled };
+  return { userData, folder, session, settled };
 }
 
 const paths = (list: { path: string }[]) => list.map((entry) => entry.path);
@@ -147,16 +148,42 @@ describe("the recently opened list", () => {
     expect(asked.filter((dir) => dir === b)).toHaveLength(1);
   });
 
-  it("lists a known repository never opened since the order began last, in path order", () => {
-    const { folder, session } = setUp();
+  it("starts, once, from what a version before #506 listed: its order, then the rest of the known set in path order", () => {
+    const { userData, folder, session } = setUp();
     const [a, b, c] = [folder("a"), folder("b"), folder("c")];
-    const { repoSource, recent, open } = session();
-    // Known without an order: as an earlier version of the app left them.
-    repoSource.addRepo(b);
-    repoSource.addRepo(a);
-    open(c);
+    // As an earlier version left them: all three known, an order for one.
+    fs.writeFileSync(
+      path.join(userData, "state.json"),
+      JSON.stringify({
+        "workspace:repoStates": Object.fromEntries(
+          [a, b, c].map((p) => [p, { columnWidths: null }])
+        ),
+        "workspace:desktopRecentRepos": [c]
+      })
+    );
 
+    const { repoSource, recent, open } = session();
     expect(paths(recent.list())).toEqual([c, ...[a, b].toSorted()]);
+
+    // Known from now on, but never opened as a repository: a worktree a Tab
+    // switched to, say. Not listed.
+    const worktree = folder("a-feature");
+    repoSource.addRepo(worktree);
+    open(b);
+    expect(paths(recent.list())).toEqual([b, c, a]);
+  });
+
+  it("lists only the repositories opened, not every folder the known set holds (#506)", () => {
+    const { folder, session } = setUp();
+    const [main, linked] = [folder("main"), folder("main-linked")];
+    const { repoSource, recent, open } = session();
+    // As the main process opens a linked worktree: both known, the
+    // repository — its main worktree — the one opened.
+    repoSource.addRepo(linked);
+    open(main);
+
+    expect(paths(recent.list())).toEqual([main]);
+    expect(Object.keys(repoSource.getRepos()).toSorted()).toEqual([linked, main].toSorted());
   });
 
   it("takes a repository off the list for good when forgotten", async () => {

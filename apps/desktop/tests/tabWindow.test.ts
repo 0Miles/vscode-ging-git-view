@@ -3,17 +3,24 @@ import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { identifyRepository } from "@ging/core/extension/repoWorktrees";
 import { ExtensionState } from "@ging/core/extensionState";
 import { TabStates } from "@ging/core/tabStates";
 import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
-import { createTabWindow, layoutTabViews, tabStripEntries } from "@ging/desktop/tabWindow";
+import {
+  createTabWindow,
+  layoutTabViews,
+  type TabRepoIdentity,
+  tabStripEntries
+} from "@ging/desktop/tabWindow";
 
-import { makeTempDir, rmrf } from "@ging/core/tests/helpers";
+import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
-// The desktop window's Tabs as the main process runs them (#393), with the
-// views and pages faked and the rest real: the Tabs' persisted list, the
-// known repositories, and the folders on disk.
+// The desktop window's Tabs as the main process runs them (#393, #506), with
+// the views and pages faked and the rest real: the Tabs' persisted list, the
+// known repositories, and the folders on disk. A plain folder stands for a
+// repository of its own (`folderIdentity`); the worktree cases ask real git.
 
 type FakeView = { loads: number[]; disposed: boolean };
 type FakePage = { graph: boolean; shows: string; disposed: boolean; dispose(): void };
@@ -30,8 +37,21 @@ function fakePage(graph: boolean, shows: string): FakePage {
   return page;
 }
 
+/** A plain folder as a repository of its own: the identity git would give a
+ *  repository with no linked worktree, keyed by the folder's real path. */
+const folderIdentity = async (folder: string): Promise<TabRepoIdentity | null> => ({
+  key: fs.realpathSync.native(folder),
+  main: folder
+});
+
+/** Real git's answer, for repositories with worktrees. */
+const gitIdentity = async (folder: string): Promise<TabRepoIdentity | null> => {
+  const identity = await identifyRepository(folder, "git");
+  return identity === null ? null : { key: identity.key, main: identity.main };
+};
+
 /** A user data folder, and the Tabs of one session of the app over it. */
-function setUp() {
+function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = folderIdentity) {
   const userData = makeTempDir("ging-tab-window-");
   const folders: string[] = [userData];
   onTestFinished(() => folders.forEach(rmrf));
@@ -55,6 +75,7 @@ function setUp() {
         log: (line) => logged.push(line),
         logError: (line) => logged.push(`ERROR ${line}`)
       },
+      identify,
       makeView: () => {
         const view = { loads: [], disposed: false };
         views.push(view);
@@ -70,13 +91,21 @@ function setUp() {
     });
     const shown = () =>
       window.tabs.list().map((tab) => ({
-        repo: tab.repo,
+        repo: tab.content.worktree,
         page: tab.content.page.graph ? "graph" : "notice",
         focused: tab === window.tabs.focused()
       }));
     return { window, repoSource, logged, views, shown, storage };
   };
-  return { userData, folder, session };
+  /** A repository with a linked worktree beside it, as git spells both. */
+  const repoWithWorktree = () => {
+    const main = toRepoPath(makeRepo());
+    const linked = `${main}-linked`;
+    git(["worktree", "add", linked, "-b", "linked"], main);
+    folders.push(linked, main);
+    return { main, linked };
+  };
+  return { userData, folder, session, repoWithWorktree };
 }
 
 describe("the desktop window's Tabs", () => {
@@ -84,13 +113,13 @@ describe("the desktop window's Tabs", () => {
     const { folder, session } = setUp();
     const [a, b, c] = [folder(), folder(), folder()];
     const first = session();
-    for (const repo of [a, b, c]) first.window.openRepo(repo);
+    for (const repo of [a, b, c]) await first.window.openRepo(repo); // eslint-disable-line no-await-in-loop -- in order: the order is what is kept
     first.window.tabs.focus(first.window.tabs.find(b)!.id);
     // The state file as the Tabs left it, before the next session reads it.
     await first.storage.flush();
 
     const second = session();
-    second.window.restore();
+    await second.window.restore();
 
     expect(second.shown()).toEqual([
       { repo: a, page: "graph", focused: false },
@@ -108,15 +137,15 @@ describe("the desktop window's Tabs", () => {
     const { folder, session } = setUp();
     const [kept, gone] = [folder(), folder()];
     const first = session();
-    first.window.openRepo(kept);
-    first.window.openRepo(gone);
+    await first.window.openRepo(kept);
+    await first.window.openRepo(gone);
     // The state file as the Tabs left it, before the next session reads it.
     await first.storage.flush();
     const parked = `${gone}-parked`;
     fs.renameSync(gone, parked);
 
     const second = session();
-    second.window.restore();
+    await second.window.restore();
     expect(second.shown()).toEqual([
       { repo: kept, page: "graph", focused: false },
       { repo: gone, page: "notice", focused: true }
@@ -125,10 +154,10 @@ describe("the desktop window's Tabs", () => {
 
     // The disk mounted again: opening it shows its graph in the same Tab.
     fs.renameSync(parked, gone);
-    const tab = second.window.tabs.find(gone)!;
+    const tab = second.window.tabs.list()[1];
     const notice = tab.content.page;
-    second.window.tabs.focus(second.window.tabs.find(kept)!.id);
-    expect(second.window.openRepo(gone)).toBe(tab);
+    second.window.tabs.focus(second.window.tabs.list()[0].id);
+    expect(await second.window.openRepo(gone)).toBe(tab);
     expect(notice.disposed).toBe(true);
     expect(tab.content.page).toMatchObject({ graph: true, shows: gone });
     expect(tab.content.view.loads).toEqual([tab.id, tab.id]);
@@ -136,7 +165,7 @@ describe("the desktop window's Tabs", () => {
     expect(second.window.tabs.list()).toHaveLength(2);
   });
 
-  it("bring back one Tab for a repository listed twice, and none for an entry with no path", () => {
+  it("bring back one Tab for a repository listed twice, and none for an entry with no path", async () => {
     const { userData, folder, session } = setUp();
     const [a, b] = [folder(), folder()];
     // As a hand-edited state file might hold it: the list as TabStates keeps
@@ -147,7 +176,7 @@ describe("the desktop window's Tabs", () => {
     );
 
     const { window, shown } = session();
-    window.restore();
+    await window.restore();
 
     expect(shown()).toEqual([
       { repo: a, page: "graph", focused: true },
@@ -155,7 +184,7 @@ describe("the desktop window's Tabs", () => {
     ]);
   });
 
-  it("open a repository named by another spelling in the Tab it is open in", () => {
+  it("open a repository named by another spelling in the Tab it is open in", async () => {
     const { folder, session } = setUp();
     const a = folder();
     const link = `${a}-link`;
@@ -163,21 +192,21 @@ describe("the desktop window's Tabs", () => {
     // The link alone: never a removal that could follow it into the folder.
     onTestFinished(() => fs.unlinkSync(link));
     const { window, shown } = session();
-    const tab = window.openRepo(window.resolve(a));
-    window.openRepo(window.resolve(folder()));
+    const tab = await window.openRepo(window.resolve(a));
+    await window.openRepo(window.resolve(folder()));
 
     expect(window.resolve(link)).toBe(a);
-    expect(window.openRepo(window.resolve(link))).toBe(tab);
+    expect(await window.openRepo(window.resolve(link))).toBe(tab);
     expect(shown().map(({ repo, focused }) => ({ repo, focused }))).toEqual([
       { repo: a, focused: true },
       { repo: expect.any(String), focused: false }
     ]);
   });
 
-  it("dispose of a closed Tab's page and view", () => {
+  it("dispose of a closed Tab's page and view", async () => {
     const { folder, session } = setUp();
     const { window, views } = session();
-    const tab = window.openRepo(folder());
+    const tab = await window.openRepo(folder());
     const page = tab.content.page;
 
     window.tabs.close(tab.id);
@@ -187,13 +216,107 @@ describe("the desktop window's Tabs", () => {
   });
 });
 
+// #506: a Tab is a repository, and shows one of its worktrees at a time.
+describe("a repository's Tab and its worktrees", () => {
+  it("switches in place to a linked worktree and back, the Tabs as many as before", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, shown } = session();
+    const tab = await window.openRepo(main);
+    const first = tab.content.page;
+
+    await window.switchWorktree(tab.id, linked);
+
+    expect(first.disposed).toBe(true);
+    expect(window.tabs.list()).toEqual([tab]);
+    expect(tab.content.page).toMatchObject({ graph: true, shows: linked });
+    expect(tab.content.view.loads).toEqual([tab.id, tab.id]);
+    expect(tab.content.state.getLastActiveRepo()).toBe(linked);
+    expect(tab.content.repository).toBe(main);
+
+    await window.switchWorktree(tab.id, main);
+    expect(shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
+    // Shown already: nothing loads again.
+    await window.switchWorktree(tab.id, main);
+    expect(tab.content.view.loads).toHaveLength(3);
+  });
+
+  it("opens a linked worktree's folder in its repository's Tab, switched to it", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const other = toRepoPath(makeRepo());
+    onTestFinished(() => rmrf(other));
+    const { window, shown } = session();
+    const tab = await window.openRepo(main);
+    await window.openRepo(other);
+
+    expect(await window.openRepo(linked)).toBe(tab);
+
+    expect(shown()).toEqual([
+      { repo: linked, page: "graph", focused: true },
+      { repo: other, page: "graph", focused: false }
+    ]);
+  });
+
+  it("opens a linked worktree's folder in a repository Tab of its own when its repository has none", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, repoSource } = session();
+
+    const tab = await window.openRepo(linked);
+
+    expect(tab.content).toMatchObject({ worktree: linked, repository: main });
+    // Both known: the repository for the recent list, the worktree for its graph's state.
+    expect(Object.keys(repoSource.getRepos()).toSorted()).toEqual([linked, main].toSorted());
+    // Its main worktree, opened later, is the same repository's.
+    expect(await window.openRepo(main)).toBe(tab);
+    expect(window.tabs.list()).toHaveLength(1);
+  });
+
+  it("come back each on its worktree, or on the main worktree once its worktree has gone", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const kept = repoWithWorktree();
+    const gone = repoWithWorktree();
+    const first = session();
+    const keptTab = await first.window.openRepo(kept.main);
+    await first.window.switchWorktree(keptTab.id, kept.linked);
+    await first.window.openRepo(gone.linked);
+    await first.storage.flush();
+    rmrf(gone.linked);
+
+    const second = session();
+    await second.window.restore();
+
+    expect(second.shown()).toEqual([
+      { repo: kept.linked, page: "graph", focused: false },
+      { repo: gone.main, page: "graph", focused: true }
+    ]);
+    expect(second.logged).toContain(`tabs: ${gone.linked} is not there, back to ${gone.main}`);
+  });
+
+  it("bring back one Tab for two worktrees of a repository listed as before #506", async () => {
+    const { userData, session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    fs.writeFileSync(
+      path.join(userData, "state.json"),
+      JSON.stringify({ "workspace:openTabs": { repos: [linked, main], active: 1 } })
+    );
+
+    const { window, shown } = session();
+    await window.restore();
+
+    expect(shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
+    expect(window.tabs.list()[0].content.repository).toBe(main);
+  });
+});
+
 // #461: a clone brings the Welcome page forward over the Tabs.
 describe("the Welcome page brought forward over the Tabs", () => {
-  it("takes every Tab's view out of the window and marks none focused on the strip", () => {
+  it("takes every Tab's view out of the window and marks none focused on the strip", async () => {
     const { folder, session } = setUp();
     const [a, b] = [folder(), folder()];
     const { window } = session();
-    for (const repo of [a, b]) window.openRepo(repo);
+    for (const repo of [a, b]) await window.openRepo(repo); // eslint-disable-line no-await-in-loop -- in order: the order is what is shown
 
     window.tabs.focusWelcome();
 
@@ -204,8 +327,9 @@ describe("the Welcome page brought forward over the Tabs", () => {
     expect(
       tabStripEntries(
         window.tabs,
-        (tab) => path.basename(tab.repo),
-        () => false
+        (tab) => path.basename(tab.content.worktree),
+        () => false,
+        (tab) => tab.content.worktree
       )
     ).toEqual([
       { id: list[0].id, title: path.basename(a), tooltip: a, focused: false, asking: false },
@@ -217,13 +341,13 @@ describe("the Welcome page brought forward over the Tabs", () => {
     const { folder, session } = setUp();
     const [a, b, c] = [folder(), folder(), folder()];
     const first = session();
-    for (const repo of [a, b, c]) first.window.openRepo(repo);
+    for (const repo of [a, b, c]) await first.window.openRepo(repo); // eslint-disable-line no-await-in-loop -- in order: the order is what is kept
     first.window.tabs.focus(first.window.tabs.find(b)!.id);
     first.window.tabs.focusWelcome();
     await first.storage.flush();
 
     const second = session();
-    second.window.restore();
+    await second.window.restore();
 
     expect(second.shown()).toEqual([
       { repo: a, page: "graph", focused: false },
@@ -234,15 +358,15 @@ describe("the Welcome page brought forward over the Tabs", () => {
 });
 
 describe("tabStripEntries", () => {
-  it("marks the focused Tab, and a Tab asking only behind another", () => {
+  it("marks the focused Tab, and a Tab asking only behind another", async () => {
     const { folder, session } = setUp();
     const [a, b] = [folder(), folder()];
     const { window } = session();
-    for (const repo of [a, b]) window.openRepo(repo);
+    for (const repo of [a, b]) await window.openRepo(repo); // eslint-disable-line no-await-in-loop -- in order: the order is what is shown
 
     const entries = tabStripEntries(
       window.tabs,
-      (tab) => `name of ${tab.repo}`,
+      (tab) => `name of ${tab.content.worktree}`,
       () => true
     );
 
