@@ -165,6 +165,89 @@ test("Search Branches filters the graph by the branches checked in the page's pr
   expect(logged).not.toMatch(/ERROR:|"reportError"/);
 });
 
+test("a branch another worktree has checked out wears the worktree icon in the graph and the Branches view, its path in the tooltip (#508)", async () => {
+  git("worktree", "add", path.join(scratch, "feature-wt"), "feature");
+  const page = await launchOnRepo();
+  await showInactive(page);
+  // The codicon `worktree` glyph (@vscode/codicons src/icons/worktree.svg),
+  // and the Octicons `git-branch` one.
+  const worktreeGlyph = /^M12\.854 14\.8542L14\.854 12\.8542/;
+  const branchGlyph = /^M9\.5 3\.25a2\.25 2\.25 0 1 1 3 2\.122V6/;
+  const tooltip = /^Checked out in another worktree: .*feature-wt$/;
+
+  const chip = (name: string) => page.locator(`#commitTable .gitRef.head[data-name="${name}"]`);
+  await expect(chip("feature").locator(":scope > svg path")).toHaveAttribute("d", worktreeGlyph);
+  await expect(chip("feature")).toHaveAttribute("title", tooltip);
+  await expect(chip("feature")).not.toContainClass("active");
+  // The head's marking is as it was: active, the branch icon, no such tooltip.
+  await expect(chip("main")).toContainClass("active");
+  await expect(chip("main").locator(":scope > svg path")).toHaveAttribute("d", branchGlyph);
+  await expect(chip("main")).not.toHaveAttribute("title");
+
+  await expect(branchRow(page, "feature").locator(".sideViewIcon svg path")).toHaveAttribute(
+    "d",
+    worktreeGlyph
+  );
+  await expect(branchRow(page, "feature")).toHaveAttribute(
+    "title",
+    /^feature\nChecked out in another worktree: .*feature-wt$/
+  );
+  await expect(branchRow(page, "main").locator(".sideViewIcon svg path")).not.toHaveAttribute(
+    "d",
+    worktreeGlyph
+  );
+  await expect(branchRow(page, "main")).toHaveAttribute("title", "main");
+
+  // Both themes, as the system's switch reaches the app, kept with the run.
+  //
+  // Taken by the page's webContents (`capturePage`), not Playwright's
+  // `page.screenshot`: the E2E window is shown at opacity 0 (quietWindows.js),
+  // and on Linux, Chromium answers a DevTools `Page.captureScreenshot` for such
+  // a window only once a later capture asks for a frame again, so the first
+  // one waits out its timeout. `capturePage` copies the page's own surface,
+  // which the window's opacity does not touch. Each image is read back too: a
+  // pixel of the graph's empty area is the theme's editor background, so the
+  // file shows that theme and not the frame before the switch. Within a few
+  // levels of it, not exactly: macOS converts the capture to the display's
+  // colour profile (#1f1f1f reads back #202020 there).
+  const editorBackground = { dark: [0x1f, 0x1f, 0x1f], light: [0xff, 0xff, 0xff] } as const;
+  const isBackground = (kind: "dark" | "light", rgb: number[]) =>
+    rgb.every((c, i) => Math.abs(c - editorBackground[kind][i]) <= 8);
+  const capture = () =>
+    app!.evaluate(async ({ webContents }, url) => {
+      const contents = webContents.getAllWebContents().find((wc) => wc.getURL() === url)!;
+      const image = await contents.capturePage();
+      const { width, height } = image.getSize();
+      // BGRA, top-left pixel of a one-pixel crop near the bottom-right corner.
+      const [b, g, r] = image.crop({ x: width - 8, y: height - 8, width: 1, height: 1 }).toBitmap();
+      return {
+        png: image.toPNG().toString("base64"),
+        corner: [r, g, b]
+      };
+    }, page.url());
+  const shoot = async (kind: "dark" | "light") => {
+    await app!.evaluate(({ nativeTheme }, source) => {
+      nativeTheme.themeSource = source;
+    }, kind);
+    await expect(page.locator("body")).toContainClass(`vscode-${kind}`);
+    let shot = await capture();
+    await expect
+      .poll(async () => isBackground(kind, (shot = await capture()).corner), {
+        message: `the ${kind} capture shows the ${kind} editor background`
+      })
+      .toBe(true);
+    writeFileSync(
+      test.info().outputPath(`worktree-branch-${kind}.png`),
+      Buffer.from(shot.png, "base64")
+    );
+  };
+  await shoot("dark");
+  await shoot("light");
+
+  const logged = await closeAndReadLog();
+  expect(logged).not.toMatch(/ERROR:|"reportError"/);
+});
+
 test("the View menu's Side Views hides the column, and the app opens it as it was left, hidden or as wide (#459)", async () => {
   let page = await launchOnRepo();
   const column = page.locator("#sideViews");

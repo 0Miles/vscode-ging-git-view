@@ -369,6 +369,27 @@ describe("a graph instance", () => {
     expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
   });
 
+  it("tells the graph which branches other worktrees have checked out, and where (#508)", async () => {
+    const { repos, open } = setUp();
+    git(["branch", "wip"], repos[0]);
+    const root = makeTempDir("ngg-wt-");
+    const linked = toRepoPath(path.join(root, "wt"));
+    git(["worktree", "add", linked, "wip"], repos[0]);
+    onTestFinished(() => {
+      git(["worktree", "remove", "--force", linked], repos[0]);
+      rmrf(root);
+    });
+    const page = open(repos[0]);
+
+    await page.receive({ command: "selectRepo", repo: repos[0] });
+    await page.receive({ command: "loadBranches", hard: true, token: 1 });
+
+    // `main`, checked out here, is this worktree's own: never in the map.
+    expect(sentOf(page.posted, "loadBranches")).toEqual([
+      expect.objectContaining({ head: "main", checkedOutElsewhere: { wip: linked } })
+    ]);
+  });
+
   it("says nothing more in its page once disposed, not even what it was asked before (#506)", async () => {
     const { repos, open } = setUp();
     const page = open(repos[0]);

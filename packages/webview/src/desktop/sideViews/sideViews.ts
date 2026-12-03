@@ -316,7 +316,13 @@ export function startSideViews(
       .filter((c) => c !== "")
       .join(" ");
     return `<div class="${classes}" ${common} aria-selected="${isSelected}" data-ref="${escapeHtml(node.branch)}" title="${escapeHtml(text?.tooltip ?? node.branch)}"><span class="sideViewTwisty"></span><span class="sideViewIcon">${
-      node.isHead ? svgIcons.check : svgIcons.branch
+      // The head keeps its check; a branch another worktree has checked out
+      // wears VS Code's worktree codicon, its path in the tooltip (#508).
+      node.isHead
+        ? svgIcons.check
+        : node.otherWorktreePath !== null
+          ? svgIcons.worktree
+          : svgIcons.branch
     }</span><span class="sideViewLabel">${escapeHtml(node.name)}</span>${
       text !== undefined && text.description !== ""
         ? `<span class="sideViewDescription">${escapeHtml(text.description)}</span>`

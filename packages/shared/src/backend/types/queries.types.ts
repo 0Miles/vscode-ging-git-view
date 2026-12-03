@@ -85,6 +85,10 @@ type QueryPayloads = {
        *  only job is to decide which refs offer the cleanup menu item
        *  (ADR-0017). */
       cleanupCandidates?: string[];
+      /** Local branch → the path of the other worktree that has it checked
+       *  out; never this worktree's own head. The graph draws such a branch's
+       *  chip with the worktree icon and names the path in its tooltip (#508). */
+      checkedOutElsewhere?: Record<string, string>;
       /** The branch filter resolved by the host (the side-view's per-repo
        *  selection, or the configured default). Empty = show all. */
       filter: string[];

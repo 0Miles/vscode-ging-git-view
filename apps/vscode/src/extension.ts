@@ -261,7 +261,11 @@ export function activate(context: vscode.ExtensionContext) {
     // The pure resolver, not `branchCleanup`: the view only needs to know which
     // leaves are candidates (to offer the menu item on them), and the service
     // would spawn git for the basis date on every reload.
-    resolveExemptPatterns: config.inactiveBranchAlwaysShow
+    resolveExemptPatterns: config.inactiveBranchAlwaysShow,
+    worktreeIcon: {
+      light: vscode.Uri.joinPath(context.extensionUri, "resources", "icons", "worktree-light.svg"),
+      dark: vscode.Uri.joinPath(context.extensionUri, "resources", "icons", "worktree-dark.svg")
+    }
   });
   context.subscriptions.push(branchesView, branchFilterStore);
   // The side-view draws itself from three repo-state fields, and more than one

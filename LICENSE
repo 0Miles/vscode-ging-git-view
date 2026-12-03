@@ -60,9 +60,10 @@ SOFTWARE.
 Codicons (https://github.com/microsoft/vscode-codicons)
 --------------------------------------------------------------------------------
 
-Icon artwork embedded as inline SVG in packages/webview/src/utils/icons.ts is
-taken from Visual Studio Code's Codicons (@vscode/codicons), unmodified. The
-icons used are:
+Icon artwork embedded as inline SVG in packages/webview/src/utils/icons.ts, and
+shipped as apps/vscode/resources/icons/worktree-light.svg and worktree-dark.svg
+(filled for each theme), is taken from Visual Studio Code's Codicons
+(@vscode/codicons), its path data unmodified. The icons used are:
 
 - worktree (src/icons/worktree.svg)
 

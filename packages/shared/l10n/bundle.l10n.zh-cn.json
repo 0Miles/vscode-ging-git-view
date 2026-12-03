@@ -685,6 +685,7 @@
   "desktop.sideView.resize": "调整侧边视图宽度",
   "branchView.current": "当前",
   "branchView.mergedInto": "已合并进 {0}",
+  "branchView.checkedOutElsewhere": "已在另一个 worktree checked out：{0}",
   "branchView.age.day": "{0} 天",
   "branchView.age.week": "{0} 周",
   "branchView.age.month": "{0} 个月",

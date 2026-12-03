@@ -23,6 +23,7 @@ import {
   batchNoTargetsMessage,
   resolveSideViewToggle,
   sideViewBranchRoots,
+  sideViewBranchTooltip,
   sideViewSearchGroups
 } from "@ging/core/extension/branchSideView";
 import type { CommitDiffRequest } from "@ging/core/extension/commitDiff";
@@ -427,8 +428,8 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   };
 
   /** A leaf's words, as VS Code's TreeItem has them: "current" and the age
-   *  of an inactive branch after its name; the ref, and what it was merged
-   *  into, in its tooltip. */
+   *  of an inactive branch after its name; the ref, what it was merged into
+   *  and the other worktree that has it checked out, in its tooltip. */
   const rowTexts = (
     roots: readonly BranchTreeNode[],
     defaultBranch: string | null
@@ -449,10 +450,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
         }
         rows[node.branch] = {
           description: description.join(" · "),
-          tooltip:
-            node.isMerged && defaultBranch !== null
-              ? node.branch + "\n" + l10n.t("branchView.mergedInto", displayRef(defaultBranch))
-              : node.branch
+          tooltip: sideViewBranchTooltip(l10n, node, defaultBranch)
         };
       }
     };
