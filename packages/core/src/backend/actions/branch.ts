@@ -1,6 +1,7 @@
 import type { SimpleGit } from "simple-git";
 
 import { resetToCommit } from "@ging/core/backend/actions/commit";
+import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
 import {
   attemptOnEachRemote,
   formatGitError,
@@ -15,9 +16,73 @@ import type {
   BatchActionPayload,
   BatchDeleteResult,
   BatchPushResult,
-  BatchRefResult
+  BatchRefResult,
+  BranchCheckedOutElsewhereFacts
 } from "@ging/shared/backend/types";
 import { REMOTE_PREFIX, splitRemoteRef } from "@ging/shared/backend/utils/branchRef";
+
+/** A checkout, move or delete git refused while another worktree has the
+ *  branch checked out. Its message is git's, so `formatGitError` and the
+ *  classifiers in `gitError` still read git's line in it. */
+export class BranchCheckedOutElsewhereError extends Error {
+  constructor(
+    /** The other worktree's path, as `git worktree list` gives it. */
+    readonly worktreePath: string,
+    cause: unknown
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "BranchCheckedOutElsewhereError";
+  }
+}
+
+/**
+ * The path of the worktree other than this one that has `branchName` checked
+ * out, or null when none does. A state read (ADR-0030): git's refusal is
+ * worded differently from one version to the next (2.40 and 2.5x already
+ * disagree), so it is never parsed. This worktree is told apart by its HEAD,
+ * not by its path, which git and the file system may spell differently.
+ */
+export async function worktreeHolding(git: SimpleGit, branchName: string): Promise<string | null> {
+  const [worktrees, head] = await Promise.all([
+    listWorktrees(git),
+    // `--symbolic-full-name` answers `HEAD` itself when detached, never failing.
+    git.raw(["rev-parse", "--symbolic-full-name", "HEAD"]).then(
+      (out) => out.trim(),
+      () => null
+    )
+  ]);
+  if (head === "refs/heads/" + branchName) return null;
+  return worktrees.find((w) => w.branch === branchName)?.path ?? null;
+}
+
+/**
+ * Run `attempt`, a git command on `branchName`; when it fails, read the
+ * worktree list and, if another worktree has the branch checked out, fail with
+ * {@link BranchCheckedOutElsewhereError} instead. Read only after a failure, so
+ * a run that goes through spawns nothing more. When the list cannot be read,
+ * the command's own failure stands.
+ */
+async function judgedByWorktrees(
+  git: SimpleGit,
+  branchName: string,
+  attempt: () => Promise<unknown>
+): Promise<void> {
+  try {
+    await attempt();
+  } catch (e: unknown) {
+    const worktreePath = await worktreeHolding(git, branchName).catch(() => null);
+    throw worktreePath === null ? e : new BranchCheckedOutElsewhereError(worktreePath, e);
+  }
+}
+
+/** What checkout, move and delete report beside their status, read off the
+ *  error they threw (null when they succeeded). */
+export function checkedOutElsewhereFacts(error: unknown): BranchCheckedOutElsewhereFacts {
+  return {
+    checkedOutElsewhere:
+      error instanceof BranchCheckedOutElsewhereError ? { worktreePath: error.worktreePath } : null
+  };
+}
 
 export async function createBranch(
   git: SimpleGit,
@@ -53,7 +118,9 @@ export async function deleteBranch(
   git: SimpleGit,
   input: ActionPayload<"deleteBranch">
 ): Promise<void> {
-  await git.deleteLocalBranch(input.branchName, input.forceDelete);
+  await judgedByWorktrees(git, input.branchName, () =>
+    git.deleteLocalBranch(input.branchName, input.forceDelete)
+  );
   if (input.deleteOnRemotes) {
     const remotes = (await git.getRemotes()).map((r) => r.name);
     await deleteOnRemotes(git, input.branchName, remotes);
@@ -364,7 +431,9 @@ export async function moveBranch(
   if (head === "refs/heads/" + input.branchName) {
     await resetToCommit(git, { commitHash: input.commitHash, resetMode: "keep" });
   } else {
-    await git.raw(["branch", "-f", input.branchName, input.commitHash]);
+    await judgedByWorktrees(git, input.branchName, () =>
+      git.raw(["branch", "-f", input.branchName, input.commitHash])
+    );
   }
 }
 
@@ -391,15 +460,14 @@ export async function checkoutBranch(
   git: SimpleGit,
   input: ActionPayload<"checkoutBranch">
 ): Promise<void> {
-  if (input.remoteBranch === null) {
-    await git.checkout(input.branchName);
-  } else if (input.force) {
+  const { branchName, remoteBranch } = input;
+  await judgedByWorktrees(git, branchName, () => {
+    if (remoteBranch === null) return git.checkout(branchName);
     // -B resets an existing (divergent) local branch to the remote and checks it
     // out, discarding any local-only commits; it sets up tracking just like -b.
-    await git.raw(["checkout", "-B", input.branchName, input.remoteBranch]);
-  } else {
-    await git.checkoutBranch(input.branchName, input.remoteBranch);
-  }
+    if (input.force) return git.raw(["checkout", "-B", branchName, remoteBranch]);
+    return git.checkoutBranch(branchName, remoteBranch);
+  });
 }
 
 /** Check out an existing local branch and pull the remote branch into it. Unlike
@@ -410,6 +478,6 @@ export async function checkoutAndPullBranch(
   git: SimpleGit,
   input: ActionPayload<"checkoutAndPullBranch">
 ): Promise<void> {
-  await git.checkout(input.branchName);
+  await judgedByWorktrees(git, input.branchName, () => git.checkout(input.branchName));
   await pullBranch(git, { remote: input.remote, branchName: input.branchOnRemote });
 }

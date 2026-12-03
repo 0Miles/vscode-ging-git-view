@@ -70,7 +70,8 @@ export function sideViewBranchRoots(
       inactive: facts.inactive.matched,
       hidable: facts.hidable,
       cleanupCandidates,
-      dates: facts.dates
+      dates: facts.dates,
+      checkedOutElsewhere: facts.checkedOutElsewhere
     }
   );
 }
@@ -142,6 +143,7 @@ export function batchNoTargetsMessage(l10n: L10n, skipped: readonly BatchSkipped
   const notes = (
     [
       ["checkedOut", "dialog.batch.skippedCheckedOut"],
+      ["checkedOutElsewhere", "dialog.batch.skippedCheckedOutElsewhere"],
       ["remote", "dialog.batch.skippedRemote"]
     ] as const
   ).flatMap(([reason, key]) => {

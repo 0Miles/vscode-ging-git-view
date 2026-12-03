@@ -474,9 +474,10 @@ export type ResponseRunRefAction = {
 };
 
 /** A selected branch the batch action could not apply to. Only reasons the
- *  side-view can determine on its own; anything that needs git to answer is
- *  left to fail and appear in the result summary. */
-export type BatchSkipped = { ref: string; reason: "checkedOut" | "remote" };
+ *  side-view can determine from what it was drawn from — the branch facts,
+ *  another worktree's checkout included; anything else that needs git to
+ *  answer is left to fail and appear in the result summary. */
+export type BatchSkipped = { ref: string; reason: "checkedOut" | "checkedOutElsewhere" | "remote" };
 
 /**
  * A batch branch action the Branches side-view delegates to the graph webview.

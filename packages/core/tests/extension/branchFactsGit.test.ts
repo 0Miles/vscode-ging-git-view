@@ -10,7 +10,7 @@ import {
   createGitSnapshotReader
 } from "@ging/core/extension/branchFacts";
 
-import { git, makeRepo, rmrf } from "@ging/core/tests/helpers";
+import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
 /** Commit a file so the branch tip moves, giving `--merged` something to
  *  compare that isn't the initial commit. */
@@ -120,6 +120,22 @@ describe("branchFacts over a real repo", () => {
     expect([...aged.inactive.matched].toSorted()).toEqual(["done", "keep", "main", "wip"]);
     // `main` is the checked-out branch, so it is a fact but never hidable.
     expect([...aged.inactive.hidable].toSorted()).toEqual(["done", "keep", "wip"]);
+  });
+
+  // What a batch action skips as `checkedOutElsewhere` (#507): the branch a
+  // linked worktree has checked out, under that worktree's path — and never
+  // the branch checked out here, which is `head`.
+  it("reads which branches other worktrees have checked out, and where", async () => {
+    const root = makeTempDir("ngg-wt-");
+    const linked = toRepoPath(path.join(root, "wt"));
+    git(["worktree", "add", linked, "wip"], repo);
+    try {
+      const result = await makeFacts().facts(repo);
+      expect(result.checkedOutElsewhere).toEqual({ wip: linked });
+    } finally {
+      git(["worktree", "remove", "--force", linked], repo);
+      rmrf(root);
+    }
   });
 
   it("re-reads a deleted branch away once invalidated", async () => {

@@ -298,12 +298,19 @@ export function headGuardBlocks(action: CatalogueRefAction, branch: { isHead: bo
  *  from the catalogue rather than declared per action: `remote` is
  *  `refKinds: "local"` seen from a remote ref, `checkedOut` is the head guard
  *  seen from the checked-out ref — the same facts the single-action path and
- *  package.json's menu conditions enforce. */
+ *  package.json's menu conditions enforce. `checkedOutElsewhere` is the head
+ *  guard seen from a branch another worktree has checked out: git refuses
+ *  those actions there just as it does here, so a batch leaves it out rather
+ *  than send it to fail. The single action still offers it, and reports which
+ *  worktree holds it when git refuses (#507). */
 export function batchSkipReason(
   action: BatchAction,
-  branch: { isRemote: boolean; isHead: boolean }
-): "checkedOut" | "remote" | null {
+  branch: { isRemote: boolean; isHead: boolean; otherWorktreePath: string | null }
+): "checkedOut" | "checkedOutElsewhere" | "remote" | null {
   if (branch.isRemote && REF_ACTION_CATALOGUE[action].refKinds === "local") return "remote";
   if (headGuardBlocks(action, branch)) return "checkedOut";
+  if (branch.otherWorktreePath !== null && REF_ACTION_CATALOGUE[action].headGuard) {
+    return "checkedOutElsewhere";
+  }
   return null;
 }

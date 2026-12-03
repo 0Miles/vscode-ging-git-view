@@ -40,6 +40,8 @@ export type BranchSnapshot = {
   merged: string[];
   /** Null when it couldn't be resolved, which disables merged classification. */
   defaultBranch: string | null;
+  /** Local branch → the path of the other worktree that has it checked out. */
+  checkedOutElsewhere: Record<string, string>;
 };
 
 export type BranchFacts = ReturnType<typeof createBranchFacts>;
@@ -50,6 +52,9 @@ export type BranchFactsResult = {
   isRepo: boolean;
   defaultBranch: string | null;
   dates: Readonly<Record<string, number>>;
+  /** Local branch → the path of the other worktree that has it checked out
+   *  (never `head`). */
+  checkedOutElsewhere: Readonly<Record<string, string>>;
   /** The branch filter in force for this repo, resolved (and seeded back) as
    *  part of producing the exemptions. Empty = show all. */
   filter: string[];
@@ -109,7 +114,8 @@ export function createGitSnapshotReader(deps: {
       currentRepo: repo,
       gitPath: deps.gitPath(),
       includeDates: true,
-      includeMerged: true
+      includeMerged: true,
+      includeWorktrees: true
     });
     return {
       branches: result.branches,
@@ -117,7 +123,8 @@ export function createGitSnapshotReader(deps: {
       isRepo: result.isRepo,
       dates: result.branchDates ?? {},
       merged: result.mergedBranches ?? [],
-      defaultBranch: result.defaultBranch ?? null
+      defaultBranch: result.defaultBranch ?? null,
+      checkedOutElsewhere: result.checkedOutElsewhere ?? {}
     };
   };
 }
@@ -217,6 +224,7 @@ export function createBranchFacts(deps: BranchFactsDeps) {
         isRepo: snapshot.isRepo,
         defaultBranch: snapshot.defaultBranch,
         dates: snapshot.dates,
+        checkedOutElsewhere: snapshot.checkedOutElsewhere,
         filter,
         merged,
         inactive,

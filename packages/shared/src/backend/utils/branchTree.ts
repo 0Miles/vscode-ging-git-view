@@ -36,6 +36,11 @@ export type BranchTreeLeaf = {
    *  merged or inactive and not exempt. The view renders these dimmed, so the
    *  grey exactly predicts what pressing "hide" does (ADR-0003). */
   isHidable: boolean;
+  /** The path of another worktree that has this branch checked out, or null
+   *  when none does. Never this worktree's own: that is `isHead`. A batch
+   *  action that cannot run on a checked-out branch skips it as
+   *  `checkedOutElsewhere` (#507). */
+  otherWorktreePath: string | null;
   /** True when the cleanup dialog would propose this branch. Not the same set as
    *  `isHidable` — the exemptions differ by the branch filter — so a leaf can
    *  carry this without being dimmed. It gates the cleanup menu item only; the
@@ -102,6 +107,8 @@ export type BranchTreeMeta = {
   cleanupCandidates?: ReadonlySet<string>;
   /** ref → last commit time (unix seconds), for the age label. */
   dates: Readonly<Record<string, number>>;
+  /** Local branch → the path of the other worktree that has it checked out. */
+  checkedOutElsewhere?: Readonly<Record<string, string>>;
 };
 
 export function buildBranchTree(
@@ -132,6 +139,7 @@ export function buildBranchTree(
       isMerged: meta?.merged?.has(branch) ?? false,
       isInactive: meta?.inactive?.has(branch) ?? false,
       isHidable: meta?.hidable?.has(branch) ?? false,
+      otherWorktreePath: (!isRemote && meta?.checkedOutElsewhere?.[branch]) || null,
       isCleanupCandidate: meta?.cleanupCandidates?.has(branch) ?? false,
       lastActivitySec: meta?.dates?.[branch]
     });

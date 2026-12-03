@@ -45,6 +45,7 @@ function facts(filter: string[] = []): BranchFactsResult {
     isRepo: true,
     defaultBranch: "main",
     dates: { old: NOW_SEC - 40 * DAY },
+    checkedOutElsewhere: {},
     filter,
     merged: { matched: new Set(["done"]), hidable: new Set(["done"]) },
     inactive: { matched: new Set(["old"]), hidable: new Set(["old"]) },

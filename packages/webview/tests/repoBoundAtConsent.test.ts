@@ -270,7 +270,12 @@ describe("the repository a confirmation dialog was answered for", () => {
     // The host switches repos while git is still working on the delete, so the
     // refusal — and the question it raises — arrive after the move.
     receive({ command: "setRepo", repo: REPO_C });
-    receive({ command: "deleteBranch", status: "not fully merged", notFullyMerged: true });
+    receive({
+      command: "deleteBranch",
+      status: "not fully merged",
+      notFullyMerged: true,
+      checkedOutElsewhere: null
+    });
     expect(dialogIsOpen(), "the force-delete question was never asked").toBe(true);
 
     mock.clearMessages();

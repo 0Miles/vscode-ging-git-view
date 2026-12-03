@@ -155,7 +155,7 @@ beforeAll(async () => {
 beforeEach(() => {
   // A move's progress dialog has no Dismiss, so one left running is finished.
   if (running() !== null) {
-    receive({ command: "moveBranch", status: null });
+    receive({ command: "moveBranch", status: null, checkedOutElsewhere: null });
     reload();
   }
   if (dialogOpen()) dismiss();
@@ -253,7 +253,7 @@ describe("while the move runs", () => {
     confirm();
 
     expect(running()!.textContent).toBe(L.movingBranch + " ...");
-    receive({ command: "moveBranch", status: null });
+    receive({ command: "moveBranch", status: null, checkedOutElsewhere: null });
     // The refresh's own reload is what closes it, as for every other action.
     reload();
     expect(running()).toBeNull();
@@ -266,7 +266,7 @@ describe("while the move runs", () => {
     expect(running()).not.toBeNull();
 
     const refused = "fatal: cannot force update the branch 'feature' used by worktree at '/wt'";
-    receive({ command: "moveBranch", status: refused });
+    receive({ command: "moveBranch", status: refused, checkedOutElsewhere: null });
     expect(running()).toBeNull();
     expect(dialogText()).toContain(L.unableToMoveBranch);
     expect(dialogText()).toContain(refused);
@@ -286,7 +286,7 @@ describe("while the move runs", () => {
     document.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape" }));
     expect(running()).not.toBeNull();
 
-    receive({ command: "moveBranch", status: null });
+    receive({ command: "moveBranch", status: null, checkedOutElsewhere: null });
     reload();
     expect(dialogOpen()).toBe(false);
   });

@@ -29,6 +29,7 @@ function snapshot(over: Partial<BranchSnapshot> = {}): BranchSnapshot {
     dates: {},
     merged: ["main", "done"],
     defaultBranch: "main",
+    checkedOutElsewhere: {},
     ...over
   };
 }

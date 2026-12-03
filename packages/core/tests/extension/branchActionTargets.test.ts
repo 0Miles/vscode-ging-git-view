@@ -76,6 +76,54 @@ describe("resolveActionTargets", () => {
   });
 });
 
+// A branch another worktree has checked out (#507): git refuses to delete it or
+// fast-forward it there just as it refuses the checked-out branch here, so the
+// batch leaves it out and says why. Push and copy name still take it.
+describe("resolveActionTargets with a branch checked out in another worktree", () => {
+  const roots = buildGroupedBranchRoots(["main", "a", "held"], "main", {
+    merged: new Set(),
+    inactive: new Set(),
+    hidable: new Set(),
+    dates: {},
+    checkedOutElsewhere: { held: "/elsewhere/held" }
+  });
+  const skips = (action: Parameters<typeof resolveActionTargets>[2]) =>
+    resolveActionTargets(roots, ["main", "a", "held"], action).skipped.map((s) => [
+      s.leaf.branch,
+      s.reason
+    ]);
+
+  it("skips it for delete and fast-forward, as checkedOutElsewhere", () => {
+    expect(skips("delete")).toEqual([
+      ["main", "checkedOut"],
+      ["held", "checkedOutElsewhere"]
+    ]);
+    expect(skips("fastForward")).toEqual([
+      ["main", "checkedOut"],
+      ["held", "checkedOutElsewhere"]
+    ]);
+  });
+
+  it("keeps it for push and copy name, which git does not refuse there", () => {
+    expect(skips("push")).toEqual([]);
+    expect(skips("copyName")).toEqual([]);
+  });
+
+  it("lists it, with its reason, in the plan the graph confirms", () => {
+    const plan = planBatch(
+      "delete",
+      actionTargetRefs("/repo", resolveActionTargets(roots, ["a", "held"], "delete"))
+    );
+    expect(plan).toEqual({
+      kind: "graph",
+      action: "delete",
+      repo: "/repo",
+      targets: ["a"],
+      skipped: [{ ref: "held", reason: "checkedOutElsewhere" }]
+    });
+  });
+});
+
 // The batch decision and the head guard both hosts run (ADR-0033): VS Code's
 // delegate and the desktop side view each carry out the plan, but neither
 // decides it.

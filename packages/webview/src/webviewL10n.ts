@@ -305,11 +305,13 @@ export function getWebviewLocalizedStrings(t: Translate) {
     dialogPushBatchConfirm: t("dialog.pushBatch.confirm"),
     dialogPushBatchSelectRemote: t("dialog.pushBatch.selectRemote"),
     dialogBatchSkippedCheckedOut: t("dialog.batch.skippedCheckedOut"),
+    dialogBatchSkippedCheckedOutElsewhere: t("dialog.batch.skippedCheckedOutElsewhere"),
     dialogBatchSkippedRemote: t("dialog.batch.skippedRemote"),
     dialogBatchResult: t("dialog.batch.result"),
     dialogBatchBusy: t("dialog.batch.busy"),
     dialogHeadMoved: t("dialog.headMoved"),
     dialogStashMoved: t("dialog.stashMoved"),
+    dialogBranchCheckedOutElsewhere: t("dialog.branchCheckedOutElsewhere"),
     // An apply or pop that did not go through: the Stash side-view's words too.
     stashApplyUnmergedBefore: t("stashApply.unmergedBefore"),
     stashApplyConflicted: t("stashApply.conflicted"),
