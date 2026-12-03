@@ -42,7 +42,7 @@ _Avoid_: discovered repo, tracked repo
 _Avoid_: working copy, checkout
 
 **Tab**:
-桌面 host 上開著一個**存放庫**、有自己圖形的工作空間。它有一個**目前的 worktree**,就是它的 current repository:圖形、側檢視、working tree 面板與檔案監看都跟著它;在 Worktrees 側檢視點另一個 worktree,就在同一個 Tab 內切換,不開新 Tab。同一個存放庫(以 common dir 認定,見 **Worktree**)同一時間**至多開在一個**分頁,所以同一個 working tree 同一時間也至多由一個分頁顯示([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。中文寫作「分頁」—— 與 **Loaded commit window** 所避用的「分頁」(分頁載入)無關。桌面 host 專屬。
+桌面 host 上開著一個**存放庫**、有自己圖形的工作空間。它有一個**目前的 worktree**,就是它的 current repository:圖形、側檢視、working tree 面板與檔案監看都跟著它;在 Worktrees 側檢視點另一個 worktree,就在同一個 Tab 內切換,不開新 Tab。同一個存放庫(以 common dir 認定,見 **Worktree**)同一時間**至多開在一個**分頁,所以同一個 working tree 同一時間也至多由一個分頁顯示([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。**獨立 worktree 分頁**是另一種 Tab,不算在「同一個存放庫至多一個分頁」之內:從 Worktrees 側檢視的「在新分頁開啟」打開，只顯示那一個 worktree,不能切換，沒有 Worktrees 側檢視;分頁列上以 worktree 圖示和資料夾名稱標示，跨工作階段保存為獨立分頁。它顯示的 working tree 不再由存放庫 Tab 顯示：在存放庫 Tab 點它，或從 Open Folder、最近使用清單開啟它，都是聚焦那個獨立分頁([#516](https://github.com/0Miles/vscode-ging-git-view/issues/516))。中文寫作「分頁」—— 與 **Loaded commit window** 所避用的「分頁」(分頁載入)無關。桌面 host 專屬。
 _Avoid_: window, 視窗, panel
 
 **Welcome page**:

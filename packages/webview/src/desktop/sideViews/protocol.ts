@@ -108,6 +108,9 @@ export type SideViewWorktree = {
   /** Whether choosing it is offered at all: not bare, not prunable. One
    *  offered is still checked by the host before the Tab switches to it. */
   switchable: boolean;
+  /** Another Tab shows it now — a standalone worktree Tab (#516): choosing
+   *  it, or opening it in a new Tab, brings that Tab to the front. */
+  elsewhere: boolean;
   /** Its folder, what it is, and why it is locked or prunable. */
   tooltip: string;
 };
@@ -152,6 +155,9 @@ export type SideViewStrings = {
   worktrees: string;
   revealWorktree: string;
   copyWorktreePath: string;
+  /** Open in New Tab (#516), and why it is greyed out on the Tab's own. */
+  openWorktreeInNewTab: string;
+  alreadyInThisTab: string;
   locked: string;
   prunable: string;
 };
@@ -167,6 +173,9 @@ export type SideViewStateMessage = {
   stashes: SideViewStash[] | null;
   /** The repository's worktrees, the main one first, as git lists them. */
   worktrees: SideViewWorktree[] | null;
+  /** Whether the Tab has a Worktrees view: a standalone worktree Tab has
+   *  none (#516). */
+  worktreesShown: boolean;
   /** The `seq` of the last `sideViewSetFilter` the host had taken when it
    *  sent this; 0 before any since the page loaded. The page keeps its own
    *  highlight against a state from before its latest ask. */
@@ -209,9 +218,10 @@ export type SideViewMessage =
 export type SideViewRemoteAction = "fetch" | "editUrl" | "rename" | "remove" | "copyUrl";
 
 /** What the Worktrees view asks of one worktree it lists (#506): switch the
- *  Tab to it, show its folder in the system's file manager, copy its path.
- *  Later actions (#509–#511) join this list. */
-export type SideViewWorktreeAction = "switch" | "reveal" | "copyPath";
+ *  Tab to it, open it in a Tab of its own (#516), show its folder in the
+ *  system's file manager, copy its path. Later actions (#509–#511) join this
+ *  list. */
+export type SideViewWorktreeAction = "switch" | "openInNewTab" | "reveal" | "copyPath";
 
 /** Page → host. */
 export type SideViewRequest =
@@ -314,6 +324,7 @@ const REMOTE_ACTIONS: readonly string[] = [
 ] satisfies SideViewRemoteAction[];
 const WORKTREE_ACTIONS: readonly string[] = [
   "switch",
+  "openInNewTab",
   "reveal",
   "copyPath"
 ] satisfies SideViewWorktreeAction[];

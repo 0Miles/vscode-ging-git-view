@@ -121,7 +121,8 @@ export type SideViewsDeps = {
   /** A stash's date, as its tooltip shows it. */
   formatDate(unixSec: number): string;
   /** The Worktrees view's (#506): the Tab's repository's worktrees, and
-   *  what choosing one does. */
+   *  what choosing one does. Null in a standalone worktree Tab (#516), which
+   *  has no Worktrees view. */
   worktrees: {
     /** Every worktree of the repository, the main one first; throws when git
      *  cannot list them. */
@@ -132,11 +133,16 @@ export type SideViewsDeps = {
     /** Switch the Tab to the worktree at `path`, one of the repository's;
      *  settles on whether it did: a busy Tab may be kept where it is. */
     switchTo(path: string): Promise<boolean>;
+    /** Open the worktree at `path`, one of the repository's, in a standalone
+     *  worktree Tab (#516) — or bring the Tab showing it to the front. */
+    openInNewTab(path: string): Promise<void>;
+    /** Whether another Tab shows the worktree at `path` now (#516). */
+    shownElsewhere(path: string): boolean;
     /** Show the folder at `path` in the system's file manager. */
     reveal(path: string): void;
     /** Told each listing that landed: what the Tab may switch to. */
     listed(entries: readonly WorktreeEntry[]): void;
-  };
+  } | null;
   logger: Pick<HostLogger, "logError">;
   nowMs(): number;
 };
@@ -167,6 +173,9 @@ export type SideViews = {
    *  dispatch's `showAllBranches` hook (#399): the empty filter, for this
    *  repository and no other (`showAllRepo`). */
   showAll(requested: string): void;
+  /** The Tabs, or which one is in front, changed: the Worktrees view's
+   *  "open in another Tab" marks are drawn again (#516). */
+  tabsChanged(): void;
   dispose(): void;
 };
 
@@ -196,6 +205,16 @@ const CANNOT_SWITCH: Record<WorktreeUnusable, string> = {
   missing: "desktop.worktree.cannotSwitch.missing",
   notWorkingTree: "desktop.worktree.cannotSwitch.notWorkingTree",
   otherRepository: "desktop.worktree.cannotSwitch.otherRepository"
+};
+
+/** What each reason a worktree cannot be opened in a Tab of its own says,
+ *  of its path (#516). */
+const CANNOT_OPEN: Record<WorktreeUnusable, string> = {
+  bare: "desktop.worktree.cannotOpen.bare",
+  prunable: "desktop.worktree.cannotOpen.prunable",
+  missing: "desktop.worktree.cannotOpen.missing",
+  notWorkingTree: "desktop.worktree.cannotOpen.notWorkingTree",
+  otherRepository: "desktop.worktree.cannotOpen.otherRepository"
 };
 
 export function createSideViews(deps: SideViewsDeps): SideViews {
@@ -277,6 +296,8 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       worktrees: t("desktop.sideView.worktrees"),
       revealWorktree: t("desktop.sideView.revealWorktree"),
       copyWorktreePath: t("desktop.sideView.copyWorktreePath"),
+      openWorktreeInNewTab: t("desktop.sideView.openWorktreeInNewTab"),
+      alreadyInThisTab: t("desktop.worktree.alreadyInThisTab"),
       locked: t("desktop.worktree.locked"),
       prunable: t("desktop.worktree.prunable"),
       // The application menu's words: the same command.
@@ -304,10 +325,15 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     );
   };
 
-  /** A worktree's row: "current", its branch or short SHA, and its folder
-   *  after its name; what it is, and why it is locked or prunable, in its
-   *  tooltip. */
-  const worktreeRow = (entry: WorktreeEntry, main: boolean, current: boolean): SideViewWorktree => {
+  /** A worktree's row: "current" — or, another Tab showing it, "open in
+   *  another Tab" (#516) — its branch or short SHA, and its folder after its
+   *  name; what it is, and why it is locked or prunable, in its tooltip. */
+  const worktreeRow = (
+    entry: WorktreeEntry,
+    main: boolean,
+    current: boolean,
+    elsewhere: boolean
+  ): SideViewWorktree => {
     const at = entry.bare
       ? l10n.t("desktop.worktree.bare")
       : entry.detached || entry.branch === null
@@ -315,6 +341,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
         : entry.branch;
     const description = [
       ...(current ? [l10n.t("desktop.worktree.current")] : []),
+      ...(elsewhere ? [l10n.t("desktop.worktree.openElsewhere")] : []),
       ...(at === "" ? [] : [at]),
       entry.path
     ].join(" · ");
@@ -342,14 +369,23 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       locked: entry.locked,
       prunable: entry.prunable,
       switchable: !entry.bare && !entry.prunable,
+      elsewhere,
       tooltip
     };
   };
 
   const worktreeRows = (): SideViewWorktree[] | null => {
-    if (worktrees === null) return null;
+    if (worktrees === null || deps.worktrees === null) return null;
     const current = currentPath(worktrees);
-    return worktrees.map((entry, i) => worktreeRow(entry, i === 0, entry.path === current));
+    const { shownElsewhere } = deps.worktrees;
+    return worktrees.map((entry, i) =>
+      worktreeRow(
+        entry,
+        i === 0,
+        entry.path === current,
+        entry.path !== current && shownElsewhere(entry.path)
+      )
+    );
   };
 
   const send = () => {
@@ -361,6 +397,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       remotes,
       stashes: stashes?.map(stashRow) ?? null,
       worktrees: worktreeRows(),
+      worktreesShown: deps.worktrees !== null,
       filterSeq,
       cmv: config.contextMenuActionsVisibility(),
       strings
@@ -474,12 +511,15 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   };
 
   const readWorktrees = async () => {
+    // A standalone worktree Tab has no Worktrees view (#516).
+    const view = deps.worktrees;
+    if (view === null) return;
     const read = ++worktreesRead;
     try {
-      const listed = await deps.worktrees.list();
+      const listed = await view.list();
       if (read !== worktreesRead) return;
       worktrees = listed;
-      deps.worktrees.listed(listed);
+      view.listed(listed);
     } catch (e: unknown) {
       if (read !== worktreesRead) return;
       deps.logger.logError(`side views: cannot list the worktrees of ${repo}: ${String(e)}`);
@@ -504,13 +544,29 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   /** Switch the Tab to `entry` — unless it is the Tab's own already, or is
    *  no working tree to show now, which is said, and nothing switches. */
   const switchTo = async (entry: WorktreeEntry): Promise<WorktreeSwitch> => {
-    if (worktrees === null || entry.path === currentPath(worktrees)) return "refused";
-    const why = await deps.worktrees.unusable(entry);
+    const view = deps.worktrees;
+    if (view === null || worktrees === null || entry.path === currentPath(worktrees)) {
+      return "refused";
+    }
+    const why = await view.unusable(entry);
     if (why !== null) {
       void deps.stash.prompts.showError(l10n.t(CANNOT_SWITCH[why], entry.path));
       return "refused";
     }
-    return (await deps.worktrees.switchTo(entry.path)) ? "switched" : "kept";
+    return (await view.switchTo(entry.path)) ? "switched" : "kept";
+  };
+
+  /** Open `entry` in a Tab of its own (#516) — unless it is the Tab's own,
+   *  or is no working tree to show now, which is said. */
+  const openInNewTab = async (entry: WorktreeEntry): Promise<void> => {
+    const view = deps.worktrees;
+    if (view === null || worktrees === null || entry.path === currentPath(worktrees)) return;
+    const why = await view.unusable(entry);
+    if (why !== null) {
+      void deps.stash.prompts.showError(l10n.t(CANNOT_OPEN[why], entry.path));
+      return;
+    }
+    await view.openInNewTab(entry.path);
   };
 
   const worktreeActions: Record<
@@ -518,9 +574,10 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     (entry: WorktreeEntry) => PromiseLike<void> | void
   > = {
     switch: async (entry) => void (await switchTo(entry)),
+    openInNewTab,
     // A folder git says is not there has nothing to show.
     reveal: (entry) => {
-      if (!entry.prunable) deps.worktrees.reveal(entry.path);
+      if (!entry.prunable) deps.worktrees?.reveal(entry.path);
     },
     copyPath: (entry) => deps.clipboard.writeText(entry.path)
   };
@@ -750,6 +807,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     },
     showAll: (requested) => {
       if (showAllRepo(repo, requested) !== null) deps.filterStore.set(repo, []);
+    },
+    tabsChanged: () => {
+      if (worktrees !== null) send();
     },
     dispose: () => {
       listening = false;

@@ -78,6 +78,14 @@ type GraphInstanceOptions = {
    *  another on it. Settles on whether it did: a busy Tab may be kept where
    *  it is. */
   switchWorktree: (path: string) => Promise<boolean>;
+  /** A standalone worktree Tab's (#516): it shows `repo` and no other
+   *  worktree, with no Worktrees view. */
+  standalone: boolean;
+  /** Open `path`, a worktree its Worktrees view listed, in a standalone
+   *  worktree Tab — or bring the Tab showing it to the front (#516). */
+  openInNewTab: (path: string) => Promise<void>;
+  /** Whether a Tab other than its own shows the worktree at `path` (#516). */
+  shownElsewhere: (path: string) => boolean;
   /** Its page. */
   channel: WebviewChannel;
   /** Asks in its own page: a prompt git raises comes back here. */
@@ -119,6 +127,9 @@ export type GraphInstance = {
   /** A git it started is still out on the network (a fetch, a push): what
    *  disposing of it now would stop (#506). */
   busy(): boolean;
+  /** The Tabs, or which is in front, changed: its Worktrees view marks the
+   *  worktrees other Tabs show again (#516). */
+  tabsChanged(): void;
   dispose(): void;
 };
 
@@ -153,6 +164,9 @@ export function createGraphInstance(
   {
     repo,
     switchWorktree,
+    standalone,
+    openInNewTab,
+    shownElsewhere,
     channel: pageChannel,
     prompts,
     postSideView: postSideViewToPage,
@@ -589,14 +603,20 @@ export function createGraphInstance(
     },
     openCommitDiff: (request) => opener.openCommitDiff(request),
     // Its own repository's worktrees (#506): listed through core, and
-    // switched to by its Tab, which opens another instance on the one chosen.
-    worktrees: {
-      list: () => loadWorktrees(gitClients.gitClientFor(repo)),
-      unusable: (entry) => worktreeUnusable(entry, repo, shared.gitPath()),
-      switchTo: switchWorktree,
-      reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
-      listed: worktreesListed
-    },
+    // switched to by its Tab, which opens another instance on the one chosen;
+    // none in a standalone worktree Tab, which shows its own alone (#516) —
+    // with nothing listed, its graph is offered no other worktree either.
+    worktrees: standalone
+      ? null
+      : {
+          list: () => loadWorktrees(gitClients.gitClientFor(repo)),
+          unusable: (entry) => worktreeUnusable(entry, repo, shared.gitPath()),
+          switchTo: switchWorktree,
+          openInNewTab,
+          shownElsewhere,
+          reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
+          listed: worktreesListed
+        },
     formatDate: (unixSec) => new Date(unixSec * 1000).toLocaleString(),
     logger,
     nowMs: () => Date.now()
@@ -661,6 +681,7 @@ export function createGraphInstance(
     },
     showFile,
     busy: () => networkRuns > 0,
+    tabsChanged: () => sideViews.tabsChanged(),
     commands,
     sideView: (message) => sideViews.receive(message),
     dispose: () => {

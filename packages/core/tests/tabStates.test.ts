@@ -132,6 +132,30 @@ describe("TabStates", () => {
     expect(again.restore().tabs.map((t) => again.repositoryOf(t))).toEqual([main, linked]);
   });
 
+  it("keeps a standalone worktree Tab standalone across sessions (#516)", () => {
+    const store = storage();
+    const [main, linked] = [folder(), folder()];
+    const tabs = new TabStates(store.open());
+    const repositoryTab = tabs.newTab(main);
+    const standalone = tabs.newTab(linked, main, { standalone: true });
+    tabs.save([repositoryTab, standalone], standalone);
+
+    const restoring = new TabStates(store.open());
+    const restored = restoring.restore();
+
+    expect(restored.tabs.map((t) => restoring.isStandalone(t))).toEqual([false, true]);
+    expect(restored.tabs.map((t) => restoring.repositoryOf(t))).toEqual([main, main]);
+    expect(restored.tabs.map((t) => t.getLastActiveRepo())).toEqual([main, linked]);
+    // A repository Tab is stored as before #516.
+    expect(store.open().workspace.get("openTabs", null)).toEqual({
+      tabs: [
+        { repo: main, worktree: main },
+        { repo: main, worktree: linked, standalone: true }
+      ],
+      active: 1
+    });
+  });
+
   it("reads the list as versions before #506 wrote it: one path per Tab, its own repository", () => {
     const store = storage();
     const [a, b] = [folder(), folder()];

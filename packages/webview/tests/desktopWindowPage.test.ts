@@ -5,6 +5,7 @@ import type {
   WelcomeContent,
   WindowStateMessage
 } from "@ging/webview/desktop/window/protocol";
+import { svgIcons } from "@ging/webview/utils/icons";
 
 import { createVscodeMock, hear } from "./setup";
 import { startDesktop } from "./startDesktop";
@@ -26,8 +27,22 @@ async function load() {
 const STATE: WindowStateMessage = {
   command: "windowState",
   tabs: [
-    { id: 3, title: "alpha", tooltip: "/repos/alpha", focused: false, asking: true },
-    { id: 7, title: "<beta>", tooltip: "/repos/beta", focused: true, asking: false }
+    {
+      id: 3,
+      title: "alpha",
+      tooltip: "/repos/alpha",
+      focused: false,
+      asking: true,
+      standalone: false
+    },
+    {
+      id: 7,
+      title: "<beta>",
+      tooltip: "/repos/beta",
+      focused: true,
+      asking: false,
+      standalone: false
+    }
   ],
   notice: null,
   welcome: null,
@@ -86,6 +101,28 @@ describe("the desktop entry on the window's page", () => {
     expect(tabs()[0].querySelector(".tabAsking")).not.toBeNull();
     expect(tabs()[1].querySelector(".tabAsking")).toBeNull();
     expect(tabs()[1].querySelector(".tabClose")!.getAttribute("aria-label")).toBe("Close Tab");
+  });
+
+  it("draws a standalone worktree Tab with the worktree icon, a repository's Tab with none (#516)", async () => {
+    await load();
+    const worktreeTab = {
+      id: 11,
+      title: "alpha-feature",
+      tooltip: "/repos/alpha-feature",
+      focused: false,
+      asking: false,
+      standalone: true
+    };
+    hear({ ...STATE, tabs: [...STATE.tabs, worktreeTab] });
+
+    const icons = tabs().map((tab) => tab.querySelector(".tabIcon")?.innerHTML ?? null);
+    const drawn = document.createElement("div");
+    drawn.innerHTML = svgIcons.worktree;
+    expect(icons).toEqual([null, null, drawn.innerHTML]);
+    expect(tabs()[2].querySelector(".tabTitle")!.textContent).toBe("alpha-feature");
+    // Drawn in place again, it keeps the one icon.
+    hear({ ...STATE, tabs: [...STATE.tabs, { ...worktreeTab, focused: true }] });
+    expect(tabs()[2].querySelectorAll(".tabIcon")).toHaveLength(1);
   });
 
   it("asks the host to focus a Tab clicked, and to close one whose close button is", async () => {
@@ -313,7 +350,14 @@ describe("the desktop entry on the window's page", () => {
       hear({
         ...STATE,
         tabs: [
-          { id: 9, title: "gamma", tooltip: "/repos/gamma", focused: true, asking: false },
+          {
+            id: 9,
+            title: "gamma",
+            tooltip: "/repos/gamma",
+            focused: true,
+            asking: false,
+            standalone: false
+          },
           { ...STATE.tabs[0], asking: false }
         ],
         clone: CLONE

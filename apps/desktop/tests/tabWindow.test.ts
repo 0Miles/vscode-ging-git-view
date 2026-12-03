@@ -26,6 +26,8 @@ type FakeView = { loads: number[]; disposed: boolean };
 type FakePage = {
   graph: boolean;
   shows: string;
+  /** A standalone worktree Tab's graph (#516): no Worktrees view, no switch. */
+  standalone: boolean;
   disposed: boolean;
   /** A git out on the network, or a prompt waiting, as a test sets it. */
   working: boolean;
@@ -33,10 +35,11 @@ type FakePage = {
   dispose(): void;
 };
 
-function fakePage(graph: boolean, shows: string): FakePage {
+function fakePage(graph: boolean, shows: string, standalone = false): FakePage {
   const page: FakePage = {
     graph,
     shows,
+    standalone,
     disposed: false,
     working: false,
     busy: () => page.working,
@@ -100,7 +103,7 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
         views.push(view);
         return view;
       },
-      graphPage: (_view, repo) => fakePage(true, repo),
+      graphPage: (_view, repo, _state, standalone) => fakePage(true, repo, standalone),
       noticePage: (persisted) => fakePage(false, persisted),
       load: (view, id) => view.loads.push(id),
       disposeView: (view) => {
@@ -109,11 +112,15 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
       onChange: () => {}
     });
     const shown = () =>
-      window.tabs.list().map((tab) => ({
-        repo: tab.content.worktree,
-        page: tab.content.page.graph ? "graph" : "notice",
-        focused: tab === window.tabs.focused()
-      }));
+      window.tabs.list().map((tab) => {
+        const one: { repo: string; page: string; focused: boolean; standalone?: true } = {
+          repo: tab.content.worktree,
+          page: tab.content.page.graph ? "graph" : "notice",
+          focused: tab === window.tabs.focused()
+        };
+        if (tab.content.standalone) one.standalone = true;
+        return one;
+      });
     /** The Tab showing `worktree`. Not `tabs.find`: a Tab is keyed by its
      *  repository — its common dir as the OS spells it, backslashes on
      *  Windows — not by the folder as opened (#506). */
@@ -489,6 +496,87 @@ describe("a repository's Tab and its worktrees", () => {
 });
 
 // #461: a clone brings the Welcome page forward over the Tabs.
+// #516: a worktree opened in a Tab of its own, beside its repository's Tab.
+describe("a standalone worktree Tab", () => {
+  it("opens a linked worktree in a new Tab in front, its repository's Tab left as it was", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, shown } = session();
+    const repositoryTab = await window.openRepo(main);
+
+    const tab = await window.openStandalone(linked, main);
+
+    expect(shown()).toEqual([
+      { repo: main, page: "graph", focused: false },
+      { repo: linked, page: "graph", focused: true, standalone: true }
+    ]);
+    expect(tab.content).toMatchObject({ standalone: true, repository: main });
+    expect(tab.content.page.standalone).toBe(true);
+    expect(repositoryTab.content.page.standalone).toBe(false);
+    // Asked again: the Tab it is in, in front.
+    window.tabs.focus(repositoryTab.id);
+    expect(await window.openStandalone(linked, main)).toBe(tab);
+    expect(window.tabs.list()).toHaveLength(2);
+    expect(window.tabs.focused()).toBe(tab);
+  });
+
+  it("brings the Tab a worktree is in to the front, rather than switch another Tab to it", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, shown } = session();
+    const repositoryTab = await window.openRepo(main);
+    const standalone = await window.openStandalone(linked, main);
+    window.tabs.focus(repositoryTab.id);
+
+    // Chosen in the repository's Tab's Worktrees view.
+    expect(await window.switchWorktree(repositoryTab.id, linked)).toBe(false);
+    expect(window.tabs.focused()).toBe(standalone);
+    // Opened from Open Folder or the recent list.
+    window.tabs.focus(repositoryTab.id);
+    expect(await window.openRepo(linked)).toBe(standalone);
+    // Opened in a new Tab while its repository's Tab shows it.
+    expect(await window.openStandalone(main, main)).toBe(repositoryTab);
+
+    expect(shown()).toEqual([
+      { repo: main, page: "graph", focused: true },
+      { repo: linked, page: "graph", focused: false, standalone: true }
+    ]);
+  });
+
+  it("never switches to another worktree", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window } = session();
+    const tab = await window.openStandalone(linked, main);
+
+    expect(await window.switchWorktree(tab.id, main)).toBe(false);
+
+    expect(tab.content.page).toMatchObject({ shows: linked, disposed: false });
+  });
+
+  it("comes back standalone, or — its folder gone — saying so, not on its repository's main worktree", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const kept = repoWithWorktree();
+    const gone = repoWithWorktree();
+    const first = session();
+    await first.window.openRepo(kept.main);
+    await first.window.openStandalone(kept.linked, kept.main);
+    await first.window.openStandalone(gone.linked, gone.main);
+    await first.storage.flush();
+    rmrf(gone.linked);
+
+    const second = session();
+    await second.window.restore();
+
+    expect(second.shown()).toEqual([
+      { repo: kept.main, page: "graph", focused: false },
+      { repo: kept.linked, page: "graph", focused: false, standalone: true },
+      { repo: gone.linked, page: "notice", focused: true, standalone: true }
+    ]);
+    expect(second.window.tabs.list()[1].content.page.standalone).toBe(true);
+  });
+});
+
 describe("the Welcome page brought forward over the Tabs", () => {
   it("takes every Tab's view out of the window and marks none focused on the strip", async () => {
     const { folder, session } = setUp();
@@ -510,8 +598,22 @@ describe("the Welcome page brought forward over the Tabs", () => {
         (tab) => tab.content.worktree
       )
     ).toEqual([
-      { id: list[0].id, title: path.basename(a), tooltip: a, focused: false, asking: false },
-      { id: list[1].id, title: path.basename(b), tooltip: b, focused: false, asking: false }
+      {
+        id: list[0].id,
+        title: path.basename(a),
+        tooltip: a,
+        focused: false,
+        asking: false,
+        standalone: false
+      },
+      {
+        id: list[1].id,
+        title: path.basename(b),
+        tooltip: b,
+        focused: false,
+        asking: false,
+        standalone: false
+      }
     ]);
   });
 
