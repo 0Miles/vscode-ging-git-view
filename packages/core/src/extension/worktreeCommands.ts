@@ -7,6 +7,13 @@
  * repository afterwards (ADR-0030): whether the new folder is among its
  * worktrees, and, for a new branch, whether the branch was made. The desktop
  * host switches its Tab to the worktree it answers.
+ *
+ * Locking, unlocking and pruning worktrees (#511) go the same way: Lock asks
+ * for a one-line reason, Unlock asks nothing, and Prune — which `git worktree
+ * prune` cannot narrow to some of them — lists every worktree it will clear
+ * and what clearing means, only to tell. The main worktree is neither locked
+ * nor unlocked. Each is judged by the worktrees listed afterwards (ADR-0030).
+ * One worktree command runs at a time: another asked meanwhile does nothing.
  */
 
 import * as fs from "node:fs";
@@ -25,7 +32,7 @@ import { isRefNameInvalid } from "@ging/shared/backend/utils/refName";
 
 export type WorktreeCommandsDeps = Pick<CommandKitDeps, "l10n" | "gitClientFor" | "logger"> &
   MutationDeps & {
-    prompts: Pick<Prompts, "pick" | "input" | "showError">;
+    prompts: Pick<Prompts, "pick" | "input" | "showError" | "choose">;
   };
 
 export type WorktreeCommands = ReturnType<typeof createWorktreeCommands>;
@@ -78,6 +85,16 @@ function branchMade(git: SimpleGit, name: string): Promise<boolean> {
     (out) => out.trim() !== "",
     () => false
   );
+}
+
+/** A line break: what a lock's reason cannot hold. */
+const LINE_BREAK = /[\r\n]/;
+
+/** The linked worktree listed at `folder`, or null: not listed, or the main
+ *  one — never locked or unlocked. */
+function linkedAt(listed: readonly WorktreeEntry[], folder: string): WorktreeEntry | null {
+  const at = listed.findIndex((entry) => entry.path === folder);
+  return at > 0 ? listed[at] : null;
 }
 
 /** `rows`, the first under a rule naming their `group`. */
@@ -259,21 +276,173 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     return null;
   };
 
+  /** What `work` resolves to, run unless a worktree command is under way:
+   *  `idle` then, and nothing is run. */
+  const alone = async <T>(idle: T, work: () => Promise<T>): Promise<T> => {
+    if (running) return idle;
+    running = true;
+    try {
+      return await work();
+    } finally {
+      running = false;
+    }
+  };
+
+  /** The worktrees of `repo`, or null after saying, under `failedKey`, why
+   *  git could not list them. */
+  const listOrSay = async (git: SimpleGit, failedKey: string): Promise<WorktreeEntry[] | null> => {
+    try {
+      return await listWorktrees(git);
+    } catch (e: unknown) {
+      if (isGitAborted(e)) deps.logger?.log(`${failedKey}: ${e.message}`);
+      else void prompts.showError(l10n.t(failedKey) + ": " + formatGitError(e));
+      return null;
+    }
+  };
+
+  /** Run `git <args>` on `repo` inside the host's `runRepoMutation`; what
+   *  git threw, or null. Whether it went through is the caller's to read. */
+  const mutate = async (repo: string, args: string[]): Promise<unknown> => {
+    let failure: unknown = null;
+    await deps.runRepoMutation(repo, async () => {
+      try {
+        await deps.gitClientFor(repo).raw(args);
+      } catch (e: unknown) {
+        failure = e;
+      }
+    });
+    return failure;
+  };
+
+  /** Say, under `failedKey`, that a change did not go through: git's line
+   *  when it gave one, else `why`. A git stopped by its abort signal is
+   *  logged instead: whoever asked is gone (#450). */
+  const sayFailed = (failedKey: string, failure: unknown, why = ""): void => {
+    if (isGitAborted(failure)) {
+      deps.logger?.log(`${failedKey}: ${failure.message}`);
+      return;
+    }
+    const line = failure === null ? why : formatGitError(failure);
+    void prompts.showError(l10n.t(failedKey) + (line === "" ? "" : ": " + line.trim()));
+  };
+
+  /** Why `text` is not a lock's reason, or undefined when it is: one line. */
+  const reasonRefused = (text: string): string | undefined =>
+    LINE_BREAK.test(text) ? l10n.t("worktree.lock.reasonOneLine") : undefined;
+
+  /** Whether the worktree at `folder` is locked now, as git lists it. */
+  const lockedNow = async (git: SimpleGit, folder: string): Promise<boolean | null> => {
+    const listed = await listWorktrees(git).catch(() => null);
+    if (listed === null) return null;
+    return listed.find((entry) => entry.path === folder)?.locked ?? false;
+  };
+
   return {
-    /** An add is under way. */
+    /** A worktree command is under way. */
     busy: () => running,
+
+    /**
+     * Lock the linked worktree of `repo` that git lists at `folder` — the
+     * Tab's own among them — with the one-line reason asked for, none when
+     * left empty. Resolves to whether it is locked now, as git lists it; one
+     * that is not was said. The main worktree, one locked already and a path
+     * git does not list are asked nothing and left as they are.
+     */
+    lock: (repo: string, folder: string): Promise<boolean> =>
+      alone(false, async () => {
+        const git = deps.gitClientFor(repo);
+        const listed = await listOrSay(git, "worktree.lock.failed");
+        const entry = listed === null ? null : linkedAt(listed, folder);
+        if (entry === null || entry.locked) return false;
+        const reason = await prompts.input({
+          prompt: l10n.t("worktree.lock.reasonPrompt", folder),
+          placeholder: l10n.t("worktree.lock.reasonPlaceholder"),
+          validate: reasonRefused
+        });
+        // A host answers only text `validate` let through; asked again all
+        // the same, so no reason git would write over two lines is passed.
+        if (reason === undefined || reasonRefused(reason) !== undefined) return false;
+        const why = reason.trim();
+        const failure = await mutate(repo, [
+          "worktree",
+          "lock",
+          ...(why === "" ? [] : ["--reason", why]),
+          folder
+        ]);
+        if ((await lockedNow(git, folder)) === true) return true;
+        sayFailed("worktree.lock.failed", failure);
+        return false;
+      }),
+
+    /**
+     * Unlock the linked worktree of `repo` that git lists at `folder`, asking
+     * nothing. Resolves to whether it is unlocked now, as git lists it; one
+     * that is not was said. The main worktree, one not locked and a path git
+     * does not list are left as they are.
+     */
+    unlock: (repo: string, folder: string): Promise<boolean> =>
+      alone(false, async () => {
+        const git = deps.gitClientFor(repo);
+        const listed = await listOrSay(git, "worktree.unlock.failed");
+        const entry = listed === null ? null : linkedAt(listed, folder);
+        if (entry === null || !entry.locked) return false;
+        const failure = await mutate(repo, ["worktree", "unlock", folder]);
+        if ((await lockedNow(git, folder)) === false) return true;
+        sayFailed("worktree.unlock.failed", failure);
+        return false;
+      }),
+
+    /**
+     * Prune the worktrees of `repo` that git lists as prunable: their folder
+     * is not there. `git worktree prune` takes all of them or none, so the
+     * question lists every one only to tell, with what pruning means; a
+     * locked one is never prunable, and stays. Resolves to whether none of
+     * them is listed any more; one that still is was said. With none
+     * prunable, nothing is asked.
+     */
+    prune: (repo: string): Promise<boolean> =>
+      alone(false, async () => {
+        const git = deps.gitClientFor(repo);
+        const listed = await listOrSay(git, "worktree.prune.failed");
+        if (listed === null) return false;
+        const prunable = listed
+          .filter((entry) => entry.prunable && !entry.locked)
+          .map((entry) => entry.path);
+        if (prunable.length === 0) return false;
+        const answer = await prompts.choose(l10n.t("worktree.prune.confirm"), {
+          detail: [
+            ...prunable,
+            "",
+            l10n.t("worktree.prune.folderNotThere"),
+            l10n.t("worktree.prune.notComingBack"),
+            l10n.t("worktree.prune.lockedStay")
+          ].join("\n"),
+          actions: [{ label: l10n.t("worktree.prune.confirmYes"), value: true }]
+        });
+        if (answer !== true) return false;
+        const failure = await mutate(repo, ["worktree", "prune"]);
+        const after = await listWorktrees(git).catch(() => null);
+        // One whose folder came back meanwhile is not prunable, and stays.
+        const left =
+          after === null
+            ? prunable
+            : after
+                .filter((entry) => entry.prunable && prunable.includes(entry.path))
+                .map((entry) => entry.path);
+        if (left.length === 0) return true;
+        sayFailed("worktree.prune.failed", failure, l10n.t("worktree.prune.left", left.join(", ")));
+        return false;
+      }),
 
     /**
      * Add a worktree to `repo`: on `start`, a branch as the Branches view
      * lists it (`remotes/<remote>/<name>` for a remote one), or — none named
      * — one picked. Resolves to the new worktree's path as git lists it, or
      * null when none was added: dismissed, refused or failed, which is said.
-     * While one runs, another does nothing.
+     * While a worktree command runs, it does nothing.
      */
-    async add(repo: string, start: string | null = null): Promise<string | null> {
-      if (running) return null;
-      running = true;
-      try {
+    add: (repo: string, start: string | null = null): Promise<string | null> =>
+      alone<string | null>(null, async () => {
         const git = deps.gitClientFor(repo);
         let branches: Branches;
         try {
@@ -296,9 +465,6 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
         // all the same, since what is there may have changed since.
         if (folder === undefined || pathRefused(folder.trim()) !== undefined) return null;
         return await run(repo, folder.trim(), checkout);
-      } finally {
-        running = false;
-      }
-    }
+      })
   };
 }
