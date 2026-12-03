@@ -26,7 +26,7 @@ _Avoid_: current repository, focused repository
 **Current repository**:
 GING 正在處理的存放庫 —— 圖形顯示它,分支、remote 與 stash 側檢視也一併跟隨它,不跟著作用中的編輯器走,這和 inline blame 刻意不同,見 **Known repository**。它會跨工作階段保存,所以重新開啟的面板會回到同一個存放庫。它與 focused repository 各自獨立:通常同步,但在圖形內自行切換存放庫時就會分岔,而 GING 無法把 focused repository 拉回來對齊。
 跨工作階段保存下來的是一個**路徑字串**,不是一個保證仍然成立的存放庫 —— 目錄可能在兩次工作階段之間被刪除,或不再掛載。字串到 current repository 的解析由 `resolveCurrentRepo` 負責;問「現在的 current repository 是誰」一律以它的結果為準,不是 `workspaceState` 裡存著的東西。解析不通過時它是 `null`,而那個字串**留著不刪** —— 沒有任何探測能把「已被刪除」與「現在連不上」分開。
-**桌面 host**:每個 **Tab** 各有一個 current repository,跨工作階段保存的是分頁清單連同各分頁的路徑字串。
+**桌面 host**:每個 **Tab** 各有一個 current repository,也就是 Tab 的存放庫底下目前顯示的那一個 **Worktree**;在同一個 Tab 內可以切換到同一存放庫的其他 worktree,不開新 Tab([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。跨工作階段保存的是分頁清單，每一格記住存放庫(主 worktree 的路徑)與目前 worktree 的路徑字串;目前的 worktree 解析不通過、主 worktree 可以時，回到主 worktree。
 _Avoid_: graph repository, active repo, last active repo
 
 **Known repository**:
@@ -34,11 +34,15 @@ GING 已探索並納入管理的存放庫。來源(VS Code host 專屬)有二:�
 這個集合同樣是跨工作階段保存的,所以它也可能列著已經不存在的目錄 —— 集合成員的身分不等於路徑仍然可用,兩者一樣由 `resolveCurrentRepo` 那組判準來分。圖形開機時要落在哪一個存放庫,由 host 端的 `pickBootRepo` 決定後送給 webview;webview 不從這個集合裡自己挑,它拿不到檔案系統。
 編輯器內的 inline blame 跟著編輯器走,不跟著 current repository 走:檔案一律在包含它的最深 known repository 裡 blame(submodule 與 worktree 裡的檔案因此用它自己的存放庫),不屬於任何 known repository 的檔案就不顯示;圖形在那期間顯示哪一個存放庫都不影響它。
 同一個存放庫的不同路徑拼法(經由 symlink / junction,或 Windows 上的 8.3 短檔名、不同大小寫)算同一個 known repository:先加入的拼法留在集合裡,另一種拼法不再重複加入;以另一種拼法開啟的檔案,也比對得到這個存放庫。
-**桌面 host**:來源只有一個,就是**最近使用清單** —— 使用者曾開啟、clone 或 init 的資料夾,包括從命令列指名開啟的。它不掃描子目錄,所以 submodule 與 worktree 要各自明確開啟,不會像 VS Code host 那樣自動列入。
+**桌面 host**:來源只有一個,就是使用者曾開啟、clone 或 init 的資料夾,包括從命令列指名開啟的。它不掃描子目錄,所以 submodule 要各自明確開啟,不會像 VS Code host 那樣自動列入。**最近使用清單**記的是**存放庫**(主 worktree 的路徑),不記個別的 worktree:從 linked worktree 開啟時，記的是它所屬的存放庫;Tab 顯示過的 worktree 也在集合裡(圖形的狀態存在那裡),但不列在清單上([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。
 _Avoid_: discovered repo, tracked repo
 
+**Worktree**:
+存放庫底下的一個 working tree(`git worktree`)。一個存放庫有一個**主 worktree**(bare 存放庫的主 worktree 沒有 working tree)與零到多個 **linked worktree**,它們共用同一個 common dir(`git rev-parse --git-common-dir`),所以存放庫的身分是 common dir 解析後的實際路徑,不是哪一個 worktree 的路徑。兩個 host 共用這個詞:VS Code host 的 known repository 把每個 worktree 各列一個;桌面 host 的 **Tab** 以存放庫為單位,worktree 在 Tab 內切換([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。
+_Avoid_: working copy, checkout
+
 **Tab**:
-桌面 host 上開著一個存放庫、有自己圖形的工作空間,它的存放庫就是它的 current repository。同一個存放庫同一時間**至多開在一個**分頁。中文寫作「分頁」—— 與 **Loaded commit window** 所避用的「分頁」(分頁載入)無關。桌面 host 專屬。
+桌面 host 上開著一個**存放庫**、有自己圖形的工作空間。它有一個**目前的 worktree**,就是它的 current repository:圖形、側檢視、working tree 面板與檔案監看都跟著它;在 Worktrees 側檢視點另一個 worktree,就在同一個 Tab 內切換,不開新 Tab。同一個存放庫(以 common dir 認定,見 **Worktree**)同一時間**至多開在一個**分頁,所以同一個 working tree 同一時間也至多由一個分頁顯示([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。中文寫作「分頁」—— 與 **Loaded commit window** 所避用的「分頁」(分頁載入)無關。桌面 host 專屬。
 _Avoid_: window, 視窗, panel
 
 **Welcome page**:

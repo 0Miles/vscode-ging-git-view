@@ -1,0 +1,30 @@
+---
+status: accepted
+---
+
+# Tab 的單位是存放庫,worktree 在 Tab 內切換
+
+_取代 ADR-0027 #393 補記中「每個 Tab 交給圖形的 `RepoSource` 只有自己那一個 repo」的那一部分,以及同一條裡 `branchFilterStore` 前提的說法。那條補記的其他部分(`CurrentRepoSlot`、分頁清單由 `TabStates` 保存、不能 resolve 的 Tab 照樣出現)仍然成立,只是清單每一格多記了存放庫。_
+
+桌面版原本一個 Tab 一個路徑:同一個存放庫的 linked worktree 會被當成另一個存放庫，開在另一個 Tab,最近使用清單也一個一個記下它們。[#506](https://github.com/0Miles/vscode-ging-git-view/issues/506) 把 Tab 的單位改成**存放庫**(GLOSSARY.md 的 **Tab**、**Worktree**):
+
+- **存放庫的身分是 common dir。** `git rev-parse --git-common-dir` 解析成 OS 給的那一種拼法(core 的 [repoWorktrees.ts](../../packages/core/src/extension/repoWorktrees.ts) 的 `identifyRepository`),主 worktree 與每個 linked worktree 都得到同一個答案，不管路徑怎麼拼。[tabs.ts](../../apps/desktop/src/tabs.ts) 以它為鍵，同一個存放庫至多一個 Tab。git 說不出來時(資料夾不在、不是存放庫),以路徑當鍵;一個重開時資料夾不在的 Tab 等到之後真的開成功，才換成 common dir(`rekey`)。
+- **Tab 有一個目前的 worktree,就是它的 Current repository。** 切換時 Tab 不變(id、view、在分頁列的位置都不變),但它的 graph instance 整個換掉：舊的 dispose,新的以新的 worktree 建立，view 重新載入([tabWindow.ts](../../apps/desktop/src/tabWindow.ts) 的 `switchWorktree`)。圖形、Branches / Remotes / Stash 側檢視、working tree 面板、檔案監看因此都在新的 worktree 上，沒有任何一處要學會「換 repo」。
+- **開啟資料夾(Open Folder、最近使用清單、命令列、clone、init)走同一條路:** 先問它屬於哪個存放庫;那個存放庫已有 Tab,就聚焦它並切到這個 worktree;沒有就開一個新的存放庫 Tab。開啟、切換、還原排成一列依序執行，每一個都看得到前一個留下的 Tab。
+- **最近使用清單記存放庫。** 記的是主 worktree 的路徑(bare 存放庫沒有主 working tree,記開啟的那個 worktree)。known set 仍然記下 Tab 顯示過的每個 worktree,因為圖形的 per-repo 狀態(欄寬、隱藏的 remote、Repository Settings)以 working tree 路徑為鍵;所以清單不再等於 known set,而是 [recentRepos.ts](../../apps/desktop/src/recentRepos.ts) 自己存的一份存放庫清單(workspace 層的 `desktopRecentRepositories`),列出時只列仍在 known set 裡的。#394 時的 `desktopRecentRepos` 只存順序，第一次讀到新 key 不存在時，以舊版會列出的樣子(順序，加上沒有順序的 known repository 依路徑排)當起點，之後不再讀它。
+- **分頁清單每一格記住存放庫與目前的 worktree**(`openTabs` 的 `tabs: [{ repo, worktree }]`)。舊格式的 `repos: [路徑]` 讀成存放庫與 worktree 都是那個路徑;還原時問過 git 之後，把存放庫改成它真正的主 worktree,兩格屬於同一個存放庫的(舊版的兩個 worktree Tab)合成一個 Tab,留下排在前面的那一格。目前的 worktree 不能用、主 worktree 可以時，回到主 worktree。
+- **每個 Tab 交給圖形的 `RepoSource` 回答這個存放庫的 worktree**,不是整個 known set,也不是單一路徑:Worktrees 側檢視最後一次列出、可以切過去的那些(不是 bare、不是 prunable),目前的 worktree 排第一，還不在 known set 裡的以新 repo 的狀態(`{ columnWidths: null }`)出現。`getBootRepo` 仍只回答目前的 worktree。頁面送來 `selectRepo` 時，指向其中一個 worktree 的放行 —— 但不是交給 dispatch,而是當成在 Worktrees 側檢視點了它，由 Tab 切換;其他的照樣在 channel 上擋下、寫 log。
+- **`branchFilterStore` 的前提改成「同一個 working tree 同一時間至多由一個 Tab 顯示」。** 篩選以 working tree 路徑為鍵;存放庫至多一個 Tab、Tab 一次只顯示一個 worktree,所以兩個實例不會共用同一筆。之後「在新分頁開啟 worktree」(#516)會讓同一個存放庫出現第二個 Tab,它必須守住這一條:同一個 working tree 不能同時在兩個 Tab 裡。
+- **頁面到 host 的 worktree 請求是一個帶 `action` 的 command**(`sideViewWorktree`,`switch` / `reveal` / `copyPath`),只能指名 host 最後一次列出的那一列:host 以路徑比對，比對不到就什麼都不做。之後的新增、移除、Lock、Prune(#509–#511)只需擴充 `action`。
+
+## 為什麼未來的讀者會困惑
+
+- **ADR-0027 的 #393 補記說每個 Tab 的 `RepoSource` 只含自己，這裡卻含整個存放庫的 worktree。** 那條的目的是不讓圖形切到別的 Tab 可能開著的 repo;同一個存放庫的 worktree 不會開在別的 Tab(存放庫至多一個 Tab),而且切換不經過圖形自己的流程，而是整個 instance 換掉，所以那條要防的事不會發生。那條補記裡「為什麼不把 `selectRepo` 轉給分頁」的理由 —— 要替圖形補一條把它拉回原 repo 的撤銷路徑 —— 在這裡也不成立：切換之後頁面整個以新的 worktree 重新載入，沒有東西要拉回。
+- **切換 worktree 會重新載入頁面，不是在頁面裡換 repo。** 在頁面裡換要讓 watcher、側檢視、working tree 面板、fetch 計時器、askpass 路由、檔案歷史與 blame 都學會改綁 repo,每一個都是一處可能漏掉的地方;重建 instance 只需要 Tab 已經有的「把 notice 換成圖形」那條路。代價是切換時圖形重新載入，滾動位置與展開的 CDV 不保留，而 Worktrees 段的開合回到預設(有 linked worktree 就展開)。
+- **known set 裡有 linked worktree,最近使用清單卻沒有。** 兩者在 #394 時是同一個集合(ADR-0027 的 #394 補記)。現在 known set 是「有圖形狀態的 working tree」,清單是「使用者開過的存放庫」,後者另存一份。
+
+## 考慮過但否決的方案
+
+- **一個 worktree 一個 Tab。** #506 的第一版。維護者否決(#503 的討論):同一個存放庫的分支、stash、remote 在每個 worktree 都一樣，開成好幾個 Tab 只是讓同樣的東西重複出現;VS Code 的 Source Control Repositories 也是把 worktree 列在存放庫底下。在新分頁開啟 worktree 仍會有(#516),但那是使用者明確要的。
+- **linked worktree 不進 known set,圖形狀態跟著主 worktree。** 這樣最近使用清單可以繼續等於 known set。但圖形的 per-repo 狀態裡有些本來就是 per-working-tree 的(欄寬之外，還有 Repository Settings 的覆寫、CDV 的高度),而且 core 有好幾處以 `getRepos()[repo]` 判斷 current repo 是否已知(`commandKit`、`messageHandler`),全都要改。
+- **以主 worktree 的路徑當存放庫的身分。** 不必另外問 common dir,但 bare 存放庫沒有主 working tree 可以當身分;common dir 是 git 自己用來認定「同一個存放庫」的東西，每一種存放庫都有。
