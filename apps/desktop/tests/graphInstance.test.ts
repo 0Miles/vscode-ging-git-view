@@ -337,6 +337,22 @@ describe("a graph instance", () => {
     expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
   });
 
+  it("says nothing more in its page once disposed, not even what it was asked before (#506)", async () => {
+    const { repos, open } = setUp();
+    const page = open(repos[0]);
+    await page.receive({ command: "selectRepo", repo: repos[0] });
+    // Asked, and its Tab switched to another worktree before git answered:
+    // the next worktree's page is loaded in the same view.
+    const asked = page.receive({ command: "loadBranches", hard: true, token: 1 } as RequestMessage);
+    page.instance.dispose();
+    const before = page.posted.length;
+
+    await asked;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    expect(page.posted.slice(before)).toEqual([]);
+  });
+
   it("tells its page when the known repositories change, until it is disposed", () => {
     const { shared, repos, open } = setUp();
     const live = open(repos[0]);

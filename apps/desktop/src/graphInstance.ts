@@ -153,16 +153,36 @@ export function createGraphInstance(
   {
     repo,
     switchWorktree,
-    channel: page,
+    channel: pageChannel,
     prompts,
-    postSideView,
+    postSideView: postSideViewToPage,
     extensionState,
     revealSetting,
-    postDiff,
+    postDiff: postDiffToPage,
     pickFile
   }: GraphInstanceOptions
 ): GraphInstance {
   const { config, l10n, logger, branchFacts, avatarManager } = shared;
+
+  // Aborted when it is disposed of — its Tab closed, the app quitting (#450),
+  // or its Tab switched to another worktree (#506): the git its fetches and
+  // pushes started is sent a kill, best-effort (ADR-0028), none starts after,
+  // and nothing more is said in its page. Its own, so another Tab's git runs
+  // on.
+  const disposed = new AbortController();
+  // Its page, silent once it is disposed of: a switch loads the next
+  // worktree's page in the same view (#506), and an answer of this one's
+  // still under way — its branches, its commits — would be taken there as
+  // that worktree's (a fresh page's tokens start over).
+  const page: WebviewChannel = {
+    postMessage: (message) =>
+      disposed.signal.aborted ? Promise.resolve(false) : pageChannel.postMessage(message),
+    onDidReceiveMessage: (listener) => pageChannel.onDidReceiveMessage(listener)
+  };
+  const postSideView = (message: SideViewMessage) => {
+    if (!disposed.signal.aborted) postSideViewToPage(message);
+  };
+  const postDiff = (message: ViewerMessage) => !disposed.signal.aborted && postDiffToPage(message);
 
   // And should the page ask for another repository — it was shown only its
   // own repository's worktrees, but a page is not to be taken at its word —
@@ -210,11 +230,6 @@ export function createGraphInstance(
   const askpass = shared.askpass.route(prompts);
   const sequenceEditor = new SequenceEditorManager(shared.helperDir);
   const gitEnv = { ...askpass.env, ...sequenceEditor.getEnv() };
-  // Aborted when it is disposed of — its Tab closed, the app quitting (#450):
-  // the git its fetches and pushes started is sent a kill, best-effort
-  // (ADR-0028), none starts after, and nothing more is said in its page. Its
-  // own, so another Tab's git runs on.
-  const disposed = new AbortController();
   /** Its gits out on the network now. */
   let networkRuns = 0;
   const networkGit: NetworkGit = {
