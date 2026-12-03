@@ -114,7 +114,12 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
         page: tab.content.page.graph ? "graph" : "notice",
         focused: tab === window.tabs.focused()
       }));
-    return { window, repoSource, logged, views, shown, storage };
+    /** The Tab showing `worktree`. Not `tabs.find`: a Tab is keyed by its
+     *  repository — its common dir as the OS spells it, backslashes on
+     *  Windows — not by the folder as opened (#506). */
+    const tabOn = (worktree: string) =>
+      window.tabs.list().find((tab) => tab.content.worktree === worktree) ?? null;
+    return { window, repoSource, logged, views, shown, storage, tabOn };
   };
   /** A repository with a linked worktree beside it, as git spells both. */
   const repoWithWorktree = () => {
@@ -147,7 +152,7 @@ describe("the desktop window's Tabs", () => {
     const [a, b, c] = [folder(), folder(), folder()];
     const first = session();
     for (const repo of [a, b, c]) await first.window.openRepo(repo); // eslint-disable-line no-await-in-loop -- in order: the order is what is kept
-    first.window.tabs.focus(first.window.tabs.find(b)!.id);
+    first.window.tabs.focus(first.tabOn(b)!.id);
     // The state file as the Tabs left it, before the next session reads it.
     await first.storage.flush();
 
@@ -461,7 +466,7 @@ describe("the Welcome page brought forward over the Tabs", () => {
     const [a, b, c] = [folder(), folder(), folder()];
     const first = session();
     for (const repo of [a, b, c]) await first.window.openRepo(repo); // eslint-disable-line no-await-in-loop -- in order: the order is what is kept
-    first.window.tabs.focus(first.window.tabs.find(b)!.id);
+    first.window.tabs.focus(first.tabOn(b)!.id);
     first.window.tabs.focusWelcome();
     await first.storage.flush();
 

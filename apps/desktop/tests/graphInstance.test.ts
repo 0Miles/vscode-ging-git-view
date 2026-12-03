@@ -410,7 +410,11 @@ describe("a graph instance", () => {
     git(["worktree", "add", broken, "-b", "broken"], main);
     onTestFinished(() => rmrf(broken));
     // Still listed by git, but no working tree any more: its .git leads nowhere.
-    fs.writeFileSync(path.join(broken, ".git"), "gitdir: /nowhere/at/all\n");
+    // Replaced, not written over: Git for Windows hides a .git it writes
+    // (core.hideDotFiles), and Windows refuses to overwrite a hidden file.
+    const dotGit = path.join(broken, ".git");
+    fs.rmSync(dotGit);
+    fs.writeFileSync(dotGit, "gitdir: /nowhere/at/all\n");
     const page = open(main);
     await page.instance.sideView({ command: "sideViewReady" });
     await vi.waitFor(() =>
