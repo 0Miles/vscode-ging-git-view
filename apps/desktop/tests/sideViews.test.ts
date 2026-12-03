@@ -16,10 +16,11 @@ import { createSideViewLayoutStore } from "@ging/desktop/sideViewLayout";
 import { createSideViews } from "@ging/desktop/sideViews";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 import type { GitRepoSet, GitRepoState } from "@ging/shared/types";
-import type {
-  SideViewMessage,
-  SideViewStashFilesMessage,
-  SideViewStateMessage
+import {
+  isSideViewRequest,
+  type SideViewMessage,
+  type SideViewStashFilesMessage,
+  type SideViewStateMessage
 } from "@ging/webview/desktop/sideViews/protocol";
 
 import {
@@ -47,6 +48,7 @@ function facts(filter: string[] = []): BranchFactsResult {
     isRepo: true,
     defaultBranch: "main",
     dates: { old: NOW_SEC - 40 * DAY },
+    checkedOutElsewhere: {},
     filter,
     merged: { matched: new Set(["done"]), hidable: new Set(["done"]) },
     inactive: { matched: new Set(["old"]), hidable: new Set(["old"]) },
@@ -605,6 +607,23 @@ describe("the desktop side views' host half", () => {
     });
 
     expect(told).toEqual(["branchView.batch.noTargets dialog.batch.skippedRemote|origin/main"]);
+  });
+
+  // Every selected branch held by another worktree (#507): the page's request
+  // must pass the host's check, or the batch would end in silence.
+  it("says why when every selected branch is checked out in another worktree", () => {
+    const { views, told } = setUp();
+    const request: unknown = {
+      command: "sideViewNoTargets",
+      skipped: [{ ref: "held", reason: "checkedOutElsewhere" }]
+    };
+
+    expect(isSideViewRequest(request), "the host takes the page's request").toBe(true);
+    if (isSideViewRequest(request)) views.receive(request);
+
+    expect(told).toEqual([
+      "branchView.batch.noTargets dialog.batch.skippedCheckedOutElsewhere|held"
+    ]);
   });
 
   it("runs a remote's commands in core on the remote as it was listed", async () => {

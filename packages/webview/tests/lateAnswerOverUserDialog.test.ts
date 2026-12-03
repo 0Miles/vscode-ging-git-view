@@ -232,7 +232,12 @@ describe("a host answer arriving over a dialog of the user's", () => {
     clickId("dialogAction");
     const question = openUsersQuestion();
 
-    receive({ command: "deleteBranch", status: "error: not fully merged", notFullyMerged: true });
+    receive({
+      command: "deleteBranch",
+      status: "error: not fully merged",
+      notFullyMerged: true,
+      checkedOutElsewhere: null
+    });
 
     expect(dialogText()).toBe(question);
     dismiss();
@@ -261,7 +266,12 @@ describe("a host answer arriving over a dialog of the user's", () => {
     clickId("fetchBtn");
     dismiss();
     openUsersQuestion();
-    receive({ command: "deleteBranch", status: "error: not fully merged", notFullyMerged: true });
+    receive({
+      command: "deleteBranch",
+      status: "error: not fully merged",
+      notFullyMerged: true,
+      checkedOutElsewhere: null
+    });
     receive({ command: "fetch", status: "fatal: unable to access remote" });
 
     receive({ command: "setRepo", repo: OTHER_REPO });

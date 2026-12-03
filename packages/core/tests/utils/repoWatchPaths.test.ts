@@ -35,6 +35,25 @@ describe("isWatchedRepoPath", () => {
     }
   });
 
+  // Another worktree switching branch writes only its own HEAD under
+  // .git/worktrees/<name>, and adding or removing one creates or deletes that
+  // directory: what the branch facts read as "checked out elsewhere" (#507).
+  it("watches other worktrees' HEADs and their coming and going", () => {
+    for (const p of [".git/worktrees/wt/HEAD", ".git/worktrees/wt", ".git/worktrees"]) {
+      expect(isWatchedRepoPath(p), p).toBe(true);
+    }
+  });
+
+  it("ignores the rest of another worktree's internals", () => {
+    for (const p of [
+      ".git/worktrees/wt/index",
+      ".git/worktrees/wt/logs/HEAD",
+      ".git/worktrees/wt/ORIG_HEAD"
+    ]) {
+      expect(isWatchedRepoPath(p), p).toBe(false);
+    }
+  });
+
   it("ignores unrelated internal .git files", () => {
     expect(isWatchedRepoPath(".git/COMMIT_EDITMSG")).toBe(false);
     expect(isWatchedRepoPath(".git/logs/HEAD")).toBe(false);

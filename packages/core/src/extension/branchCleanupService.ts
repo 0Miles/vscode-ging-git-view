@@ -59,6 +59,7 @@ export function createBranchCleanup(deps: BranchCleanupDeps) {
       dates: facts.dates,
       merged: facts.merged,
       inactive: facts.inactive,
+      checkedOutElsewhere: facts.checkedOutElsewhere,
       redundant: opts?.redundant,
       patterns: deps.resolveExemptPatterns()
     });

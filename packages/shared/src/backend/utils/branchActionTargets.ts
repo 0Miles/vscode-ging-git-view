@@ -16,9 +16,10 @@ import type { BatchAction, BatchSkipped, DelegatedBatchAction } from "@ging/shar
 import type { BranchTreeLeaf, BranchTreeNode } from "./branchTree";
 
 /** Why a selected branch is not a target. Only reasons the side-view can know
- *  on its own: whatever needs git to answer (not fully merged, no upstream) is
- *  left to fail at execution and be reported in the result summary. */
-export type SkipReason = "checkedOut" | "remote";
+ *  from the facts it was drawn from (another worktree's checkout among them):
+ *  whatever else needs git to answer (not fully merged, no upstream) is left
+ *  to fail at execution and be reported in the result summary. */
+export type SkipReason = BatchSkipped["reason"];
 
 export type SkippedTarget = { leaf: BranchTreeLeaf; reason: SkipReason };
 

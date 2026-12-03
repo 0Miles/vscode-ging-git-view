@@ -352,7 +352,9 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
           (s) =>
             isRecord(s) &&
             typeof s.ref === "string" &&
-            (s.reason === "checkedOut" || s.reason === "remote")
+            (s.reason === "checkedOut" ||
+              s.reason === "checkedOutElsewhere" ||
+              s.reason === "remote")
         )
       );
     case "sideViewRemote":

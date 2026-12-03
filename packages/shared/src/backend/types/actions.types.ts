@@ -183,7 +183,10 @@ type ActionResponseExtras = {
   popStash: StashApplyFacts;
   dropStash: StashRefusalFacts;
   renameStash: StashRefusalFacts;
-  deleteBranch: {
+  checkoutBranch: BranchCheckedOutElsewhereFacts;
+  checkoutAndPullBranch: BranchCheckedOutElsewhereFacts;
+  moveBranch: BranchCheckedOutElsewhereFacts;
+  deleteBranch: BranchCheckedOutElsewhereFacts & {
     /** git refused the delete only because the branch is not fully merged, so
      *  the webview can offer a force delete. See `isNotFullyMergedError`. */
     notFullyMerged: boolean;
@@ -206,6 +209,21 @@ type ActionResponseExtras = {
      *  `staleLeaseInfoRefs`. */
     staleInfoRefs: string[];
   };
+};
+
+/** A branch action git refused while another worktree has the branch checked
+ *  out. Judged from the worktree list read after the failure, not from git's
+ *  words (ADR-0030), and only then: a run that went through reads nothing. */
+export type BranchCheckedOutElsewhere = {
+  /** The other worktree's path, as git lists it. */
+  worktreePath: string;
+};
+
+/** What checkout, move and delete report beside their status. */
+export type BranchCheckedOutElsewhereFacts = {
+  /** The failure came while another worktree has the branch checked out, or
+   *  null for any other outcome. */
+  checkedOutElsewhere: BranchCheckedOutElsewhere | null;
 };
 
 /** What a stash action reports beside its status. */

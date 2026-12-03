@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import type { AvatarManager } from "@ging/core/avatarManager";
 import { createArchive } from "@ging/core/backend/actions/archive";
 import {
+  checkedOutElsewhereFacts,
   checkoutAndPullBranch,
   checkoutBranch,
   createBranch,
@@ -232,7 +233,10 @@ export function registerMessageHandlers(
   registerAction(
     "deleteBranch",
     (msg) => deleteBranch(gitClient.getInstance(), msg),
-    (error) => ({ notFullyMerged: isNotFullyMergedError(error) })
+    (error) => ({
+      notFullyMerged: isNotFullyMergedError(error),
+      ...checkedOutElsewhereFacts(error)
+    })
   );
   registerAction("deleteRemoteBranch", (msg) => deleteRemoteBranch(gitClient.getInstance(), msg));
 
@@ -247,10 +251,20 @@ export function registerMessageHandlers(
   registerAction("pushBranch", (msg) => pushBranch(gitClient.getInstance(), msg), pushRefusalFacts);
   registerAction("pullBranch", (msg) => pullBranch(gitClient.getInstance(), msg));
   registerAction("renameBranch", (msg) => renameBranch(gitClient.getInstance(), msg));
-  registerAction("moveBranch", (msg) => moveBranch(gitClient.getInstance(), msg));
-  registerAction("checkoutBranch", (msg) => checkoutBranch(gitClient.getInstance(), msg));
-  registerAction("checkoutAndPullBranch", (msg) =>
-    checkoutAndPullBranch(gitClient.getInstance(), msg)
+  registerAction(
+    "moveBranch",
+    (msg) => moveBranch(gitClient.getInstance(), msg),
+    checkedOutElsewhereFacts
+  );
+  registerAction(
+    "checkoutBranch",
+    (msg) => checkoutBranch(gitClient.getInstance(), msg),
+    checkedOutElsewhereFacts
+  );
+  registerAction(
+    "checkoutAndPullBranch",
+    (msg) => checkoutAndPullBranch(gitClient.getInstance(), msg),
+    checkedOutElsewhereFacts
   );
   registerAction("checkoutCommit", (msg) => checkoutCommit(gitClient.getInstance(), msg));
   registerAction("cherrypickCommit", (msg) =>
@@ -469,6 +483,7 @@ export function registerMessageHandlers(
           dates: facts.dates,
           merged: facts.merged,
           inactive: facts.inactive,
+          checkedOutElsewhere: facts.checkedOutElsewhere,
           patterns: config.inactiveBranchAlwaysShow()
         }).candidates.map((c) => c.ref)
       });
