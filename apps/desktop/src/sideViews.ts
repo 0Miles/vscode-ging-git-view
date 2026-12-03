@@ -157,8 +157,10 @@ export type SideViews = {
   pageLoading(): void;
   /** Switch the Tab to the worktree at `path`, as choosing it in the
    *  Worktrees view does — the graph asked, with a `selectRepo` for it. Only
-   *  a worktree this view listed last; anything else does nothing. */
-  switchWorktree(path: string): Promise<void>;
+   *  a worktree this view listed last; anything else does nothing. True
+   *  once the Tab was asked to switch; false when it was not — its own
+   *  worktree, one not listed, or one refused, which is said. */
+  switchWorktree(path: string): Promise<boolean>;
   /** Show All for `requested` — the graph's filter chip, through the
    *  dispatch's `showAllBranches` hook (#399): the empty filter, for this
    *  repository and no other (`showAllRepo`). */
@@ -181,6 +183,15 @@ const fileRow = ({ name, dir, badge, diff }: StashFile): SideViewStashFile => ({
 
 /** A commit's SHA, as short as a row shows it. */
 const SHORT_SHA = 7;
+
+/** What each reason a worktree cannot be switched to says, of its path. */
+const CANNOT_SWITCH: Record<WorktreeUnusable, string> = {
+  bare: "desktop.worktree.cannotSwitch.bare",
+  prunable: "desktop.worktree.cannotSwitch.prunable",
+  missing: "desktop.worktree.cannotSwitch.missing",
+  notWorkingTree: "desktop.worktree.cannotSwitch.notWorkingTree",
+  otherRepository: "desktop.worktree.cannotSwitch.otherRepository"
+};
 
 export function createSideViews(deps: SideViewsDeps): SideViews {
   const { repo, l10n, config } = deps;
@@ -487,21 +498,22 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
 
   /** Switch the Tab to `entry` — unless it is the Tab's own already, or is
    *  no working tree to show now, which is said, and nothing switches. */
-  const switchTo = async (entry: WorktreeEntry) => {
-    if (worktrees === null || entry.path === currentPath(worktrees)) return;
+  const switchTo = async (entry: WorktreeEntry): Promise<boolean> => {
+    if (worktrees === null || entry.path === currentPath(worktrees)) return false;
     const why = await deps.worktrees.unusable(entry);
     if (why !== null) {
-      void deps.stash.prompts.showError(l10n.t(`desktop.worktree.cannotSwitch.${why}`, entry.path));
-      return;
+      void deps.stash.prompts.showError(l10n.t(CANNOT_SWITCH[why], entry.path));
+      return false;
     }
     deps.worktrees.switchTo(entry.path);
+    return true;
   };
 
   const worktreeActions: Record<
     SideViewWorktreeAction,
     (entry: WorktreeEntry) => PromiseLike<void> | void
   > = {
-    switch: switchTo,
+    switch: async (entry) => void (await switchTo(entry)),
     // A folder git says is not there has nothing to show.
     reveal: (entry) => {
       if (!entry.prunable) deps.worktrees.reveal(entry.path);
@@ -730,7 +742,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     },
     switchWorktree: async (path) => {
       const entry = listedWorktree(path);
-      if (entry !== null) await switchTo(entry);
+      return entry !== null && (await switchTo(entry));
     },
     showAll: (requested) => {
       if (showAllRepo(repo, requested) !== null) deps.filterStore.set(repo, []);

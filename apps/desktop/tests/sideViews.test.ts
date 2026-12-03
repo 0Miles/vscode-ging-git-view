@@ -710,18 +710,24 @@ describe("the desktop Worktrees view's host half", () => {
   it("says why a worktree cannot be switched to, and stays", async () => {
     const { views, sent, switched, asked } = setUp(
       {},
-      { worktrees: listed(), unusable: { [DETACHED]: "notWorkingTree", [GONE]: "prunable" } }
+      {
+        worktrees: listed(),
+        unusable: { [DETACHED]: "notWorkingTree", [GONE]: "prunable", [LINKED]: "otherRepository" }
+      }
     );
     await views.receive({ command: "sideViewReady" });
     await listedState(sent);
 
     await views.receive({ command: "sideViewWorktree", action: "switch", path: DETACHED });
     await views.receive({ command: "sideViewWorktree", action: "switch", path: GONE });
+    // A folder now another repository's: the graph's own ask is refused too.
+    expect(await views.switchWorktree(LINKED)).toBe(false);
 
     expect(switched).toEqual([]);
     expect(asked.filter((call) => call[0] === "showError")).toEqual([
       ["showError", `desktop.worktree.cannotSwitch.notWorkingTree|${DETACHED}`],
-      ["showError", `desktop.worktree.cannotSwitch.prunable|${GONE}`]
+      ["showError", `desktop.worktree.cannotSwitch.prunable|${GONE}`],
+      ["showError", `desktop.worktree.cannotSwitch.otherRepository|${LINKED}`]
     ]);
   });
 

@@ -22,6 +22,9 @@ import { createTabs, type Tab, type Tabs } from "./tabs";
 export type TabPageLike = {
   /** It shows a graph: false for a notice in its place. */
   readonly graph: boolean;
+  /** Disposing of it now would stop something under way: a git out on the
+   *  network, or a prompt waiting for an answer (#506). */
+  busy(): boolean;
   dispose(): void;
 };
 
@@ -55,6 +58,9 @@ export type TabWindowDeps<V, P extends TabPageLike> = {
   /** The repository the working tree at `worktree` belongs to; null when git
    *  cannot say. */
   identify(worktree: string): Promise<TabRepoIdentity | null>;
+  /** Whether to switch `tab`, busy (`TabPageLike.busy`), to `worktree`
+   *  all the same: what is under way there stops. */
+  confirmLeave(tab: Tab<TabContent<V, P>>, worktree: string): Promise<boolean>;
   /** A view for a Tab, not yet loaded. */
   makeView(): V;
   /** A graph on `worktree` in `view`, its Current repository kept in
@@ -174,23 +180,31 @@ export function createTabWindow<V, P extends TabPageLike>(
       ...Object.keys(repoSource.getRepos())
     ]) ?? repo;
 
-  /** What a Tab on `worktree` is keyed by and names as its repository. */
-  const identityOf = async (worktree: string) => {
+  /** What a Tab on `worktree` is keyed by and names as its repository. When
+   *  git cannot say, the repository is `known` — what was stored of it —
+   *  rather than the worktree itself, which would lose its main worktree. */
+  const identityOf = async (worktree: string, known: string | null = null) => {
     const identity = await deps.identify(worktree);
-    return {
-      key: identity?.key ?? worktree,
-      // The main worktree as the known set spells it, when it is known.
-      repository:
-        identity?.main === undefined || identity.main === null ? worktree : resolve(identity.main),
-      identified: identity !== null
-    };
+    let repository: string;
+    if (identity === null) repository = known ?? worktree;
+    else if (identity.main === null) repository = worktree;
+    // The main worktree as the known set spells it, when it is known.
+    else repository = resolve(identity.main);
+    return { key: identity?.key ?? worktree, repository, identified: identity !== null };
   };
 
   /** Show `worktree` in `tab`, in place of what it shows — unless it shows
-   *  that graph already. */
-  const show = (tab: OpenTab, worktree: string): boolean => {
+   *  that graph already, or it is busy and the user would rather it went
+   *  on (`confirmLeave`). */
+  const show = async (tab: OpenTab, worktree: string): Promise<boolean> => {
     const { content } = tab;
     if (content.page.graph && content.worktree === worktree) return false;
+    if (content.page.busy() && !(await deps.confirmLeave(tab, worktree))) {
+      logger.log(`tabs: the Tab on ${content.worktree} is busy, kept there, not ${worktree}`);
+      return false;
+    }
+    // Closed while the user was asked.
+    if (!tabs.list().includes(tab)) return false;
     repoSource.addRepo(worktree);
     content.page.dispose();
     content.state.setLastActiveRepo(worktree);
@@ -211,18 +225,24 @@ export function createTabWindow<V, P extends TabPageLike>(
       const { key, repository, identified } = await identityOf(worktree);
       repoSource.addRepo(repository);
       repoSource.addRepo(worktree);
-      // Its repository's Tab; or a Tab that could not show this very folder
-      // when the app started, keyed by its path until now.
+      // Its repository's Tab; or a Tab on this very folder — one that could
+      // not show it when the app started, keyed by its path until now, or
+      // any, when git could not say which repository it is — or, git saying
+      // nothing, a Tab whose repository's main worktree this folder is.
       const existing =
         tabs.find(key) ??
-        tabs.list().find((tab) => !tab.content.identified && tab.content.worktree === worktree) ??
+        tabs.list().find((tab) => tab.content.worktree === worktree) ??
+        (identified ? null : tabs.list().find((tab) => tab.content.repository === worktree)) ??
         null;
       if (existing !== null) {
         if (identified && !existing.content.identified && tabs.rekey(existing.id, key)) {
           existing.content.identified = true;
         }
-        setRepository(existing, repository);
-        if (show(existing, worktree)) logger.log(`tabs: showing ${worktree} in the Tab of ${key}`);
+        // What git did not say leaves what the Tab knew of its repository.
+        if (identified) setRepository(existing, repository);
+        if (await show(existing, worktree)) {
+          logger.log(`tabs: showing ${worktree} in the Tab of ${key}`);
+        }
         // Saved and told, focused or not: what it shows may have changed.
         if (tabs.focused() === existing) changed();
         else tabs.focus(existing.id);
@@ -248,7 +268,7 @@ export function createTabWindow<V, P extends TabPageLike>(
     inTurn(async () => {
       const tab = tabs.list().find((t) => t.id === id);
       if (tab === undefined) return;
-      if (show(tab, worktree)) {
+      if (await show(tab, worktree)) {
         logger.log(`tabs: switching the Tab of ${tab.content.repository} to ${worktree}`);
         changed();
       }
@@ -306,10 +326,11 @@ export function createTabWindow<V, P extends TabPageLike>(
           // A write refused (`setLastActiveRepo`) left nothing to show.
           if (persisted === null) return null;
           const worktree = await restoredWorktree(state);
+          const stored = tabStates.repositoryOf(state);
           const identity =
             worktree === null
-              ? { key: persisted, repository: persisted, identified: false }
-              : await identityOf(worktree);
+              ? { key: persisted, repository: stored ?? persisted, identified: false }
+              : await identityOf(worktree, stored);
           return { state, persisted, worktree, identity };
         })
       );

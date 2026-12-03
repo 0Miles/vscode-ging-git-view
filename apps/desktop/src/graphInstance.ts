@@ -115,6 +115,9 @@ export type GraphInstance = {
   /** Show a file read-only in its page, over its graph (#405), as the
    *  `Opener`'s File at Revision does, offered to be blamed (#409). */
   showFile: ShowFile;
+  /** A git it started is still out on the network (a fetch, a push): what
+   *  disposing of it now would stop (#506). */
+  busy(): boolean;
   dispose(): void;
 };
 
@@ -192,7 +195,7 @@ export function createGraphInstance(
             logger.log(
               `tabs: the page on ${repo} asked for ${message.repo}, a worktree of its own`
             );
-            return sideViews.switchWorktree(message.repo);
+            return switchAsked(message.repo);
           }
           logger.log(`tabs: the Tab on ${repo} stays on it, not ${message.repo}`);
           return;
@@ -211,11 +214,17 @@ export function createGraphInstance(
   // (ADR-0028), none starts after, and nothing more is said in its page. Its
   // own, so another Tab's git runs on.
   const disposed = new AbortController();
+  /** Its gits out on the network now. */
+  let networkRuns = 0;
   const networkGit: NetworkGit = {
     gitPath: shared.gitPath,
     gitEnv,
     signal: disposed.signal,
-    onAborted: (exited) => shared.stoppingGits.add(exited)
+    onAborted: (exited) => shared.stoppingGits.add(exited),
+    onRun: (ended) => {
+      networkRuns++;
+      void ended.finally(() => networkRuns--);
+    }
   };
   const ownClient = gitClientFactory(repo, shared.gitPath(), undefined, gitEnv);
   // The dispatch's: the graph's Fetch button and its pushes reach git through
@@ -388,7 +397,11 @@ export function createGraphInstance(
   // known is shown with the state a repository starts with.
   /** The worktrees of its repository as last listed. */
   let listedWorktrees: readonly WorktreeEntry[] = [];
+  /** Worktrees its page asked for that its Tab refused to switch to: not
+   *  offered to the graph again, which would ask for them again (#506). */
+  const refused = new Set<string>();
   const switchable = (folder: string) =>
+    !refused.has(folder) &&
     listedWorktrees.some((entry) => entry.path === folder && !entry.bare && !entry.prunable);
   const own = (repos: GitRepoSet): GitRepoSet => {
     const shown: GitRepoSet = Object.hasOwn(repos, repo) ? { [repo]: repos[repo] } : {};
@@ -446,6 +459,15 @@ export function createGraphInstance(
       lastActiveRepo: repoSource.getBootRepo()
     });
   const reposChanged = shared.repoSource.onDidChangeRepos(postRepos);
+  /** The page's graph asked for `folder`, a worktree of its own, having
+   *  already shown it as current (`switchToRepo`): the Tab switches to it,
+   *  or — refused, and said why — the graph is put back on its own worktree
+   *  and offered `folder` no more. */
+  const switchAsked = async (folder: string): Promise<void> => {
+    if (await sideViews.switchWorktree(folder)) return;
+    refused.add(folder);
+    postRepos(shared.repoSource.getRepos());
+  };
   /** A listing that landed: the graph is told its repository's worktrees
    *  again when they changed. */
   const worktreesListed = (entries: readonly WorktreeEntry[]) => {
@@ -548,7 +570,7 @@ export function createGraphInstance(
     // switched to by its Tab, which opens another instance on the one chosen.
     worktrees: {
       list: () => loadWorktrees(gitClients.gitClientFor(repo)),
-      unusable: (entry) => worktreeUnusable(entry, shared.gitPath()),
+      unusable: (entry) => worktreeUnusable(entry, repo, shared.gitPath()),
       switchTo: switchWorktree,
       reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
       listed: worktreesListed
@@ -616,6 +638,7 @@ export function createGraphInstance(
       sideViews.settingChanged();
     },
     showFile,
+    busy: () => networkRuns > 0,
     commands,
     sideView: (message) => sideViews.receive(message),
     dispose: () => {

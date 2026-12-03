@@ -3,13 +3,14 @@ import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { identifyRepository } from "@ging/core/extension/repoWorktrees";
 import { ExtensionState } from "@ging/core/extensionState";
 import type { StateStore } from "@ging/core/host/ports";
 import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
 import { createRecentRepos, RECENT_REPOS_SHOWN } from "@ging/desktop/recentRepos";
 
-import { makeTempDir, rmrf } from "@ging/core/tests/helpers";
+import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
 // The recently opened list (#394): the desktop host's known repositories, in
 // the order they were last opened, over the real storage and repo source, each
@@ -29,7 +30,9 @@ function setUp() {
   /** Every write this test made, so the next session reads them back. */
   const writes: PromiseLike<void>[] = [];
   const settled = () => Promise.all(writes);
-  const session = (options: Pick<Parameters<typeof createRecentRepos>[0], "isUsable"> = {}) => {
+  const session = (
+    options: Pick<Parameters<typeof createRecentRepos>[0], "isUsable" | "repositoryOf"> = {}
+  ) => {
     const opened = openDesktopStorage(userData);
     const tracked = (store: StateStore): StateStore => ({
       get: (key, fallback) => store.get(key, fallback),
@@ -171,6 +174,31 @@ describe("the recently opened list", () => {
     repoSource.addRepo(worktree);
     open(b);
     expect(paths(recent.list())).toEqual([b, c, a]);
+  });
+
+  it("lists the repository of a linked worktree an earlier version listed, not the worktree", async () => {
+    const { userData, folder, session } = setUp();
+    const main = toRepoPath(makeRepo());
+    const linked = `${main}-feature`;
+    git(["worktree", "add", linked, "-b", "feature"], main);
+    onTestFinished(() => [linked, main].forEach(rmrf));
+    const other = folder("other");
+    // As a version before #506 left them: the linked worktree opened as a
+    // repository of its own, last; its main worktree, and another, before it.
+    fs.writeFileSync(
+      path.join(userData, "state.json"),
+      JSON.stringify({
+        "workspace:repoStates": Object.fromEntries(
+          [main, linked, other].map((p) => [p, { columnWidths: null }])
+        ),
+        "workspace:desktopRecentRepos": [linked, other, main]
+      })
+    );
+
+    const { recent } = session({
+      repositoryOf: async (target) => (await identifyRepository(target, "git"))?.main ?? null
+    });
+    await expect.poll(() => paths(recent.list())).toEqual([main, other]);
   });
 
   it("lists only the repositories opened, not every folder the known set holds (#506)", () => {

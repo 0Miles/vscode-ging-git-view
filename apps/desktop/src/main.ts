@@ -873,7 +873,13 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         const tab = tabOf(view.webContents);
         const window = tabWindow;
         if (tab === null || window === null) return;
-        setTimeout(() => void window.switchWorktree(tab.id, window.resolve(worktree)), 0);
+        setTimeout(() => {
+          window
+            .switchWorktree(tab.id, window.resolve(worktree))
+            .catch((e: unknown) =>
+              logger.logError(`tabs: switching to ${worktree} failed: ${String(e)}`)
+            );
+        }, 0);
       };
       const { channel, deliver, post } = channelTo(view.webContents, logger);
       // Asked in this Tab's page: a prompt git raises for it comes back here
@@ -947,6 +953,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
           } else deliver(message);
         },
         asking: false,
+        // A git out on the network, or a prompt of its waiting (#506).
+        busy: () => instance.busy() || page.asking,
         dispose: () => {
           try {
             instance.dispose();
@@ -962,6 +970,19 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       tabStates: host.tabStates,
       repoSource: host.repoSource,
       logger,
+      // Asked over the window, before a busy Tab is switched to another
+      // worktree: what is under way there stops (#506).
+      confirmLeave: async (_tab, worktree) => {
+        const { response } = await dialogsFor(owner).showMessageBox({
+          type: "warning",
+          message: host.l10n.t("desktop.worktree.busy"),
+          detail: host.l10n.t("desktop.worktree.busyDetail", worktree),
+          buttons: [host.l10n.t("desktop.worktree.busySwitch"), host.l10n.t("dialog.cancel")],
+          defaultId: 1,
+          cancelId: 1
+        });
+        return response === 0;
+      },
       // Its common dir, by which a Tab is its repository's (#506).
       identify: async (worktree) => {
         const identity = await identifyRepository(worktree, desktopGitPath());
@@ -995,6 +1016,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
           deliver: (message) =>
             logger.log(`webview: "${String(message?.command)}" reached a page with no graph`),
           asking: false,
+          busy: () => false,
           dispose: () => {}
         };
       },
@@ -1013,6 +1035,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     recent = createRecentRepos({
       store: host.storage.workspace,
       repoSource: host.repoSource,
+      // A linked worktree an earlier version listed stands for its repository
+      // (#506).
+      repositoryOf: async (folder) =>
+        (await identifyRepository(folder, desktopGitPath()))?.main ?? null,
       // A folder found otherwise than the list said: the Welcome page says so.
       onChange: postWindowState
     });
@@ -1081,9 +1107,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     owner.on("unmaximize", layoutTabs);
     owner.on("closed", disposeWindow);
     void owner.loadURL(PAGE_URL);
-    // What a launch names is opened after the Tabs are back: its repository
-    // may be one of theirs.
-    tabWindow
+    // What a launch names is opened once the Tabs are back: its repository
+    // may be one of theirs, and a path that is none is said in a box over
+    // them rather than on the Welcome page they cover.
+    await tabWindow
       .restore()
       .catch((e: unknown) => logger.logError(`tabs: restoring failed: ${String(e)}`));
     open(await launchTarget);

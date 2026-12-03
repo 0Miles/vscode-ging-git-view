@@ -394,6 +394,31 @@ describe("a graph instance", () => {
     expect(logged).toContain(`tabs: the Tab on ${main} stays on it, not ${repos[1]}`);
   });
 
+  it("puts its page back on its own worktree when one it asked for cannot be switched to, saying so once (#506)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const broken = `${main}-broken`;
+    git(["worktree", "add", broken, "-b", "broken"], main);
+    onTestFinished(() => rmrf(broken));
+    // Still listed by git, but no working tree any more: its .git leads nowhere.
+    fs.writeFileSync(path.join(broken, ".git"), "gitdir: /nowhere/at/all\n");
+    const page = open(main);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() =>
+      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken])
+    );
+
+    // As the graph asks, having shown it as current (a CDV click into it).
+    await page.receive({ command: "selectRepo", repo: broken });
+    await page.receive({ command: "selectRepo", repo: broken });
+
+    expect(page.switched).toEqual([]);
+    expect(page.asked.filter((call) => call[0] === "showError")).toHaveLength(1);
+    const told = sentOf(page.posted, "loadRepos").at(-1);
+    expect(told).toMatchObject({ lastActiveRepo: main });
+    expect(Object.keys((told as { repos: object }).repos)).toEqual([main]);
+  });
+
   it("tells its page of a Repository Setting default the host wrote", async () => {
     const { shared, repos, open } = setUp();
     const page = open(repos[0]);

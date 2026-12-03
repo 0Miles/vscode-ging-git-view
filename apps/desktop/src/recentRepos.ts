@@ -52,7 +52,12 @@ export type RecentRepos = {
 
 type RecentReposDeps = {
   store: StateStore;
-  repoSource: Pick<DesktopRepoSource, "getRepos" | "dropRepo" | "onDidChangeRepos">;
+  repoSource: Pick<DesktopRepoSource, "getRepos" | "addRepo" | "dropRepo" | "onDidChangeRepos">;
+  /** The main worktree of the repository `folder` is a worktree of, as git
+   *  spells it; null when git cannot say, or the repository has none (bare).
+   *  Asked once, of the list a version before #506 left: it opened each
+   *  linked worktree as a repository of its own. */
+  repositoryOf?: (folder: string) => Promise<string | null>;
   /** Whether a folder is there to open: `resolveCurrentRepo`'s test, the one
    *  a Current repository is held to (GLOSSARY.md's Known repository). */
   isUsable?: (folder: string) => Promise<boolean>;
@@ -64,6 +69,7 @@ export function createRecentRepos({
   store,
   repoSource,
   isUsable = isUsableRepoPathAsync,
+  repositoryOf = async () => null,
   onChange = () => {}
 }: RecentReposDeps): RecentRepos {
   /** The paths under `key`, each once; null when it holds no list (nothing
@@ -90,6 +96,19 @@ export function createRecentRepos({
   })();
   // What it started from stands in for a write the store has not taken.
   const kept = (): string[] => read(KEY) ?? startedFrom;
+  // Each linked worktree the earlier list held stands for its repository:
+  // its main worktree takes its place, known from now on, once git has said
+  // so. What was opened meanwhile stays first.
+  if (startedFrom.length > 0) {
+    void Promise.all(startedFrom.map((p) => repositoryOf(p).catch(() => null))).then((mains) => {
+      const mapped = startedFrom.map((p, i) => mains[i] ?? p);
+      if (mapped.every((p, i) => p === startedFrom[i])) return;
+      for (const main of mapped) repoSource.addRepo(main);
+      const openedSince = kept().filter((p) => !startedFrom.includes(p));
+      keep([...new Set([...openedSince, ...mapped])]);
+      onChange();
+    });
+  }
   /** Folders found not there when last looked at. */
   const missing = new Set<string>();
   /** Folders being looked at now: one look at a time each. */

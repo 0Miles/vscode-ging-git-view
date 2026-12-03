@@ -23,13 +23,23 @@ import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/h
 // repository of its own (`folderIdentity`); the worktree cases ask real git.
 
 type FakeView = { loads: number[]; disposed: boolean };
-type FakePage = { graph: boolean; shows: string; disposed: boolean; dispose(): void };
+type FakePage = {
+  graph: boolean;
+  shows: string;
+  disposed: boolean;
+  /** A git out on the network, or a prompt waiting, as a test sets it. */
+  working: boolean;
+  busy(): boolean;
+  dispose(): void;
+};
 
 function fakePage(graph: boolean, shows: string): FakePage {
   const page: FakePage = {
     graph,
     shows,
     disposed: false,
+    working: false,
+    busy: () => page.working,
     dispose: () => {
       page.disposed = true;
     }
@@ -54,6 +64,11 @@ const gitIdentity = async (folder: string): Promise<TabRepoIdentity | null> => {
 function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = folderIdentity) {
   const userData = makeTempDir("ging-tab-window-");
   const folders: string[] = [userData];
+  /** Git cannot say which repository any folder is, while set. */
+  let gitSilent = false;
+  /** What asking to leave a busy Tab answers, and what was asked. */
+  let leave = false;
+  const leaveAsked: string[] = [];
   onTestFinished(() => folders.forEach(rmrf));
   /** A folder that is there, as a repository's top would be. */
   const folder = () => {
@@ -75,7 +90,11 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
         log: (line) => logged.push(line),
         logError: (line) => logged.push(`ERROR ${line}`)
       },
-      identify,
+      identify: (target) => (gitSilent ? Promise.resolve(null) : identify(target)),
+      confirmLeave: async (_tab, target) => {
+        leaveAsked.push(target);
+        return leave;
+      },
       makeView: () => {
         const view = { loads: [], disposed: false };
         views.push(view);
@@ -105,7 +124,21 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
     folders.push(linked, main);
     return { main, linked };
   };
-  return { userData, folder, session, repoWithWorktree };
+  return {
+    userData,
+    folder,
+    session,
+    repoWithWorktree,
+    /** Git says nothing of any folder from now on, or again. */
+    silenceGit: (silent: boolean) => {
+      gitSilent = silent;
+    },
+    /** What asking to leave a busy Tab answers from now on. */
+    answerLeave: (answer: boolean) => {
+      leave = answer;
+    },
+    leaveAsked
+  };
 }
 
 describe("the desktop window's Tabs", () => {
@@ -292,6 +325,91 @@ describe("a repository's Tab and its worktrees", () => {
       { repo: gone.main, page: "graph", focused: true }
     ]);
     expect(second.logged).toContain(`tabs: ${gone.linked} is not there, back to ${gone.main}`);
+  });
+
+  it("finds the Tab a folder already shows when git cannot say which repository it is", async () => {
+    const { session, repoWithWorktree, silenceGit } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window } = session();
+    const tab = await window.openRepo(main);
+    await window.switchWorktree(tab.id, linked);
+
+    silenceGit(true);
+    expect(await window.openRepo(linked)).toBe(tab);
+    expect(await window.openRepo(main)).toBe(tab);
+
+    expect(window.tabs.list()).toHaveLength(1);
+    // What git did not say leaves the repository the Tab knew.
+    expect(tab.content.repository).toBe(main);
+  });
+
+  it("asks before switching a busy Tab away, and leaves it be when the user says no", async () => {
+    const { session, repoWithWorktree, answerLeave, leaveAsked } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, shown } = session();
+    const tab = await window.openRepo(main);
+    const busy = tab.content.page;
+    busy.working = true;
+
+    await window.openRepo(linked);
+    await window.switchWorktree(tab.id, linked);
+
+    expect(leaveAsked).toEqual([linked, linked]);
+    expect(busy.disposed).toBe(false);
+    expect(shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
+
+    answerLeave(true);
+    await window.switchWorktree(tab.id, linked);
+    expect(busy.disposed).toBe(true);
+    expect(shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
+  });
+
+  it("keeps the repository it stored when git cannot say at a restore, and goes back to the main worktree later", async () => {
+    const { session, repoWithWorktree, silenceGit } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const first = session();
+    await first.window.openRepo(linked);
+    await first.storage.flush();
+
+    silenceGit(true);
+    const second = session();
+    await second.window.restore();
+    expect(second.window.tabs.list()[0].content.repository).toBe(main);
+    await second.storage.flush();
+    second.window.tabs.disposeAll();
+
+    silenceGit(false);
+    const parked = `${linked}-parked`;
+    fs.renameSync(linked, parked);
+    onTestFinished(() => rmrf(parked));
+    const third = session();
+    await third.window.restore();
+    expect(third.shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
+  });
+
+  it("brings back a Tab whose worktree and main worktree have both gone as a notice, its worktree kept for when they are back", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const first = session();
+    await first.window.openRepo(linked);
+    await first.storage.flush();
+    // The disk they are on not mounted, say.
+    const [parkedMain, parkedLinked] = [`${main}-parked`, `${linked}-parked`];
+    fs.renameSync(main, parkedMain);
+    fs.renameSync(linked, parkedLinked);
+
+    const second = session();
+    await second.window.restore();
+    expect(second.shown()).toEqual([{ repo: linked, page: "notice", focused: true }]);
+    expect(second.window.tabs.list()[0].content.state.getPersistedRepoPath()).toBe(linked);
+    await second.storage.flush();
+    second.window.tabs.disposeAll();
+
+    fs.renameSync(parkedMain, main);
+    fs.renameSync(parkedLinked, linked);
+    const third = session();
+    await third.window.restore();
+    expect(third.shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
   });
 
   it("bring back one Tab for two worktrees of a repository listed as before #506", async () => {
