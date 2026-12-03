@@ -1,0 +1,534 @@
+import * as cp from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import { simpleGit, type SimpleGit } from "simple-git";
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  createWorktreeRemoval,
+  findDirectoryLinks,
+  type WorktreeRemovalDisk,
+  type WorktreeRemovalRequest
+} from "@ging/core/extension/worktreeRemoval";
+
+import {
+  fakePorts,
+  git,
+  makeRepo,
+  makeTempDir,
+  type PromptReply,
+  rmrf,
+  toRepoPath
+} from "@ging/core/tests/helpers";
+
+// Removing a linked worktree (#510) against real git and a real disk: the
+// user's answers come from a script, and whether the worktree went is read
+// off git's list and the disk afterwards, as the command itself reads it.
+
+const made: string[] = [];
+afterEach(() => {
+  for (const dir of made.splice(0)) rmrf(dir);
+});
+
+/** A folder of its own, removed after the test. */
+function place(prefix = "ngg-wtr-"): string {
+  const dir = makeTempDir(prefix);
+  made.push(dir);
+  return dir;
+}
+
+/** A repository with one commit, and a linked worktree on a new branch
+ *  beside it, as git spells both. */
+function repoWithWorktree(): { main: string; linked: string } {
+  const main = toRepoPath(makeRepo());
+  const linked = toRepoPath(path.join(place(), "linked"));
+  made.push(main);
+  git(["worktree", "add", linked, "-b", "linked"], main);
+  return { main, linked };
+}
+
+/** A link at `link` to the folder `target`: a junction on Windows, which
+ *  needs no privilege, a symlink elsewhere. */
+function linkFolder(target: string, link: string): void {
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+}
+
+/** A folder outside every worktree holding one file: what a link points at,
+ *  and what must outlive the removal. */
+function sentinel(): string {
+  const dir = path.join(place("ngg-sentinel-"), "kept");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "keep.txt"), "still here");
+  return dir;
+}
+
+/** Git ignores `pattern` in every worktree of `main`. */
+function ignore(main: string, pattern: string): void {
+  // A test repository is made with no template, so with no `info` folder.
+  fs.mkdirSync(path.join(main, ".git", "info"), { recursive: true });
+  fs.appendFileSync(path.join(main, ".git", "info", "exclude"), `${pattern}\n`);
+}
+
+/** The worktree paths git lists for `main`. */
+function worktreePaths(main: string): string[] {
+  return cp
+    .execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: main, stdio: "pipe" })
+    .toString()
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => line.slice("worktree ".length).trim());
+}
+
+function harness(
+  main: string,
+  disk: Partial<WorktreeRemovalDisk> = {},
+  /** Run as each question is asked, before it is answered. */
+  onAsk: (message: string) => void = () => {}
+) {
+  const { ports, calls, answers } = fakePorts();
+  /** What was done, in order: the host's hooks and the gits that change. */
+  const events: string[] = [];
+  const recorded = (repo: string): SimpleGit => {
+    const client = simpleGit(repo);
+    const raw = client.raw.bind(client) as (args: string[]) => Promise<string>;
+    (client as unknown as { raw: (args: string[]) => Promise<string> }).raw = (args) => {
+      if (args[0] === "worktree" && args[1] === "remove") events.push(`git ${args.join(" ")}`);
+      return raw(args);
+    };
+    return client;
+  };
+  const removal = createWorktreeRemoval({
+    l10n: ports.l10n,
+    gitClientFor: recorded,
+    logger: ports.logger,
+    disk
+  });
+  const prompts: WorktreeRemovalRequest["prompts"] = {
+    choose: (message, options) => {
+      onAsk(message);
+      return ports.prompts.choose(message, options);
+    },
+    showError: (message, ...actions) => ports.prompts.showError(message, ...actions)
+  };
+  const request = (
+    worktree: string,
+    overrides: Partial<WorktreeRemovalRequest> = {}
+  ): WorktreeRemovalRequest => ({
+    repo: main,
+    worktree,
+    prompts,
+    leaving: { switchBack: false, closeTab: false },
+    signal: new AbortController().signal,
+    release: async () => {
+      events.push("release");
+      return true;
+    },
+    reopen: () => events.push("reopen"),
+    reveal: (folder) => events.push(`reveal ${folder}`),
+    refresh: () => events.push("refresh"),
+    ...overrides
+  });
+  return {
+    removal,
+    request,
+    events,
+    answers,
+    /** Queue the user's answers, in the order the questions come. */
+    answer: (...replies: PromptReply[]) => answers.replies.push(...replies),
+    /** Each question asked: its message and detail. */
+    questions: () =>
+      calls
+        .filter(([name]) => name === "choose")
+        .map(([, message, options]) => ({
+          message: message as string,
+          detail: (options as { detail?: string }).detail ?? "",
+          actions: (options as { actions: string[] }).actions
+        })),
+    errors: () =>
+      calls.filter(([name]) => name === "showError").map(([, ...args]) => args as string[])
+  };
+}
+
+describe("findDirectoryLinks", () => {
+  it("finds every link to a folder however deep, in ignored folders too, and follows none", async () => {
+    const root = place();
+    const outside = sentinel();
+    // A link inside what a link points at is not the worktree's.
+    linkFolder(place(), path.join(outside, "beyond"));
+    linkFolder(outside, path.join(root, "node_modules"));
+    linkFolder(outside, path.join(root, "a", "b", "c", "deep"));
+    fs.mkdirSync(path.join(root, "plain"));
+    fs.writeFileSync(path.join(root, "plain", "file.txt"), "x");
+    // A link to a file, and one to nothing: git takes each out as a file.
+    if (process.platform !== "win32") {
+      fs.symlinkSync(path.join(root, "plain", "file.txt"), path.join(root, "to-file"));
+      fs.symlinkSync(path.join(root, "nowhere"), path.join(root, "dangling"));
+    }
+
+    const links = await findDirectoryLinks(root, new AbortController().signal);
+
+    expect(links.map((link) => [toRepoPath(path.relative(root, link.path)), link.target])).toEqual([
+      ["a/b/c/deep", expect.stringContaining("kept")],
+      ["node_modules", expect.stringContaining("kept")]
+    ]);
+    for (const link of links) {
+      expect(fs.realpathSync.native(link.target)).toBe(fs.realpathSync.native(outside));
+    }
+  });
+
+  it("stops once the page that asked is gone", async () => {
+    const root = place();
+    fs.mkdirSync(path.join(root, "a"));
+    const gone = new AbortController();
+    gone.abort(new Error("page closed"));
+
+    await expect(findDirectoryLinks(root, gone.signal)).rejects.toThrow("page closed");
+  });
+});
+
+describe("remove", () => {
+  it("removes a clean linked worktree once asked — saying ignored files go too — and says nothing after", async () => {
+    const { main, linked } = repoWithWorktree();
+    ignore(main, "build/");
+    fs.mkdirSync(path.join(linked, "build"));
+    fs.writeFileSync(path.join(linked, "build", "out.js"), "x");
+    const h = harness(main);
+    h.answer("worktree.remove.action");
+
+    const outcome = await h.removal.remove(h.request(linked));
+
+    expect(outcome).toBe("removed");
+    expect(worktreePaths(main)).toEqual([main]);
+    expect(fs.existsSync(linked)).toBe(false);
+    expect(h.questions()).toEqual([
+      {
+        message: `worktree.remove.confirm|${linked}`,
+        detail: "worktree.remove.confirmDetail",
+        actions: ["worktree.remove.action"]
+      }
+    ]);
+    expect(h.events).toEqual(["release", `git worktree remove ${linked}`, "refresh"]);
+    expect(h.errors()).toEqual([]);
+  });
+
+  it("says in the question what letting go of the worktree does, and does it before git runs", async () => {
+    const { main, linked } = repoWithWorktree();
+    const h = harness(main);
+    h.answer("worktree.remove.action");
+
+    await h.removal.remove(h.request(linked, { leaving: { switchBack: true, closeTab: true } }));
+
+    expect(h.questions()[0].detail).toBe(
+      [
+        "worktree.remove.confirmDetail",
+        "worktree.remove.switchBack",
+        "worktree.remove.closeTab"
+      ].join("\n")
+    );
+    expect(h.events.indexOf("release")).toBeLessThan(
+      h.events.indexOf(`git worktree remove ${linked}`)
+    );
+  });
+
+  it("leaves what a link in the worktree points at whole, taking the link out first", async () => {
+    const { main, linked } = repoWithWorktree();
+    const kept = sentinel();
+    // The repository's own `node_modules` junction, as it bit this repo.
+    linkFolder(kept, path.join(linked, "node_modules"));
+    ignore(main, "node_modules");
+    const target = fs.readlinkSync(path.join(linked, "node_modules"));
+    const h = harness(main);
+    h.answer("worktree.remove.action");
+
+    const outcome = await h.removal.remove(h.request(linked));
+
+    expect(outcome).toBe("removed");
+    expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+    expect(fs.readFileSync(path.join(kept, "keep.txt"), "utf8")).toBe("still here");
+    expect(worktreePaths(main)).toEqual([main]);
+    expect(fs.existsSync(linked)).toBe(false);
+    // Listed in the question, each with what it points to.
+    expect(h.questions()[0].detail).toBe(
+      ["worktree.remove.confirmDetail", "worktree.remove.links", `node_modules → ${target}`].join(
+        "\n"
+      )
+    );
+    expect(h.errors()).toEqual([]);
+  });
+
+  it("leaves the link and the worktree as they were when the user will not lose what is not committed", async () => {
+    const { main, linked } = repoWithWorktree();
+    const kept = sentinel();
+    const link = path.join(linked, "node_modules");
+    linkFolder(kept, link);
+    ignore(main, "node_modules");
+    fs.writeFileSync(path.join(linked, "untracked.txt"), "work");
+    const h = harness(main);
+    // Remove, then — asked whether to lose the untracked file — dismissed.
+    h.answer("worktree.remove.action", undefined);
+
+    const outcome = await h.removal.remove(h.request(linked));
+
+    expect(outcome).toBe("cancelled");
+    expect(h.questions()[1]).toEqual({
+      message: `worktree.remove.forcePrompt|${linked}`,
+      detail: "worktree.remove.forceDetail",
+      actions: ["worktree.remove.forceAction"]
+    });
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(fs.realpathSync.native(link)).toBe(fs.realpathSync.native(kept));
+    expect(worktreePaths(main)).toEqual([main, linked]);
+    expect(fs.existsSync(path.join(linked, "untracked.txt"))).toBe(true);
+    // Nothing removed, so the Tab it closed comes back.
+    expect(h.events).toEqual(["release", "reopen"]);
+    expect(h.errors()).toEqual([]);
+  });
+
+  it("removes a worktree with a link and changes once the user will lose them", async () => {
+    const { main, linked } = repoWithWorktree();
+    const kept = sentinel();
+    linkFolder(kept, path.join(linked, "node_modules"));
+    ignore(main, "node_modules");
+    fs.writeFileSync(path.join(linked, "untracked.txt"), "work");
+    const h = harness(main);
+    h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+    const outcome = await h.removal.remove(h.request(linked));
+
+    expect(outcome).toBe("removed");
+    expect(h.events).toContain(`git worktree remove --force ${linked}`);
+    expect(worktreePaths(main)).toEqual([main]);
+    expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+  });
+
+  it("puts a link back where it was, to what it pointed at, when git still refuses once it is out", async () => {
+    const { main, linked } = repoWithWorktree();
+    const kept = sentinel();
+    const link = path.join(linked, "node_modules");
+    linkFolder(kept, link);
+    ignore(main, "node_modules");
+    const before = fs.readlinkSync(link);
+    // Locked after the question: git refuses a locked worktree, `--force` or not.
+    const h = harness(main, {}, () => git(["worktree", "lock", linked], main));
+    h.answer("worktree.remove.action");
+
+    const outcome = await h.removal.remove(h.request(linked));
+
+    expect(outcome).toBe("failed");
+    expect(h.events).toEqual(["release", `git worktree remove ${linked}`, "refresh", "reopen"]);
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(link)).toBe(before);
+    expect(fs.realpathSync.native(link)).toBe(fs.realpathSync.native(kept));
+    expect(worktreePaths(main)).toEqual([main, linked]);
+    // Said, with git's line; no link listed, each was put back.
+    expect(h.errors()).toEqual([
+      [expect.stringMatching(`^worktree.remove.failed\\|${linked}: .+`)]
+    ]);
+    expect(h.errors()[0][0]).not.toContain("worktree.remove.notRelinked");
+    // Not offered `--force`: there is nothing to lose.
+    expect(h.questions()).toHaveLength(1);
+  });
+
+  it("lists each link it could not put back", async () => {
+    const { main, linked } = repoWithWorktree();
+    const kept = sentinel();
+    linkFolder(kept, path.join(linked, "a"));
+    linkFolder(kept, path.join(linked, "b"));
+    ignore(main, "a");
+    ignore(main, "b");
+    const target = fs.readlinkSync(path.join(linked, "b"));
+    const h = harness(
+      main,
+      {
+        relink: async (link) => {
+          if (link.path.endsWith("b")) throw new Error("EPERM");
+          fs.symlinkSync(link.target, link.path, process.platform === "win32" ? "junction" : "dir");
+        }
+      },
+      () => git(["worktree", "lock", linked], main)
+    );
+    h.answer("worktree.remove.action");
+
+    expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+    const [[said]] = h.errors();
+    expect(said.split("\n").slice(1)).toEqual(["worktree.remove.notRelinked", `b → ${target}`]);
+    expect(fs.lstatSync(path.join(linked, "a")).isSymbolicLink()).toBe(true);
+  });
+
+  it("asks whether to lose what is not committed only once git refused, and removes it all the same when told to", async () => {
+    const { main, linked } = repoWithWorktree();
+    fs.writeFileSync(path.join(linked, "f"), "changed");
+    const h = harness(main);
+    h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+    const outcome = await h.removal.remove(h.request(linked));
+
+    expect(outcome).toBe("removed");
+    expect(h.events).toEqual([
+      "release",
+      `git worktree remove ${linked}`,
+      `git worktree remove --force ${linked}`,
+      "refresh"
+    ]);
+    expect(worktreePaths(main)).toEqual([main]);
+    expect(fs.existsSync(linked)).toBe(false);
+  });
+
+  it("leaves a worktree git refused as it was when the user will not lose what is not committed", async () => {
+    const { main, linked } = repoWithWorktree();
+    fs.writeFileSync(path.join(linked, "f"), "changed");
+    const h = harness(main);
+    h.answer("worktree.remove.action", undefined);
+
+    expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+
+    expect(worktreePaths(main)).toEqual([main, linked]);
+    expect(fs.readFileSync(path.join(linked, "f"), "utf8")).toBe("changed");
+    expect(h.events).toEqual(["release", `git worktree remove ${linked}`, "reopen"]);
+    expect(h.errors()).toEqual([]);
+  });
+
+  it("offers no `--force` when git refused a worktree with nothing to lose, and says why it stayed", async () => {
+    const { main, linked } = repoWithWorktree();
+    const h = harness(main, {}, () => git(["worktree", "lock", linked], main));
+    h.answer("worktree.remove.action");
+
+    expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+    expect(h.questions()).toHaveLength(1);
+    expect(h.errors()).toEqual([
+      [expect.stringMatching(`^worktree.remove.failed\\|${linked}: .+`)]
+    ]);
+    expect(h.events).toEqual(["release", `git worktree remove ${linked}`, "refresh", "reopen"]);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  describe("a folder git let go of but could not delete", () => {
+    /** Run with something in `linked` git cannot delete; settles once it
+     *  can be again. On Windows, a child process whose working directory
+     *  is in it, as a terminal's would be; elsewhere — where a working
+     *  directory holds nothing — a read-only folder git ignores. */
+    const holdOpen = (main: string, linked: string) => {
+      const held = path.join(linked, "held");
+      fs.mkdirSync(held);
+      fs.writeFileSync(path.join(held, "file"), "x");
+      ignore(main, "held/");
+      if (process.platform === "win32") {
+        const child = cp.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+          cwd: held,
+          stdio: "ignore"
+        });
+        return () =>
+          new Promise<void>((resolve) => {
+            child.once("exit", () => resolve());
+            child.kill();
+          });
+      }
+      fs.chmodSync(held, 0o555);
+      return async () => fs.chmodSync(held, 0o755);
+    };
+
+    it("says the folder could not be deleted and something may hold it, offering to show it", async () => {
+      const { main, linked } = repoWithWorktree();
+      const let_go = holdOpen(main, linked);
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+      h.answers.showError = "worktree.remove.reveal";
+
+      try {
+        expect(await h.removal.remove(h.request(linked))).toBe("folderLeft");
+      } finally {
+        await let_go();
+      }
+
+      expect(worktreePaths(main)).toEqual([main]);
+      expect(fs.existsSync(linked)).toBe(true);
+      expect(h.errors()).toEqual([
+        [`worktree.remove.folderLeft|${linked}`, "worktree.remove.reveal"]
+      ]);
+      expect(h.events).toEqual([
+        "release",
+        `git worktree remove ${linked}`,
+        "refresh",
+        `reveal ${linked}`
+      ]);
+    });
+
+    it("puts no link back in it", async () => {
+      const { main, linked } = repoWithWorktree();
+      const kept = sentinel();
+      linkFolder(kept, path.join(linked, "node_modules"));
+      ignore(main, "node_modules");
+      const let_go = holdOpen(main, linked);
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      try {
+        expect(await h.removal.remove(h.request(linked))).toBe("folderLeft");
+      } finally {
+        await let_go();
+      }
+
+      expect(fs.existsSync(path.join(linked, "node_modules"))).toBe(false);
+      expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+      expect(h.events).not.toContain("reopen");
+    });
+  });
+
+  it("removes nothing when the user dismisses the first question, nor lets go of the worktree", async () => {
+    const { main, linked } = repoWithWorktree();
+    const h = harness(main);
+    h.answer(undefined);
+
+    expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+
+    expect(h.events).toEqual([]);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  it("removes nothing when the worktree could not be let go of", async () => {
+    const { main, linked } = repoWithWorktree();
+    const h = harness(main);
+    h.answer("worktree.remove.action");
+
+    const outcome = await h.removal.remove(h.request(linked, { release: async () => false }));
+
+    expect(outcome).toBe("cancelled");
+    expect(h.events).toEqual([]);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  it("asks nothing once the page that asked is gone", async () => {
+    const { main, linked } = repoWithWorktree();
+    const gone = new AbortController();
+    gone.abort(new Error("page closed"));
+    const h = harness(main);
+
+    expect(await h.removal.remove(h.request(linked, { signal: gone.signal }))).toBe("cancelled");
+
+    expect(h.questions()).toEqual([]);
+    expect(h.errors()).toEqual([]);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  it("starts no second removal while one scans", async () => {
+    const { main, linked } = repoWithWorktree();
+    const scan: { resolve: (links: []) => void } = { resolve: () => {} };
+    const scanning = new Promise<[]>((resolve) => {
+      scan.resolve = resolve;
+    });
+    const h = harness(main, { findLinks: () => scanning });
+    h.answer(undefined);
+
+    const first = h.removal.remove(h.request(linked));
+    expect(h.removal.busy()).toBe(true);
+    expect(await h.removal.remove(h.request(linked))).toBe("busy");
+    scan.resolve([]);
+    expect(await first).toBe("cancelled");
+    expect(h.removal.busy()).toBe(false);
+    expect(h.questions()).toHaveLength(1);
+  });
+});

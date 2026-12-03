@@ -318,6 +318,25 @@ describe("a repository's Tab and its worktrees", () => {
     expect(tab.content.view.loads).toHaveLength(3);
   });
 
+  it("switches a Tab all the same when its page throws as it is disposed of (#510)", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, logged } = session();
+    const tab = await window.openRepo(linked);
+    const leaving = tab.content.page;
+    leaving.dispose = () => {
+      leaving.disposed = true;
+      throw new Error("a part of it failed");
+    };
+
+    expect(await window.switchWorktree(tab.id, main)).toBe(true);
+
+    expect(leaving.disposed).toBe(true);
+    expect(tab.content.page).toMatchObject({ shows: main, disposed: false });
+    expect(tab.content.worktree).toBe(main);
+    expect(logged).toContainEqual(expect.stringMatching(/^ERROR tabs: .*a part of it failed/));
+  });
+
   it("opens a linked worktree's folder in its repository's Tab, switched to it", async () => {
     const { session, repoWithWorktree } = setUp(gitIdentity);
     const { main, linked } = repoWithWorktree();
@@ -541,6 +560,27 @@ describe("a standalone worktree Tab", () => {
       { repo: main, page: "graph", focused: true },
       { repo: linked, page: "graph", focused: false, standalone: true }
     ]);
+  });
+
+  it("opens one again in the background, after the others, the Tab in front left there (#510)", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const other = repoWithWorktree();
+    const { window, shown } = session();
+    const repositoryTab = await window.openRepo(main);
+    const closed = await window.openStandalone(linked, main);
+    await window.openRepo(other.main);
+    window.tabs.close(closed.id);
+    window.tabs.focus(repositoryTab.id);
+
+    const tab = await window.openStandalone(linked, main, { background: true });
+
+    expect(shown()).toEqual([
+      { repo: main, page: "graph", focused: true },
+      { repo: other.main, page: "graph", focused: false },
+      { repo: linked, page: "graph", focused: false, standalone: true }
+    ]);
+    expect(tab.content.view.loads).toEqual([tab.id]);
   });
 
   it("never switches to another worktree", async () => {

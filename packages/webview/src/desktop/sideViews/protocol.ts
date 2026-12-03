@@ -111,6 +111,10 @@ export type SideViewWorktree = {
   /** Another Tab shows it now — a standalone worktree Tab (#516): choosing
    *  it, or opening it in a new Tab, brings that Tab to the front. */
   elsewhere: boolean;
+  /** Why Remove… is greyed out on it (#510) — the main worktree, a locked
+   *  one, one whose Tab waits for an answer — or null when it is offered.
+   *  One offered is still checked by the host. */
+  removeRefused: string | null;
   /** Its folder, what it is, and why it is locked or prunable. */
   tooltip: string;
 };
@@ -160,6 +164,8 @@ export type SideViewStrings = {
   alreadyInThisTab: string;
   locked: string;
   prunable: string;
+  /** The Worktrees view's Remove… (#510). */
+  removeWorktree: string;
   /** The Worktrees view's Add Worktree… (#509). */
   addWorktree: string;
   /** The branch menu's Checkout in New Worktree… (#509), and why it is
@@ -227,10 +233,10 @@ export type SideViewRemoteAction = "fetch" | "editUrl" | "rename" | "remove" | "
 
 /** What the Worktrees view asks of one worktree it lists (#506): switch the
  *  Tab to it, open it in a Tab of its own (#516), show its folder in the
- *  system's file manager, copy its path. Later actions on one listed worktree
- *  (#510, #511) join this list; adding one is `sideViewAddWorktree` (#509),
- *  which names no worktree. */
-export type SideViewWorktreeAction = "switch" | "openInNewTab" | "reveal" | "copyPath";
+ *  system's file manager, copy its path, remove it (#510). Later actions on
+ *  one listed worktree (#511) join this list; adding one is
+ *  `sideViewAddWorktree` (#509), which names no worktree. */
+export type SideViewWorktreeAction = "switch" | "openInNewTab" | "reveal" | "copyPath" | "remove";
 
 /** Page → host. */
 export type SideViewRequest =
@@ -341,7 +347,8 @@ const WORKTREE_ACTIONS: readonly string[] = [
   "switch",
   "openInNewTab",
   "reveal",
-  "copyPath"
+  "copyPath",
+  "remove"
 ] satisfies SideViewWorktreeAction[];
 
 /** Whether `data`, posted by a Tab's page, is one of its side views' requests.

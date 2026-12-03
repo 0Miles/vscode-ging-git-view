@@ -25,9 +25,14 @@ export type Tabs<C> = {
    *  which would break the rule; false then, and for an id no Tab has. */
   rekey(id: number, repo: string): boolean;
   /** Focus the Tab open on `repo`, or else open one after the others, with
-   *  what `make` makes, and focus that. `opened` says which. Throws once
-   *  `disposeAll` has run: the window is gone. */
-  open(repo: string, make: () => C): { tab: Tab<C>; opened: boolean };
+   *  what `make` makes, and focus that. `opened` says which. In the
+   *  `background`, no Tab is focused: the one in front stays there. Throws
+   *  once `disposeAll` has run: the window is gone. */
+  open(
+    repo: string,
+    make: () => C,
+    options?: { background?: boolean }
+  ): { tab: Tab<C>; opened: boolean };
   /** Bring Tab `id` to the front; an id no Tab has changes nothing. */
   focus(id: number): void;
   /** Close Tab `id` and dispose of what it showed. Closing the focused Tab
@@ -100,17 +105,20 @@ export function createTabs<C>({
       tab.repo = repo;
       return true;
     },
-    open(repo, make) {
+    open(repo, make, { background = false } = {}) {
       if (gone) throw new Error(`tabs: the window is gone, no Tab opens on ${repo}`);
       const existing = find(repo);
       if (existing !== null) {
-        focus(existing.id);
+        if (!background) focus(existing.id);
         return { tab: existing, opened: false };
       }
       const tab: Tab<C> = { id: ++nextId, repo, content: make() };
       tabs = [...tabs, tab];
-      focusedId = tab.id;
-      welcomeInFront = false;
+      // Behind the one in front — in front only when there is none.
+      if (!background || focusedId === null) {
+        focusedId = tab.id;
+        welcomeInFront = false;
+      }
       onChange();
       return { tab, opened: true };
     },

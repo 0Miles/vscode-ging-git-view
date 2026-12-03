@@ -141,6 +141,7 @@ function setUp(
     worktrees = [worktree(REPO, { branch: "main" })],
     unusable = {},
     elsewhere = new Set<string>(),
+    asking = new Set<string>(),
     standalone = false,
     checkedOutElsewhere = {},
     adds = () => null
@@ -154,6 +155,8 @@ function setUp(
     worktrees?: WorktreeEntry[];
     /** The worktrees, by path, another Tab shows (#516). */
     elsewhere?: Set<string>;
+    /** The worktrees, by path, whose Tab waits for an answer (#510). */
+    asking?: Set<string>;
     /** A standalone worktree Tab's: no Worktrees view (#516). */
     standalone?: boolean;
     /** Why a worktree, by path, is not one to switch to now. */
@@ -193,6 +196,8 @@ function setUp(
   /** The worktrees it asked to open in a Tab of their own (#516). */
   const openedInNewTab: string[] = [];
   const revealed: string[] = [];
+  /** The worktrees it asked to remove, each with where git runs (#510). */
+  const removed: [string, string | null][] = [];
   const listings: (readonly WorktreeEntry[])[] = [];
   /** The branches each add was asked on (#509). */
   const addAsked: (string | null)[] = [];
@@ -307,6 +312,8 @@ function setUp(
           shownElsewhere: (target) => elsewhere.has(target),
           reveal: (target) => void revealed.push(target),
           listed: (entries) => void listings.push(entries),
+          remove: async (target, main) => void removed.push([target, main]),
+          asking: (target) => asking.has(target),
           add: async (branch) => {
             addAsked.push(branch);
             const entry = adds(branch);
@@ -352,6 +359,7 @@ function setUp(
     switched,
     openedInNewTab,
     revealed,
+    removed,
     listings,
     addAsked,
     nextStashList: () => stashClient!.nextStashList(),
@@ -749,6 +757,7 @@ describe("the desktop Worktrees view's host half", () => {
         prunable: false,
         switchable: true,
         elsewhere: false,
+        removeRefused: "desktop.worktree.cannotRemove.main",
         tooltip: `${REPO}\ndesktop.worktree.main\nmain`
       },
       expect.objectContaining({
@@ -900,6 +909,100 @@ describe("the desktop Worktrees view's host half", () => {
     expect(sent.at(-1)).toMatchObject({ worktrees: null, worktreesShown: false });
     expect(listings).toEqual([]);
     expect(await views.switchWorktree(LINKED)).toBe("refused");
+  });
+
+  it("offers Remove on a linked worktree, saying why not on the main one, a locked one and one whose Tab waits for an answer (#510)", async () => {
+    const asking = new Set([DETACHED]);
+    const { views, sent } = setUp({}, { worktrees: listed(), asking });
+    await views.receive({ command: "sideViewReady" });
+    const { strings } = await listedState(sent);
+
+    expect(strings).toMatchObject({ removeWorktree: "desktop.sideView.removeWorktree" });
+    expect(sent.at(-1)?.worktrees?.map((w) => [w.path, w.removeRefused])).toEqual([
+      [REPO, "desktop.worktree.cannotRemove.main"],
+      [LINKED, "desktop.worktree.cannotRemove.locked"],
+      [DETACHED, "desktop.worktree.cannotRemove.asking"],
+      // Its folder gone: git lets go of it all the same.
+      [GONE, null]
+    ]);
+
+    // Answered: told again, as when the Tabs change.
+    asking.clear();
+    views.tabsChanged();
+    expect(sent.at(-1)?.worktrees?.[2].removeRefused).toBeNull();
+  });
+
+  it("removes a listed worktree it offers to, git run in the main worktree, and none it does not (#510)", async () => {
+    const { views, sent, removed } = setUp(
+      {},
+      { worktrees: listed(), asking: new Set([DETACHED]) }
+    );
+    await views.receive({ command: "sideViewReady" });
+    await listedState(sent);
+
+    // A page is not to be taken at its word: none greyed out is removed.
+    for (const target of [REPO, LINKED, DETACHED, "/else", `${GONE}/`]) {
+      // eslint-disable-next-line no-await-in-loop -- each settled before the next is asked
+      await views.receive({ command: "sideViewWorktree", action: "remove", path: target });
+    }
+    await views.receive({ command: "sideViewWorktree", action: "remove", path: GONE });
+
+    expect(removed).toEqual([[GONE, REPO]]);
+  });
+
+  it("offers no Remove on the Tab's own worktree when there is no main working tree to go back to (#510)", async () => {
+    const BARE = "/repos/alpha.git";
+    const OTHER = "/repos/alpha-other";
+    const { views, sent, removed } = setUp(
+      {},
+      {
+        worktrees: [
+          worktree(BARE, { bare: true }),
+          worktree(REPO, { branch: "x" }),
+          worktree(OTHER, { branch: "y" })
+        ]
+      }
+    );
+    await views.receive({ command: "sideViewReady" });
+    await listedState(sent);
+
+    expect(sent.at(-1)?.worktrees?.map((w) => [w.path, w.removeRefused])).toEqual([
+      [BARE, "desktop.worktree.cannotRemove.main"],
+      [REPO, "desktop.worktree.cannotRemove.noMain"],
+      [OTHER, null]
+    ]);
+    await views.receive({ command: "sideViewWorktree", action: "remove", path: REPO });
+    await views.receive({ command: "sideViewWorktree", action: "remove", path: OTHER });
+    // Git runs in the bare repository, which a worktree can be removed from.
+    expect(removed).toEqual([[OTHER, BARE]]);
+  });
+
+  it("offers no Remove on the Tab's own worktree while the main worktree is open in another Tab (#510)", async () => {
+    const MAIN = "/repos/alpha-main";
+    const OTHER = "/repos/alpha-other";
+    const { views, sent, removed } = setUp(
+      {},
+      {
+        worktrees: [
+          worktree(MAIN, { branch: "main" }),
+          worktree(REPO, { branch: "x" }),
+          worktree(OTHER, { branch: "y" })
+        ],
+        elsewhere: new Set([MAIN])
+      }
+    );
+    await views.receive({ command: "sideViewReady" });
+    await listedState(sent);
+
+    expect(sent.at(-1)?.worktrees?.map((w) => [w.path, w.removeRefused])).toEqual([
+      [MAIN, "desktop.worktree.cannotRemove.main"],
+      [REPO, "desktop.worktree.cannotRemove.mainElsewhere"],
+      // Another worktree goes without this Tab leaving its own.
+      [OTHER, null]
+    ]);
+    await views.receive({ command: "sideViewWorktree", action: "remove", path: REPO });
+    await views.receive({ command: "sideViewWorktree", action: "remove", path: OTHER });
+    expect(removed).toEqual([[OTHER, MAIN]]);
   });
 
   describe("adding a worktree (#509)", () => {
