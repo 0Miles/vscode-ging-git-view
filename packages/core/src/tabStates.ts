@@ -3,9 +3,9 @@
  * worktree it shows — over the one storage every Tab shares: the known
  * repositories, the dialog memory and the avatars stay the app's. What is kept
  * across sessions is the list of Tabs, in order, each with its repository (its
- * main worktree's path) and its current worktree's path string, and which Tab
- * was in front (#393, #506). The VS Code host has no Tabs and never reads
- * this. */
+ * main worktree's path) and its current worktree's path string, whether it is
+ * a standalone worktree Tab (#516), and which Tab was in front (#393, #506).
+ * The VS Code host has no Tabs and never reads this. */
 
 import { ExtensionState } from "@ging/core/extensionState";
 import type { HostStorage } from "@ging/core/host/ports";
@@ -13,8 +13,10 @@ import type { HostStorage } from "@ging/core/host/ports";
 const OPEN_TABS = "openTabs";
 
 /** One Tab as stored: its repository, and its current worktree as written —
- *  `null` where its write was refused (`setLastActiveRepo`). */
-type StoredTab = { repo: string | null; worktree: string | null };
+ *  `null` where its write was refused (`setLastActiveRepo`); `standalone`
+ *  only on a standalone worktree Tab (#516), so a repository Tab is stored as
+ *  before it. */
+type StoredTab = { repo: string | null; worktree: string | null; standalone?: true };
 
 /** The list as stored, in order, and the index of the Tab in front, if any. */
 type StoredTabs = { tabs: StoredTab[]; active: number | null };
@@ -32,11 +34,12 @@ function readStored(storage: HostStorage): StoredTabs {
   let kept: StoredTab[];
   if (Array.isArray(tabs)) {
     kept = tabs.map((tab) => {
-      const { repo, worktree } = (typeof tab === "object" && tab !== null ? tab : {}) as Record<
-        string,
-        unknown
-      >;
-      return { repo: stringOrNull(repo), worktree: stringOrNull(worktree) };
+      const { repo, worktree, standalone } = (
+        typeof tab === "object" && tab !== null ? tab : {}
+      ) as Record<string, unknown>;
+      const one: StoredTab = { repo: stringOrNull(repo), worktree: stringOrNull(worktree) };
+      if (standalone === true) one.standalone = true;
+      return one;
     });
   } else if (Array.isArray(repos)) {
     kept = repos.map((repo) => ({ repo: stringOrNull(repo), worktree: stringOrNull(repo) }));
@@ -59,6 +62,9 @@ export class TabStates {
   private active: ExtensionState | null = null;
   /** Each Tab's repository: its main worktree's path. */
   private readonly repositories = new Map<ExtensionState, string | null>();
+  /** The standalone worktree Tabs (#516): each shows one worktree, and only
+   *  that one. */
+  private readonly standalone = new Set<ExtensionState>();
 
   constructor(storage: HostStorage) {
     this.storage = storage;
@@ -74,7 +80,11 @@ export class TabStates {
    */
   restore(): { tabs: ExtensionState[]; active: ExtensionState | null } {
     const stored = readStored(this.storage);
-    const tabs = stored.tabs.map(({ repo, worktree }) => this.stateOf(worktree, repo));
+    const tabs = stored.tabs.map(({ repo, worktree, standalone }) => {
+      const state = this.stateOf(worktree, repo);
+      if (standalone === true) this.standalone.add(state);
+      return state;
+    });
     this.order = tabs;
     this.active = stored.active === null ? null : tabs[stored.active];
     return { tabs, active: this.active };
@@ -82,12 +92,24 @@ export class TabStates {
 
   /** The state of a new Tab on the worktree `worktree` of the repository
    *  `repository` (its main worktree's path; the worktree's own by default),
-   *  written by `setLastActiveRepo`'s rule. It joins the list when the list is
-   *  next saved with it in. */
-  newTab(worktree: string, repository: string = worktree): ExtensionState {
+   *  written by `setLastActiveRepo`'s rule; a standalone worktree Tab's when
+   *  `standalone` (#516). It joins the list when the list is next saved with
+   *  it in. */
+  newTab(
+    worktree: string,
+    repository: string = worktree,
+    { standalone = false }: { standalone?: boolean } = {}
+  ): ExtensionState {
     const state = this.stateOf(null, repository);
+    if (standalone) this.standalone.add(state);
     state.setLastActiveRepo(worktree);
     return state;
+  }
+
+  /** Whether the Tab whose state is `state` is a standalone worktree Tab
+   *  (#516), not its repository's Tab. */
+  isStandalone(state: ExtensionState): boolean {
+    return this.standalone.has(state);
   }
 
   /** The repository of the Tab whose state is `state`, as last told. */
@@ -132,7 +154,8 @@ export class TabStates {
       // holds it now.
       tabs: this.order.map((state) => ({
         repo: this.repositoryOf(state),
-        worktree: state.getPersistedRepoPath()
+        worktree: state.getPersistedRepoPath(),
+        ...(this.standalone.has(state) ? { standalone: true as const } : {})
       })),
       active: this.active === null ? null : this.order.indexOf(this.active)
     };

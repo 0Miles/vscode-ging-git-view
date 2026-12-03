@@ -22,6 +22,10 @@ export type TabStripEntry = {
   focused: boolean;
   /** A prompt of the Tab's is waiting for an answer in its page. */
   asking: boolean;
+  /** A standalone worktree Tab (#516), drawn with the worktree icon: its
+   *  title the worktree's folder name, its tooltip its path and its
+   *  repository. A repository's Tab otherwise. */
+  standalone: boolean;
 };
 
 /** Why the Welcome page shows no repository: a heading and a line under it. */

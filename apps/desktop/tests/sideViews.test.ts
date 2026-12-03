@@ -136,10 +136,16 @@ function setUp(
     diffOpens = true,
     watchDebounceMs = 60_000,
     worktrees = [worktree(REPO, { branch: "main" })],
-    unusable = {}
+    unusable = {},
+    elsewhere = new Set<string>(),
+    standalone = false
   }: {
     /** What listing the repository's worktrees answers. */
     worktrees?: WorktreeEntry[];
+    /** The worktrees, by path, another Tab shows (#516). */
+    elsewhere?: Set<string>;
+    /** A standalone worktree Tab's: no Worktrees view (#516). */
+    standalone?: boolean;
     /** Why a worktree, by path, is not one to switch to now. */
     unusable?: Record<string, WorktreeUnusable>;
     /** A real repository whose stashes the Stash view lists. */
@@ -174,6 +180,8 @@ function setUp(
   const showRemote: boolean[] = [];
   /** What the Worktrees view asked of the Tab and the system. */
   const switched: string[] = [];
+  /** The worktrees it asked to open in a Tab of their own (#516). */
+  const openedInNewTab: string[] = [];
   const revealed: string[] = [];
   const listings: (readonly WorktreeEntry[])[] = [];
   const reads = vi.fn(async (_repo: string, _opts?: { hard?: boolean }) =>
@@ -274,16 +282,20 @@ function setUp(
       diffs.push(request);
       return diffOpens;
     },
-    worktrees: {
-      list: async () => worktrees,
-      unusable: async (entry) => unusable[entry.path] ?? null,
-      switchTo: async (target) => {
-        switched.push(target);
-        return true;
-      },
-      reveal: (target) => void revealed.push(target),
-      listed: (entries) => void listings.push(entries)
-    },
+    worktrees: standalone
+      ? null
+      : {
+          list: async () => worktrees,
+          unusable: async (entry) => unusable[entry.path] ?? null,
+          switchTo: async (target) => {
+            switched.push(target);
+            return true;
+          },
+          openInNewTab: async (target) => void openedInNewTab.push(target),
+          shownElsewhere: (target) => elsewhere.has(target),
+          reveal: (target) => void revealed.push(target),
+          listed: (entries) => void listings.push(entries)
+        },
     formatDate: (unixSec) => `date ${unixSec}`,
     logger: { logError: (line) => told.push(`ERROR: ${line}`) },
     nowMs: () => NOW_SEC * 1000
@@ -319,6 +331,7 @@ function setUp(
     layout,
     layoutStorage,
     switched,
+    openedInNewTab,
     revealed,
     listings,
     nextStashList: () => stashClient!.nextStashList(),
@@ -715,6 +728,7 @@ describe("the desktop Worktrees view's host half", () => {
         locked: false,
         prunable: false,
         switchable: true,
+        elsewhere: false,
         tooltip: `${REPO}\ndesktop.worktree.main\nmain`
       },
       expect.objectContaining({
@@ -806,6 +820,66 @@ describe("the desktop Worktrees view's host half", () => {
 
     expect(revealed).toEqual([LINKED]);
     expect(copied).toEqual([GONE]);
+  });
+
+  it("marks each worktree another Tab shows, told again whenever the Tabs change (#516)", async () => {
+    const elsewhere = new Set([LINKED]);
+    const { views, sent } = setUp({}, { worktrees: listed(), elsewhere });
+    await views.receive({ command: "sideViewReady" });
+    const { worktrees, strings } = await listedState(sent);
+
+    expect(strings).toMatchObject({
+      openWorktreeInNewTab: "desktop.sideView.openWorktreeInNewTab",
+      alreadyInThisTab: "desktop.worktree.alreadyInThisTab"
+    });
+    expect(worktrees?.map((w) => [w.path, w.elsewhere])).toEqual([
+      [REPO, false],
+      [LINKED, true],
+      [DETACHED, false],
+      [GONE, false]
+    ]);
+    expect(worktrees?.[1].description).toBe(
+      `desktop.worktree.openElsewhere · feature/x · ${LINKED}`
+    );
+
+    // Its Tab closed, another opened on the detached one.
+    elsewhere.clear();
+    elsewhere.add(DETACHED);
+    const before = sent.length;
+    views.tabsChanged();
+
+    expect(sent.length).toBe(before + 1);
+    expect(sent.at(-1)?.worktrees?.map((w) => w.elsewhere)).toEqual([false, false, true, false]);
+  });
+
+  it("opens a listed worktree in a Tab of its own, not its own, and says why one cannot be (#516)", async () => {
+    const { views, sent, openedInNewTab, switched, asked } = setUp(
+      {},
+      { worktrees: listed(), unusable: { [DETACHED]: "notWorkingTree" } }
+    );
+    await views.receive({ command: "sideViewReady" });
+    await listedState(sent);
+
+    await views.receive({ command: "sideViewWorktree", action: "openInNewTab", path: LINKED });
+    await views.receive({ command: "sideViewWorktree", action: "openInNewTab", path: REPO });
+    await views.receive({ command: "sideViewWorktree", action: "openInNewTab", path: DETACHED });
+    await views.receive({ command: "sideViewWorktree", action: "openInNewTab", path: "/else" });
+
+    expect(openedInNewTab).toEqual([LINKED]);
+    expect(switched).toEqual([]);
+    expect(asked.filter((call) => call[0] === "showError")).toEqual([
+      ["showError", `desktop.worktree.cannotOpen.notWorkingTree|${DETACHED}`]
+    ]);
+  });
+
+  it("has no Worktrees view in a standalone worktree Tab, and switches nowhere (#516)", async () => {
+    const { views, settled, sent, listings } = setUp({}, { standalone: true, worktrees: listed() });
+    await views.receive({ command: "sideViewReady" });
+    await settled();
+
+    expect(sent.at(-1)).toMatchObject({ worktrees: null, worktreesShown: false });
+    expect(listings).toEqual([]);
+    expect(await views.switchWorktree(LINKED)).toBe("refused");
   });
 
   it("switches for the graph's own ask, as for the view's", async () => {

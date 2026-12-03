@@ -458,6 +458,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     if (!windowListening || owner === null || owner.webContents.isDestroyed()) return;
     if (shared === null) return;
     const repos = shared.repoSource.getRepos();
+    const { l10n } = shared;
     // No Tab, or none in front of it (#461).
     const welcomeShown = focusedTab() === null;
     const message: WindowStateMessage = {
@@ -467,11 +468,22 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
           ? []
           : tabStripEntries(
               tabWindow.tabs,
-              // Its current worktree's: what its graph shows (#506).
+              // Its current worktree's: what its graph shows (#506). A
+              // standalone worktree Tab's is its folder's name, and its
+              // tooltip names its repository too (#516).
               (tab) =>
-                repos[tab.content.worktree]?.customName || path.basename(tab.content.worktree),
+                (!tab.content.standalone && repos[tab.content.worktree]?.customName) ||
+                path.basename(tab.content.worktree),
               (tab) => tab.content.page.asking,
-              (tab) => tab.content.worktree
+              (tab) =>
+                tab.content.standalone
+                  ? l10n.t(
+                      "desktop.tab.worktreeTooltip",
+                      tab.content.worktree,
+                      tab.content.repository
+                    )
+                  : tab.content.worktree,
+              (tab) => tab.content.standalone
             ),
       notice: welcomeShown ? welcomeNotice : null,
       // Only while it shows. What it says of each folder is what was last
@@ -517,6 +529,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     postWindowState();
     syncMenu();
     checkRecentWhileShown();
+    // Which worktree another Tab shows, marked in every Worktrees view (#516).
+    for (const tab of tabList()) tab.content.page.instance?.tabsChanged();
   };
 
   /** Look at the recent list's folders again, while the Welcome page shows
@@ -864,8 +878,14 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       revealSetting: (key) => settingsWindow?.reveal(key)
     });
 
-    /** A graph on `repo` in `view`, its Current repository kept in `state`. */
-    const graphPage = (view: WebContentsView, repo: string, state: ExtensionState): TabPage => {
+    /** A graph on `repo` in `view`, its Current repository kept in `state`;
+     *  a standalone worktree Tab's when `standalone` (#516). */
+    const graphPage = (
+      view: WebContentsView,
+      repo: string,
+      state: ExtensionState,
+      standalone: boolean
+    ): TabPage => {
       /** Switch the Tab whose view this is to `worktree` (#506): after the
        *  request that asked has been answered, since it disposes of this
        *  page. Settles on whether the Tab switched. */
@@ -895,9 +915,29 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
           postWindowState();
         }
       });
+      /** Open `worktree` in a standalone worktree Tab of the repository this
+       *  view's Tab is on (#516), or bring the Tab showing it forward. */
+      const openInNewTab = async (worktree: string): Promise<void> => {
+        const tab = tabOf(view.webContents);
+        const window = tabWindow;
+        if (tab === null || window === null) return;
+        await window
+          .openStandalone(window.resolve(worktree), tab.content.repository)
+          .catch((e: unknown) =>
+            logger.logError(`tabs: opening ${worktree} in a Tab of its own failed: ${String(e)}`)
+          );
+      };
+      /** Whether a Tab other than this view's shows `worktree` (#516). */
+      const shownElsewhere = (worktree: string): boolean => {
+        const shown = tabWindow?.resolve(worktree) ?? worktree;
+        return tabList().some((tab) => tab.content.view !== view && tab.content.worktree === shown);
+      };
       const instance = createGraphInstance(host, {
         repo,
         switchWorktree,
+        standalone,
+        openInNewTab,
+        shownElsewhere,
         channel,
         prompts,
         postSideView: post,

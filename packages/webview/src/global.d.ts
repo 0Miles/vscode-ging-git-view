@@ -86,6 +86,9 @@ declare global {
     /** Shown but greyed out, and does nothing when chosen: an action that
      *  does not apply to this target now, said so in place (#506). */
     disabled?: boolean;
+    /** Plain text shown on hover: why it is greyed out, say (#516). Escaped
+     *  where drawn, unlike `title`. */
+    tooltip?: string;
   }
 
   type ContextMenuElement = ContextMenuItem | null;

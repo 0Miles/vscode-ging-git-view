@@ -2,7 +2,9 @@
  * worktree of the Tab's repository, the main one first — drawn with the repo
  * icon, a linked one with VS Code's worktree icon, as VS Code's Source Control
  * Repositories list draws them — its branch, or its commit when detached, and
- * whether it is locked or prunable. The Tab's current worktree is marked.
+ * whether it is locked or prunable. The Tab's current worktree is marked, and
+ * so is one another Tab shows (#516). A standalone worktree Tab has none of
+ * it: the view is hidden.
  *
  * Choosing a row asks the host to switch the Tab to it: the host checks it is
  * a working tree to show, says why when it is not, and opens the Tab's graph
@@ -23,14 +25,23 @@ import { isMenuKey, keyboardMenuEvent, redrawTree, rowOf, treeKeys } from "./tre
 
 const worktreeKey = (path: string) => "worktree:" + path;
 
-/** A worktree's menu: Reveal in File Explorer — greyed out where git says
- *  its folder is not there — and Copy Path. */
+/** A worktree's menu: Open in New Tab (#516) — greyed out on the Tab's own
+ *  worktree, saying it is in this Tab already, and where there is no working
+ *  tree to show — Reveal in File Explorer — greyed out where git says its
+ *  folder is not there — and Copy Path. */
 export function worktreeMenu(
   worktree: SideViewWorktree,
   strings: SideViewStateMessage["strings"],
   run: (action: SideViewWorktreeAction) => void
 ): ContextMenuElement[] {
   return [
+    {
+      title: escapeHtml(strings.openWorktreeInNewTab),
+      icon: "worktree",
+      disabled: worktree.current || !worktree.switchable,
+      ...(worktree.current ? { tooltip: strings.alreadyInThisTab } : {}),
+      onClick: () => run("openInNewTab")
+    },
     {
       title: escapeHtml(strings.revealWorktree),
       icon: "openFolder",
@@ -87,6 +98,7 @@ export function createWorktreesView(
     const classes = ["sideViewRow", "worktree"];
     if (w.current) classes.push("current");
     if (!w.switchable) classes.push("dimmed");
+    if (w.elsewhere) classes.push("elsewhere");
     const badges = [
       ...(w.locked ? [strings().locked] : []),
       ...(w.prunable ? [strings().prunable] : [])
@@ -171,6 +183,8 @@ export function createWorktreesView(
   return {
     update(next) {
       state = next;
+      // None in a standalone worktree Tab (#516).
+      view.hidden = !next.worktreesShown;
       applyDefaultOpen();
       render();
     }
