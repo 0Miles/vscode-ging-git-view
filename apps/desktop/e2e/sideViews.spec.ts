@@ -194,13 +194,15 @@ test("a branch another worktree has checked out wears the worktree icon in the g
   await expect(branchRow(page, "main")).toHaveAttribute("title", "main");
 
   // Both themes, as the system's switch reaches the app, kept with the run.
-  for (const kind of ["dark", "light"] as const) {
+  const shoot = async (kind: "dark" | "light") => {
     await app!.evaluate(({ nativeTheme }, source) => {
       nativeTheme.themeSource = source;
     }, kind);
     await expect(page.locator("body")).toContainClass(`vscode-${kind}`);
     await page.screenshot({ path: test.info().outputPath(`worktree-branch-${kind}.png`) });
-  }
+  };
+  await shoot("dark");
+  await shoot("light");
 
   const logged = await closeAndReadLog();
   expect(logged).not.toMatch(/ERROR:|"reportError"/);
