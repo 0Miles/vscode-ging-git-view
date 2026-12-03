@@ -352,14 +352,15 @@ describe("a repository's Tab and its worktrees", () => {
     busy.working = true;
 
     await window.openRepo(linked);
-    await window.switchWorktree(tab.id, linked);
+    // Kept where it was: what the graph that asked is told (#506 F9).
+    expect(await window.switchWorktree(tab.id, linked)).toBe(false);
 
     expect(leaveAsked).toEqual([linked, linked]);
     expect(busy.disposed).toBe(false);
     expect(shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
 
     answerLeave(true);
-    await window.switchWorktree(tab.id, linked);
+    expect(await window.switchWorktree(tab.id, linked)).toBe(true);
     expect(busy.disposed).toBe(true);
     expect(shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
   });

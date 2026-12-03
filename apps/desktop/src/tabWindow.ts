@@ -90,8 +90,10 @@ export type TabWindow<V, P extends TabPageLike> = {
   openRepo(worktree: string): Promise<Tab<TabContent<V, P>>>;
   /** Switch Tab `id` to `worktree`, another of its repository's worktrees —
    *  checked by the caller — in the same Tab. Showing it already, or no such
-   *  Tab, changes nothing. */
-  switchWorktree(id: number, worktree: string): Promise<void>;
+   *  Tab, changes nothing. True once it shows `worktree` on a new page; false
+   *  when it did not switch — a busy Tab the user kept where it was among
+   *  them (`confirmLeave`). */
+  switchWorktree(id: number, worktree: string): Promise<boolean>;
   /** Bring back the Tabs the app was left with, in their order, the one in
    *  front again in front: each on its current worktree, or — that one not
    *  there now — on its repository's main worktree, if that is. */
@@ -267,11 +269,10 @@ export function createTabWindow<V, P extends TabPageLike>(
   const switchWorktree = (id: number, worktree: string) =>
     inTurn(async () => {
       const tab = tabs.list().find((t) => t.id === id);
-      if (tab === undefined) return;
-      if (await show(tab, worktree)) {
-        logger.log(`tabs: switching the Tab of ${tab.content.repository} to ${worktree}`);
-        changed();
-      }
+      if (tab === undefined || !(await show(tab, worktree))) return false;
+      logger.log(`tabs: switching the Tab of ${tab.content.repository} to ${worktree}`);
+      changed();
+      return true;
     });
 
   /** What a stored Tab shows now: its worktree, or its repository's main

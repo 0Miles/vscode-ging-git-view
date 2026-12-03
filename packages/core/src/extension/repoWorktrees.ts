@@ -26,8 +26,9 @@ export type RepoIdentity = {
    *  main worktree and every linked one — however each is spelled — answer
    *  the same. */
   key: string;
-  /** Its main worktree's folder, as git spells it; null when the repository
-   *  is bare, and has no main working tree. */
+  /** Its main worktree's folder, as git spells it; null when it has no main
+   *  working tree: a bare repository, or a submodule, whose "main worktree"
+   *  git lists as its git dir under the superproject's `.git/modules`. */
   main: string | null;
   /** Every worktree it has, the main one first, as git listed them. */
   worktrees: WorktreeEntry[];
@@ -61,12 +62,13 @@ export async function identifyRepository(
   const listed = await runWithin(run, run.deadline, ["worktree", "list", "--porcelain"]);
   if (listed?.kind !== "ok" || listed.exitCode !== 0) return null;
   const worktrees = parseWorktreeList(listed.stdout.toString());
-  const main = worktrees[0];
-  return {
-    key: realpath(dirs.commonDir),
-    main: main === undefined || main.bare ? null : main.path,
-    worktrees
-  };
+  const first = worktrees[0];
+  let main = first === undefined || first.bare ? null : first.path;
+  // A folder that is there but has no working tree is no main worktree to
+  // open (a submodule's git dir). One not there — a disk not mounted now —
+  // is still the repository's main worktree.
+  if (main !== null && (await gitFolderPlaceFor(main, gitPath)) === "noWorkTree") main = null;
+  return { key: realpath(dirs.commonDir), main, worktrees };
 }
 
 /** Every worktree of the repository `git` is bound to, the main one first.

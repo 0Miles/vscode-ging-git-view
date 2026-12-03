@@ -115,7 +115,13 @@ function setUp() {
 
   /** An instance on `repo`, as the main process opens one; `asked` is what its
    *  own prompts were asked. */
-  const open = (repo: string, picked: (root: string) => string | null = () => null) => {
+  const open = (
+    repo: string,
+    picked: (root: string) => string | null = () => null,
+    /** Whether its Tab switches when asked: false for a busy Tab kept
+     *  where it is. */
+    switches = true
+  ) => {
     const page = fakeWebview();
     const { ports, answers, calls } = fakePorts();
     shared.repoSource.addRepo(repo);
@@ -128,7 +134,10 @@ function setUp() {
     const switched: string[] = [];
     const instance = createGraphInstance(shared, {
       repo,
-      switchWorktree: (target) => void switched.push(target),
+      switchWorktree: async (target) => {
+        switched.push(target);
+        return switches;
+      },
       channel: page.webview,
       prompts: ports.prompts,
       postSideView: (message) => {
@@ -417,6 +426,39 @@ describe("a graph instance", () => {
     const told = sentOf(page.posted, "loadRepos").at(-1);
     expect(told).toMatchObject({ lastActiveRepo: main });
     expect(Object.keys((told as { repos: object }).repos)).toEqual([main]);
+  });
+
+  it("puts its page back on its own worktree when its busy Tab is kept where it is, offering the worktree again (#506)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const linked = `${main}-linked`;
+    git(["worktree", "add", linked, "-b", "linked"], main);
+    onTestFinished(() => rmrf(linked));
+    const page = open(main, () => null, false);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() =>
+      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked])
+    );
+    const before = sentOf(page.posted, "loadRepos").length;
+
+    await page.receive({ command: "selectRepo", repo: linked });
+
+    expect(page.switched).toEqual([linked]);
+    // First without it, which puts a graph that shows it back on its own
+    // worktree; then with it again, for when the Tab is free.
+    const told = sentOf(page.posted, "loadRepos").slice(before) as unknown as {
+      repos: object;
+      lastActiveRepo: string;
+    }[];
+    expect(told.map((m) => [Object.keys(m.repos), m.lastActiveRepo])).toEqual([
+      [[main], main],
+      [[main, linked], main]
+    ]);
+    // The page, back on its own worktree, asks for it: nothing more is asked
+    // of the Tab.
+    await page.receive({ command: "selectRepo", repo: main });
+    expect(page.switched).toEqual([linked]);
+    expect(page.state.getLastActiveRepo()).toBe(main);
   });
 
   it("tells its page of a Repository Setting default the host wrote", async () => {

@@ -55,6 +55,19 @@ describe("identifyRepository", () => {
     expect(identity!.worktrees[0]).toMatchObject({ bare: true });
   });
 
+  it("has no main worktree for a submodule, whose git dir git lists in its place", async () => {
+    const superproject = toRepoPath(makeRepo());
+    try {
+      git(["-c", "protocol.file.allow=always", "submodule", "add", repo, "sub"], superproject);
+      const identity = await identifyRepository(`${superproject}/sub`, "git");
+
+      expect(identity).not.toBeNull();
+      expect(identity!.main).toBeNull();
+    } finally {
+      rmrf(superproject);
+    }
+  });
+
   it("answers null for a folder in no repository", async () => {
     expect(await identifyRepository(plain, "git")).toBeNull();
   });

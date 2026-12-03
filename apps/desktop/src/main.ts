@@ -868,18 +868,19 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     const graphPage = (view: WebContentsView, repo: string, state: ExtensionState): TabPage => {
       /** Switch the Tab whose view this is to `worktree` (#506): after the
        *  request that asked has been answered, since it disposes of this
-       *  page. */
-      const switchWorktree = (worktree: string) => {
+       *  page. Settles on whether the Tab switched. */
+      const switchWorktree = (worktree: string): Promise<boolean> => {
         const tab = tabOf(view.webContents);
         const window = tabWindow;
-        if (tab === null || window === null) return;
-        setTimeout(() => {
-          window
-            .switchWorktree(tab.id, window.resolve(worktree))
-            .catch((e: unknown) =>
-              logger.logError(`tabs: switching to ${worktree} failed: ${String(e)}`)
-            );
-        }, 0);
+        if (tab === null || window === null) return Promise.resolve(false);
+        return new Promise<boolean>((resolve) => {
+          setTimeout(() => {
+            window.switchWorktree(tab.id, window.resolve(worktree)).then(resolve, (e: unknown) => {
+              logger.logError(`tabs: switching to ${worktree} failed: ${String(e)}`);
+              resolve(false);
+            });
+          }, 0);
+        });
       };
       const { channel, deliver, post } = channelTo(view.webContents, logger);
       // Asked in this Tab's page: a prompt git raises for it comes back here

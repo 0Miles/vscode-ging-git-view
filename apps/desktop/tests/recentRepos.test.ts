@@ -201,6 +201,36 @@ describe("the recently opened list", () => {
     await expect.poll(() => paths(recent.list())).toEqual([main, other]);
   });
 
+  it("keeps a submodule an earlier version listed, which has no main worktree to stand for it", async () => {
+    const { userData, session } = setUp();
+    const library = toRepoPath(makeRepo());
+    const superproject = toRepoPath(makeRepo());
+    onTestFinished(() => [superproject, library].forEach(rmrf));
+    git(["-c", "protocol.file.allow=always", "submodule", "add", library, "sub"], superproject);
+    const sub = `${superproject}/sub`;
+    fs.writeFileSync(
+      path.join(userData, "state.json"),
+      JSON.stringify({
+        "workspace:repoStates": Object.fromEntries(
+          [sub, superproject].map((p) => [p, { columnWidths: null }])
+        ),
+        "workspace:desktopRecentRepos": [sub, superproject]
+      })
+    );
+    const asked: string[] = [];
+
+    const { recent } = session({
+      repositoryOf: async (target) => {
+        const main = (await identifyRepository(target, "git"))?.main ?? null;
+        asked.push(target);
+        return main;
+      }
+    });
+    await expect.poll(() => asked.length).toBe(2);
+
+    expect(paths(recent.list())).toEqual([sub, superproject]);
+  });
+
   it("lists only the repositories opened, not every folder the known set holds (#506)", () => {
     const { folder, session } = setUp();
     const [main, linked] = [folder("main"), folder("main-linked")];

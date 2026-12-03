@@ -275,7 +275,10 @@ function setUp(
     worktrees: {
       list: async () => worktrees,
       unusable: async (entry) => unusable[entry.path] ?? null,
-      switchTo: (target) => void switched.push(target),
+      switchTo: async (target) => {
+        switched.push(target);
+        return true;
+      },
       reveal: (target) => void revealed.push(target),
       listed: (entries) => void listings.push(entries)
     },
@@ -721,7 +724,7 @@ describe("the desktop Worktrees view's host half", () => {
     await views.receive({ command: "sideViewWorktree", action: "switch", path: DETACHED });
     await views.receive({ command: "sideViewWorktree", action: "switch", path: GONE });
     // A folder now another repository's: the graph's own ask is refused too.
-    expect(await views.switchWorktree(LINKED)).toBe(false);
+    expect(await views.switchWorktree(LINKED)).toBe("refused");
 
     expect(switched).toEqual([]);
     expect(asked.filter((call) => call[0] === "showError")).toEqual([
@@ -743,7 +746,7 @@ describe("the desktop Worktrees view's host half", () => {
         views.receive({ command: "sideViewWorktree", action, path: `${LINKED}/` })
       ])
     );
-    await views.switchWorktree("/somewhere/else");
+    expect(await views.switchWorktree("/somewhere/else")).toBe("refused");
 
     expect(switched).toEqual([]);
     expect(revealed).toEqual([]);
@@ -769,7 +772,7 @@ describe("the desktop Worktrees view's host half", () => {
     await views.receive({ command: "sideViewReady" });
     await listedState(sent);
 
-    await views.switchWorktree(LINKED);
+    expect(await views.switchWorktree(LINKED)).toBe("switched");
 
     expect(switched).toEqual([LINKED]);
   });

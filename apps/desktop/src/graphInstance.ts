@@ -75,8 +75,9 @@ type GraphInstanceOptions = {
   repo: string;
   /** Switch its Tab to another worktree of the repository, `path` one this
    *  instance listed (#506): the Tab disposes of this instance and opens
-   *  another on it. */
-  switchWorktree: (path: string) => void;
+   *  another on it. Settles on whether it did: a busy Tab may be kept where
+   *  it is. */
+  switchWorktree: (path: string) => Promise<boolean>;
   /** Its page. */
   channel: WebviewChannel;
   /** Asks in its own page: a prompt git raises comes back here. */
@@ -452,21 +453,27 @@ export function createGraphInstance(
     updateRepoState: (target, patch) =>
       written(target, () => shared.repoSource.updateRepoState(target, patch))
   };
-  const postRepos = (repos: GitRepoSet) =>
+  /** Tell the graph its repository's worktrees, `leaving` out — which puts
+   *  a graph that shows it as current back on its own worktree. */
+  const postRepos = (repos: GitRepoSet, leaving: string | null = null) =>
     void bridge.post({
       command: "loadRepos",
-      repos: own(repos),
+      repos: Object.fromEntries(Object.entries(own(repos)).filter(([shown]) => shown !== leaving)),
       lastActiveRepo: repoSource.getBootRepo()
     });
   const reposChanged = shared.repoSource.onDidChangeRepos(postRepos);
   /** The page's graph asked for `folder`, a worktree of its own, having
-   *  already shown it as current (`switchToRepo`): the Tab switches to it,
+   *  already shown it as current (`switchToRepo`): the Tab switches to it;
    *  or — refused, and said why — the graph is put back on its own worktree
-   *  and offered `folder` no more. */
+   *  and offered `folder` no more; or — kept where it is, the user would not
+   *  stop what it was doing — the graph is put back on its own worktree and
+   *  offered `folder` again, for when it is free. */
   const switchAsked = async (folder: string): Promise<void> => {
-    if (await sideViews.switchWorktree(folder)) return;
-    refused.add(folder);
-    postRepos(shared.repoSource.getRepos());
+    const outcome = await sideViews.switchWorktree(folder);
+    if (outcome === "switched") return;
+    if (outcome === "refused") refused.add(folder);
+    postRepos(shared.repoSource.getRepos(), folder);
+    if (outcome === "kept") postRepos(shared.repoSource.getRepos());
   };
   /** A listing that landed: the graph is told its repository's worktrees
    *  again when they changed. */

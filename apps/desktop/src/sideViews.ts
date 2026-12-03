@@ -129,8 +129,9 @@ export type SideViewsDeps = {
     /** Why `entry` is not a working tree to switch to now, or null when it
      *  is (core's `worktreeUnusable`). */
     unusable(entry: WorktreeEntry): Promise<WorktreeUnusable | null>;
-    /** Switch the Tab to the worktree at `path`, one of the repository's. */
-    switchTo(path: string): void;
+    /** Switch the Tab to the worktree at `path`, one of the repository's;
+     *  settles on whether it did: a busy Tab may be kept where it is. */
+    switchTo(path: string): Promise<boolean>;
     /** Show the folder at `path` in the system's file manager. */
     reveal(path: string): void;
     /** Told each listing that landed: what the Tab may switch to. */
@@ -157,10 +158,11 @@ export type SideViews = {
   pageLoading(): void;
   /** Switch the Tab to the worktree at `path`, as choosing it in the
    *  Worktrees view does — the graph asked, with a `selectRepo` for it. Only
-   *  a worktree this view listed last; anything else does nothing. True
-   *  once the Tab was asked to switch; false when it was not — its own
-   *  worktree, one not listed, or one refused, which is said. */
-  switchWorktree(path: string): Promise<boolean>;
+   *  a worktree this view listed last; anything else does nothing.
+   *  "switched" once the Tab has; "kept" when the Tab stayed where it was,
+   *  busy; "refused" when it was never asked — its own worktree, one not
+   *  listed, or one that cannot be switched to, which is said. */
+  switchWorktree(path: string): Promise<WorktreeSwitch>;
   /** Show All for `requested` — the graph's filter chip, through the
    *  dispatch's `showAllBranches` hook (#399): the empty filter, for this
    *  repository and no other (`showAllRepo`). */
@@ -180,6 +182,9 @@ const fileRow = ({ name, dir, badge, diff }: StashFile): SideViewStashFile => ({
       ? diff.oldFilePath + " → " + diff.newFilePath
       : diff.newFilePath
 });
+
+/** What came of asking the Tab to switch to a worktree (`switchWorktree`). */
+export type WorktreeSwitch = "switched" | "kept" | "refused";
 
 /** A commit's SHA, as short as a row shows it. */
 const SHORT_SHA = 7;
@@ -498,15 +503,14 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
 
   /** Switch the Tab to `entry` — unless it is the Tab's own already, or is
    *  no working tree to show now, which is said, and nothing switches. */
-  const switchTo = async (entry: WorktreeEntry): Promise<boolean> => {
-    if (worktrees === null || entry.path === currentPath(worktrees)) return false;
+  const switchTo = async (entry: WorktreeEntry): Promise<WorktreeSwitch> => {
+    if (worktrees === null || entry.path === currentPath(worktrees)) return "refused";
     const why = await deps.worktrees.unusable(entry);
     if (why !== null) {
       void deps.stash.prompts.showError(l10n.t(CANNOT_SWITCH[why], entry.path));
-      return false;
+      return "refused";
     }
-    deps.worktrees.switchTo(entry.path);
-    return true;
+    return (await deps.worktrees.switchTo(entry.path)) ? "switched" : "kept";
   };
 
   const worktreeActions: Record<
@@ -742,7 +746,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     },
     switchWorktree: async (path) => {
       const entry = listedWorktree(path);
-      return entry !== null && (await switchTo(entry));
+      return entry === null ? "refused" : switchTo(entry);
     },
     showAll: (requested) => {
       if (showAllRepo(repo, requested) !== null) deps.filterStore.set(repo, []);
