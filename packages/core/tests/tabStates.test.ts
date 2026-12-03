@@ -113,11 +113,55 @@ describe("TabStates", () => {
     expect(new ExtensionState(store.open()).getLastActiveRepo()).toBe(a);
   });
 
+  it("keeps each Tab's repository beside its worktree (#506)", () => {
+    const store = storage();
+    const [main, linked] = [folder(), folder()];
+    const tabs = new TabStates(store.open());
+    const tab = tabs.newTab(linked, main);
+    const alone = tabs.newTab(main);
+    tabs.save([tab, alone], tab);
+
+    const restoring = new TabStates(store.open());
+    const restored = restoring.restore();
+    expect(restored.tabs.map((t) => t.getLastActiveRepo())).toEqual([linked, main]);
+    expect(restored.tabs.map((t) => restoring.repositoryOf(t))).toEqual([main, main]);
+
+    // Told its repository again, it is saved with it.
+    restoring.setRepository(restored.tabs[1], linked);
+    const again = new TabStates(store.open());
+    expect(again.restore().tabs.map((t) => again.repositoryOf(t))).toEqual([main, linked]);
+  });
+
+  it("reads the list as versions before #506 wrote it: one path per Tab, its own repository", () => {
+    const store = storage();
+    const [a, b] = [folder(), folder()];
+    void store.open().workspace.update("openTabs", { repos: [a, null, b], active: 2 });
+
+    const restoring = new TabStates(store.open());
+    const restored = restoring.restore();
+
+    expect(restored.tabs.map((t) => t.getPersistedRepoPath())).toEqual([a, null, b]);
+    expect(restored.tabs.map((t) => restoring.repositoryOf(t))).toEqual([a, null, b]);
+    expect(restored.active).toBe(restored.tabs[2]);
+    // Saved again, it is saved in the new form.
+    restoring.save(restored.tabs, restored.active);
+    expect(store.open().workspace.get("openTabs", null)).toEqual({
+      tabs: [
+        { repo: a, worktree: a },
+        { repo: null, worktree: null },
+        { repo: b, worktree: b }
+      ],
+      active: 2
+    });
+  });
+
   it("starts with no Tabs from storage that holds none, or something else", () => {
     const store = storage();
     expect(new TabStates(store.open()).restore()).toEqual({ tabs: [], active: null });
 
     void store.open().workspace.update("openTabs", { repos: "not a list", active: 0 });
+    expect(new TabStates(store.open()).restore()).toEqual({ tabs: [], active: null });
+    void store.open().workspace.update("openTabs", { tabs: "not a list", active: 0 });
     expect(new TabStates(store.open()).restore()).toEqual({ tabs: [], active: null });
   });
 });
