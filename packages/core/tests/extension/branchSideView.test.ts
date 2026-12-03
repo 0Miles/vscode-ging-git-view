@@ -27,6 +27,7 @@ function facts(overrides: Partial<BranchFactsResult> = {}): BranchFactsResult {
     merged: { matched: new Set(["done", "kept"]), hidable: new Set(["done"]) },
     inactive: { matched: new Set(["old"]), hidable: new Set(["old"]) },
     hidable: new Set(["done", "old"]),
+    checkedOutElsewhere: {},
     ...overrides
   };
 }
@@ -65,6 +66,14 @@ describe("sideViewBranchRoots", () => {
       (l) => l.branch === "kept"
     );
     expect(kept).toMatchObject({ isMerged: true, isHidable: false });
+  });
+
+  it("marks the branches other worktrees have checked out with that worktree's path", () => {
+    const rows = leaves(
+      sideViewBranchRoots(facts({ checkedOutElsewhere: { work: "/wt/work" } }), showBoth, [])
+    );
+    expect(rows.find((l) => l.branch === "work")?.otherWorktreePath).toBe("/wt/work");
+    expect(rows.find((l) => l.branch === "done")?.otherWorktreePath).toBeNull();
   });
 
   it("marks the cleanup candidates, which the branch filter does not exempt", () => {
@@ -109,6 +118,7 @@ const leaf = (branch: string, isHead = false): BranchTreeLeaf => ({
   isMerged: false,
   isInactive: false,
   isHidable: false,
+  otherWorktreePath: null,
   isCleanupCandidate: false
 });
 
@@ -182,5 +192,15 @@ describe("batchNoTargetsMessage", () => {
     ).toBe(
       "branchView.batch.noTargets dialog.batch.skippedCheckedOut|main dialog.batch.skippedRemote|origin/a, origin/b"
     );
+  });
+
+  it("names the branches other worktrees have checked out under their own reason", () => {
+    const l10n = { t: (key: string, ...args: unknown[]) => [key, ...args].join("|") };
+    expect(
+      batchNoTargetsMessage(l10n, [
+        { ref: "held", reason: "checkedOutElsewhere" },
+        { ref: "also", reason: "checkedOutElsewhere" }
+      ])
+    ).toBe("branchView.batch.noTargets dialog.batch.skippedCheckedOutElsewhere|held, also");
   });
 });

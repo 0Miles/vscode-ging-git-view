@@ -40,6 +40,9 @@ export type CleanupCandidatesInput = {
   redundant?: ReadonlySet<string>;
   /** "Always show" name/glob patterns. */
   patterns: readonly string[];
+  /** Local branch → the path of the other worktree that has it checked out,
+   *  as `branchFacts` reads it. Omitted, no branch counts as held. */
+  checkedOutElsewhere?: Readonly<Record<string, string>>;
 };
 
 export type CleanupCandidates = {
@@ -57,7 +60,7 @@ export type CleanupCandidates = {
 /**
  * Whether a branch is exempt from ever being proposed.
  *
- * Three reasons, and deliberately **not** the branch filter — that is the one
+ * The reasons below, and deliberately **not** the branch filter — that is the one
  * exemption `hidable` has and this does not. The filter often holds exactly the
  * branches about to be deleted (ADR-0008 notes the graph then previews them), so
  * honouring it here would hide the candidates from the dialog that exists to
@@ -65,6 +68,10 @@ export type CleanupCandidates = {
  */
 function isCleanupExempt(ref: string, input: CleanupCandidatesInput): boolean {
   if (ref === input.head) return true; // git can't delete the branch you're on
+  // Nor one another worktree has checked out (#507).
+  if (input.checkedOutElsewhere !== undefined && Object.hasOwn(input.checkedOutElsewhere, ref)) {
+    return true;
+  }
   if (input.defaultBranch !== null && defaultBranchAliases(input.defaultBranch).has(ref)) {
     return true; // the basis every verdict was measured against
   }

@@ -36,6 +36,11 @@ export type BranchTreeLeaf = {
    *  merged or inactive and not exempt. The view renders these dimmed, so the
    *  grey exactly predicts what pressing "hide" does (ADR-0003). */
   isHidable: boolean;
+  /** The path of another worktree that has this branch checked out, or null
+   *  when none does. Never this worktree's own: that is `isHead`. A batch
+   *  action that cannot run on a checked-out branch skips it as
+   *  `checkedOutElsewhere` (#507). */
+  otherWorktreePath: string | null;
   /** True when the cleanup dialog would propose this branch. Not the same set as
    *  `isHidable` — the exemptions differ by the branch filter — so a leaf can
    *  carry this without being dimmed. It gates the cleanup menu item only; the
@@ -102,7 +107,16 @@ export type BranchTreeMeta = {
   cleanupCandidates?: ReadonlySet<string>;
   /** ref → last commit time (unix seconds), for the age label. */
   dates: Readonly<Record<string, number>>;
+  /** Local branch → the path of the other worktree that has it checked out. */
+  checkedOutElsewhere?: Readonly<Record<string, string>>;
 };
+
+/** `record[key]` when `record` has it as its own: a branch named `toString`
+ *  or `constructor` must not read what every object inherits — a function,
+ *  which no structured clone (the desktop's IPC) can carry. */
+function ownValue<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | null {
+  return record !== undefined && Object.hasOwn(record, key) ? record[key] : null;
+}
 
 export function buildBranchTree(
   branches: readonly string[],
@@ -132,8 +146,9 @@ export function buildBranchTree(
       isMerged: meta?.merged?.has(branch) ?? false,
       isInactive: meta?.inactive?.has(branch) ?? false,
       isHidable: meta?.hidable?.has(branch) ?? false,
+      otherWorktreePath: isRemote ? null : ownValue(meta?.checkedOutElsewhere, branch),
       isCleanupCandidate: meta?.cleanupCandidates?.has(branch) ?? false,
-      lastActivitySec: meta?.dates?.[branch]
+      lastActivitySec: ownValue(meta?.dates, branch) ?? undefined
     });
   }
 

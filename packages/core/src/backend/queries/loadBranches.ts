@@ -4,6 +4,7 @@ import { isGitRepository } from "@ging/core/backend/utils/git";
 import { branchKeyFromRefname, parseRefnames } from "@ging/shared/backend/utils/branchRef";
 
 import { detectDefaultBranch } from "./defaultBranch";
+import { listWorktrees } from "./listWorktrees";
 
 type LoadBranchesInput = {
   showRemoteBranches: boolean;
@@ -18,6 +19,10 @@ type LoadBranchesInput = {
    *  Both the side-view and the graph request this — the side-view badges, dims
    *  and hides them, the graph dims their ref chips. */
   includeMerged?: boolean;
+  /** Also read which local branches other worktrees have checked out (one
+   *  extra `git worktree list`, alongside the reads above). The branch facts
+   *  request it: a batch action skips such a branch (#507). */
+  includeWorktrees?: boolean;
 };
 
 /** The raw branch data. The `filter` field of the `loadBranches` response is
@@ -39,6 +44,10 @@ export type LoadBranchesResult = {
   /** Refs whose tip is an ancestor of `defaultBranch`, keyed to match
    *  `branches`. Present only when `includeMerged` was requested. */
   mergedBranches?: string[];
+  /** Local branch → the path of the other worktree that has it checked out.
+   *  The checked-out branch here (`head`) is never in it. Present only when
+   *  `includeWorktrees` was requested; empty when the list could not be read. */
+  checkedOutElsewhere?: Record<string, string>;
 };
 
 /** The `refs/…` namespaces to scan, matching what the branch list contains. */
@@ -67,7 +76,15 @@ export async function loadBranches(
   git: SimpleGit,
   input: LoadBranchesInput
 ): Promise<LoadBranchesResult> {
-  const { showRemoteBranches, hard, currentRepo, gitPath, includeDates, includeMerged } = input;
+  const {
+    showRemoteBranches,
+    hard,
+    currentRepo,
+    gitPath,
+    includeDates,
+    includeMerged,
+    includeWorktrees
+  } = input;
 
   let branches: string[];
   let head: string | null;
@@ -124,7 +141,25 @@ export async function loadBranches(
     }
   };
 
-  const [, defaultBranch] = await Promise.all([readDates(), readDefaultBranch()]);
+  // `worktree list` rather than `for-each-ref`'s `%(worktreepath)`, which needs
+  // git 2.23; the list is also what a refused action is judged by
+  // (`worktreeHolding`), so the two never read the question differently.
+  // Our own worktree is the one with `head` checked out, so it is left out by
+  // name: no path has to be compared with another spelling of itself.
+  const readWorktrees = async () => {
+    if (!includeWorktrees || error) return;
+    // `fromEntries` defines each name as the object's own, so a branch named
+    // `__proto__` is a key like any other rather than a prototype assignment.
+    result.checkedOutElsewhere = Object.fromEntries(
+      (await listWorktrees(git)).flatMap((worktree) =>
+        worktree.branch !== null && worktree.branch !== head
+          ? [[worktree.branch, worktree.path]]
+          : []
+      )
+    );
+  };
+
+  const [, defaultBranch] = await Promise.all([readDates(), readDefaultBranch(), readWorktrees()]);
 
   if (defaultBranch !== null) {
     result.defaultBranch = defaultBranch;

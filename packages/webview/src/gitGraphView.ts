@@ -17,6 +17,7 @@ import type {
   BatchActionPayload,
   BatchActionRequest,
   BatchResultOf,
+  BranchCheckedOutElsewhere,
   BranchSearchEntry,
   BranchRedundancy,
   CommitOrdering,
@@ -1397,7 +1398,11 @@ class GitGraphView {
    *  fully merged, offer a force delete; otherwise refresh or show the error.
    *  `notFullyMerged` is classified by the host — `status` carries only git's
    *  primary error line, which does not say a force delete would work. */
-  public handleDeleteBranchResponse(status: string | null, notFullyMerged: boolean) {
+  public handleDeleteBranchResponse(
+    status: string | null,
+    notFullyMerged: boolean,
+    checkedOutElsewhere: BranchCheckedOutElsewhere | null
+  ) {
     const pending = this.pendingDeleteBranch;
     if (notFullyMerged && pending !== null) {
       // Bound at consent like every other confirmation ({@link confirmForRepo}),
@@ -1419,7 +1424,10 @@ class GitGraphView {
         )
       );
     } else {
-      refreshGraphOrDisplayError(status, l10n.unableToDeleteBranch);
+      refreshGraphOrDisplayError(
+        status,
+        withWorktreeHolding(l10n.unableToDeleteBranch, checkedOutElsewhere)
+      );
     }
   }
 
@@ -4989,6 +4997,7 @@ class GitGraphView {
       "<br>" +
       this.batchRefNames(targets) +
       note(l10n.dialogBatchSkippedCheckedOut, "checkedOut") +
+      note(l10n.dialogBatchSkippedCheckedOutElsewhere, "checkedOutElsewhere") +
       note(l10n.dialogBatchSkippedRemote, "remote")
     );
   }
@@ -9479,9 +9488,15 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
     return;
   }
   switch (msg.command) {
-    case "addTag":
     case "checkoutBranch":
     case "checkoutAndPullBranch":
+    case "moveBranch":
+      refreshGraphOrDisplayError(
+        msg.status,
+        withWorktreeHolding(l10n[ACTION_FAILURE[msg.command]], msg.checkedOutElsewhere)
+      );
+      break;
+    case "addTag":
     case "checkoutCommit":
     case "dropCommit":
     case "resetUncommittedChanges":
@@ -9498,7 +9513,6 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
     case "fastForwardBranch":
     case "mergeBranch":
     case "mergeCommit":
-    case "moveBranch":
     case "pullBranch":
     case "pushTag":
     case "renameBranch":
@@ -9603,7 +9617,7 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
       }
       break;
     case "deleteBranch":
-      gitGraph.handleDeleteBranchResponse(msg.status, msg.notFullyMerged);
+      gitGraph.handleDeleteBranchResponse(msg.status, msg.notFullyMerged, msg.checkedOutElsewhere);
       break;
     case "pushBranch":
       handlePushBranchResponse(msg.status, msg);
@@ -9754,7 +9768,10 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
  * `deleteBranch` and `pushBranch` are excluded because they do not belong
  * here: each reports a classification as well (`notFullyMerged`,
  * `remoteUpdatedSinceCheckout`) and has a response handler built on it. The
- * four stash actions stay in although {@link handleStashResponse} handles
+ * checkout and move actions stay in: their arm adds which worktree holds the
+ * branch, when the host found one ({@link withWorktreeHolding}), to the
+ * message here. The four stash actions stay in although
+ * {@link handleStashResponse} handles
  * them: it reports a failure with the message here unless the stash moved,
  * or an apply or pop was refused for conflicts already there or conflicted.
  * `fetch` is included though it is not an action — its response carries
@@ -9813,6 +9830,25 @@ function refreshGraphOrDisplayError(status: GitCommandStatus, errorMessage: stri
     // manual refresh. (Harmless for non-operation failures — state is unchanged.)
     raiseAnswerError(errorMessage, status, () => gitGraph.refresh(false));
   }
+}
+
+/** A failure header, followed — when the host found another worktree holding
+ *  the branch after git refused (#507) — by which worktree that is. The host
+ *  judged it from the worktree list, so git's line, kept beneath by the
+ *  caller, is never read for it. Shared by checkout, move and delete. */
+function withWorktreeHolding(
+  failure: string,
+  checkedOutElsewhere: BranchCheckedOutElsewhere | null
+): string {
+  if (checkedOutElsewhere === null) return failure;
+  return (
+    failure +
+    "<br>" +
+    fillTemplate(
+      l10n.dialogBranchCheckedOutElsewhere,
+      "<b>" + escapeHtml(checkedOutElsewhere.worktreePath) + "</b>"
+    )
+  );
 }
 
 /** Handle a stash action's response. The host's moved-stash refusal

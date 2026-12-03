@@ -36,3 +36,16 @@ status: accepted
 **第二個呼叫端:桌面版的 merge tool([conflictCommands.ts](../../packages/core/src/extension/conflictCommands.ts))。工具關掉之後,那個檔案還在不在 unmerged 路徑裡,就是「解決了沒有」。**
 
 `git mergetool` 的結束碼與輸出都不可靠:工具的結束碼由 `mergetool.<名稱>.trustExitCode` 決定信不信,不信的時候 git 看檔案有沒有被改過,再問一句「Was the merge successful [y/n]?」;桌面版把 stdin 關掉,這句讀到 EOF 就當成「否」。結束碼為 0 也不保證那個檔案已經 stage,為非 0 也不代表什麼都沒動。所以照這份 ADR:事後讀 `unmergedFiles`,檔案不在裡面就是解決了(git 在工具成功時自己 `git add`),還在就說工具已結束但檔案仍有衝突(不說「關了」,理由見 ADR-0027 的同日補記)。執行前同樣讀一次:檔案本來就不在衝突中時不執行,說它沒有衝突要解決。
+
+## 補記(2026-12-03,#507)
+
+**第三個呼叫端:分支的 checkout、move(`branch -f`)與 delete([branch.ts](../../packages/core/src/backend/actions/branch.ts) 的 `worktreeHolding`)。git 拒絕之後讀一次 `git worktree list`,那個分支如果由另一個 worktree checkout,就回報 `BranchCheckedOutElsewhere { worktreePath }`,兩個 host 用同一個 l10n 字串指名那個 worktree;否則照舊顯示 git 的那一行。**
+
+- **只在失敗之後讀,不在之前。** 成功的動作不多 spawn 任何 git;這裡沒有「本來就有、還是這次造成的」要分,不需要執行前那一次。
+- **git 的措辭不能用。** 這句拒絕在 git 2.40 與 2.5x 之間就寫得不一樣,開發機與 CI 的版本也不同。測試因此只比對 worktree 的路徑與錯誤的類型,不比對 git 的輸出。
+- **「這一個 worktree」用 HEAD 認,不用路徑。** 分支就是這裡 checkout 的那一個時不算「別的 worktree」;比路徑要先讓 git 與檔案系統的拼法一致(macOS 的 `/var` 與 `/private/var`、Windows 的短檔名),比 HEAD 不必。
+- **讀不到 worktree 列表時,沿用指令本身的錯誤。**
+- **批次動作在規劃時就排除這種分支**(`BatchSkipped.reason` 的 `checkedOutElsewhere`),依據是 branch facts 一起讀的同一份 worktree 列表;只有 head guard 擋下的動作(delete、fast-forward)會排除,push 與 copy name 不受影響。
+- **`checkout -b <新分支> <遠端分支>` 不判定。** 它建立新分支,失敗只可能是名字已被占用;那個分支在哪個 worktree checkout 與失敗無關,所以照舊顯示 git 的那一行。`-B` 與 checkout 既有分支才判定。
+- **清理對話框是另一個批次刪除來源(ADR-0017),同樣不提議別的 worktree checkout 中的分支**:候選的豁免和 checked-out 的那個一樣排除它們。
+- **watcher 看 `.git/worktrees/<名稱>/HEAD` 與該目錄的出現、消失**:別的 worktree 切換分支或被移除時只寫那裡,不看就會讓 branch facts 留著已經不成立的「別的 worktree checkout 中」,批次動作照它誤跳過。
