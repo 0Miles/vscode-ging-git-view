@@ -59,6 +59,7 @@ export function sideViewBranchRoots(
       dates: facts.dates,
       merged: facts.merged,
       inactive: facts.inactive,
+      checkedOutElsewhere: facts.checkedOutElsewhere,
       patterns: exemptPatterns
     }).candidates.map((c) => c.ref)
   );

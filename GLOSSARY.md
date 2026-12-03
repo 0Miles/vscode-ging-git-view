@@ -133,7 +133,7 @@ VS Code 從 TreeView 回報的原始選取集**含** folder 與 group 標題,因
 _Avoid_: 勾選, checked branches, 篩選器, selected refs
 
 **Action target**:
-某個動作實際會作用到的分支 —— **來源集合**扣掉該動作在 git 語意上不可能成立的成員(刪除扣掉 checked-out 的那個;fast-forward 扣掉遠端分支與 checked-out 的那個)。來源有二:**branch selection**,以及清理對話框裡被勾選的 **cleanup candidate**;後者的豁免已先排除 checked-out,所以那條路的扣除恆為空。扣掉了誰一律對使用者明講,不靜默略過。只有 git 執行後才知道的失敗(未完全合併、沒有 upstream)不在扣除範圍內,那些交給 git 報錯。
+某個動作實際會作用到的分支 —— **來源集合**扣掉該動作在 git 語意上不可能成立的成員(刪除扣掉 checked-out 的那個,以及別的 worktree checkout 中的分支;fast-forward 扣掉遠端分支、checked-out 的那個,以及別的 worktree checkout 中的分支)。來源有二:**branch selection**,以及清理對話框裡被勾選的 **cleanup candidate**;後者的豁免已先排除 checked-out 與別的 worktree checkout 中的分支,所以那條路的扣除恆為空。扣掉了誰一律對使用者明講,不靜默略過。只有 git 執行後才知道的失敗(未完全合併、沒有 upstream)不在扣除範圍內,那些交給 git 報錯。
 _Avoid_: 選取的分支, selected branches, 有效選取
 
 **Batch action**:

@@ -124,6 +124,33 @@ describe("resolveActionTargets with a branch checked out in another worktree", (
   });
 });
 
+// Branch names are keys into the worktree map: one spelled like a member of
+// every object (`constructor`, `toString`) is held by no worktree unless the
+// map says so itself.
+describe("resolveActionTargets with branches named like object members", () => {
+  const names = ["main", "constructor", "toString", "valueOf", "__proto__"];
+  const roots = buildGroupedBranchRoots(names, "main", {
+    merged: new Set(),
+    inactive: new Set(),
+    hidable: new Set(),
+    dates: {},
+    checkedOutElsewhere: {}
+  });
+
+  it("deletes them: no worktree holds them", () => {
+    const { targets, skipped } = resolveActionTargets(roots, names, "delete");
+    expect(targets.map((t) => t.branch).toSorted()).toEqual(
+      ["__proto__", "constructor", "toString", "valueOf"].toSorted()
+    );
+    expect(skipped.map((s) => [s.leaf.branch, s.reason])).toEqual([["main", "checkedOut"]]);
+    for (const t of targets) expect(t.otherWorktreePath, t.branch).toBeNull();
+  });
+
+  it("leaves a tree that crosses a structured clone, as the desktop's IPC does", () => {
+    expect(() => structuredClone(roots)).not.toThrow();
+  });
+});
+
 // The batch decision and the head guard both hosts run (ADR-0033): VS Code's
 // delegate and the desktop side view each carry out the plan, but neither
 // decides it.

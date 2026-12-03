@@ -483,6 +483,7 @@ export function registerMessageHandlers(
           dates: facts.dates,
           merged: facts.merged,
           inactive: facts.inactive,
+          checkedOutElsewhere: facts.checkedOutElsewhere,
           patterns: config.inactiveBranchAlwaysShow()
         }).candidates.map((c) => c.ref)
       });

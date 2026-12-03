@@ -46,3 +46,6 @@ status: accepted
 - **「這一個 worktree」用 HEAD 認,不用路徑。** 分支就是這裡 checkout 的那一個時不算「別的 worktree」;比路徑要先讓 git 與檔案系統的拼法一致(macOS 的 `/var` 與 `/private/var`、Windows 的短檔名),比 HEAD 不必。
 - **讀不到 worktree 列表時,沿用指令本身的錯誤。**
 - **批次動作在規劃時就排除這種分支**(`BatchSkipped.reason` 的 `checkedOutElsewhere`),依據是 branch facts 一起讀的同一份 worktree 列表;只有 head guard 擋下的動作(delete、fast-forward)會排除,push 與 copy name 不受影響。
+- **`checkout -b <新分支> <遠端分支>` 不判定。** 它建立新分支,失敗只可能是名字已被占用;那個分支在哪個 worktree checkout 與失敗無關,所以照舊顯示 git 的那一行。`-B` 與 checkout 既有分支才判定。
+- **清理對話框是另一個批次刪除來源(ADR-0017),同樣不提議別的 worktree checkout 中的分支**:候選的豁免和 checked-out 的那個一樣排除它們。
+- **watcher 看 `.git/worktrees/<名稱>/HEAD` 與該目錄的出現、消失**:別的 worktree 切換分支或被移除時只寫那裡,不看就會讓 branch facts 留著已經不成立的「別的 worktree checkout 中」,批次動作照它誤跳過。

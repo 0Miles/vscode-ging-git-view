@@ -148,13 +148,15 @@ export async function loadBranches(
   // name: no path has to be compared with another spelling of itself.
   const readWorktrees = async () => {
     if (!includeWorktrees || error) return;
-    const elsewhere: Record<string, string> = {};
-    for (const worktree of await listWorktrees(git)) {
-      if (worktree.branch !== null && worktree.branch !== head) {
-        elsewhere[worktree.branch] = worktree.path;
-      }
-    }
-    result.checkedOutElsewhere = elsewhere;
+    // `fromEntries` defines each name as the object's own, so a branch named
+    // `__proto__` is a key like any other rather than a prototype assignment.
+    result.checkedOutElsewhere = Object.fromEntries(
+      (await listWorktrees(git)).flatMap((worktree) =>
+        worktree.branch !== null && worktree.branch !== head
+          ? [[worktree.branch, worktree.path]]
+          : []
+      )
+    );
   };
 
   const [, defaultBranch] = await Promise.all([readDates(), readDefaultBranch(), readWorktrees()]);

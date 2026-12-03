@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { simpleGit } from "simple-git";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { createBranchCleanup } from "@ging/core/extension/branchCleanupService";
 import {
   type BranchFactsDeps,
   createBranchFacts,
@@ -132,6 +133,28 @@ describe("branchFacts over a real repo", () => {
     try {
       const result = await makeFacts().facts(repo);
       expect(result.checkedOutElsewhere).toEqual({ wip: linked });
+    } finally {
+      git(["worktree", "remove", "--force", linked], repo);
+      rmrf(root);
+    }
+  });
+
+  // The cleanup dialog is the other batch-delete source (ADR-0017): a merged
+  // branch a linked worktree holds is not proposed, so no run fails on it.
+  it("leaves a merged branch another worktree has checked out off the cleanup list", async () => {
+    const root = makeTempDir("ngg-wt-");
+    const linked = toRepoPath(path.join(root, "wt"));
+    git(["worktree", "add", linked, "done"], repo);
+    try {
+      const cleanup = createBranchCleanup({
+        branchFacts: makeFacts(),
+        gitClientFor: (r) => simpleGit(r),
+        resolveShowRemote: () => false,
+        resolveExemptPatterns: () => [],
+        dateType: () => "Author Date"
+      });
+      const { payload } = await cleanup.build(repo);
+      expect(payload.candidates.map((c) => c.ref)).toEqual(["keep"]);
     } finally {
       git(["worktree", "remove", "--force", linked], repo);
       rmrf(root);

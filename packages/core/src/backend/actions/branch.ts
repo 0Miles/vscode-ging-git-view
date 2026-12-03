@@ -461,13 +461,19 @@ export async function checkoutBranch(
   input: ActionPayload<"checkoutBranch">
 ): Promise<void> {
   const { branchName, remoteBranch } = input;
-  await judgedByWorktrees(git, branchName, () => {
-    if (remoteBranch === null) return git.checkout(branchName);
+  if (remoteBranch === null) {
+    await judgedByWorktrees(git, branchName, () => git.checkout(branchName));
+  } else if (input.force) {
     // -B resets an existing (divergent) local branch to the remote and checks it
     // out, discarding any local-only commits; it sets up tracking just like -b.
-    if (input.force) return git.raw(["checkout", "-B", branchName, remoteBranch]);
-    return git.checkoutBranch(branchName, remoteBranch);
-  });
+    await judgedByWorktrees(git, branchName, () =>
+      git.raw(["checkout", "-B", branchName, remoteBranch])
+    );
+  } else {
+    // -b makes a new branch, so it fails only on a name already taken: whoever
+    // has that branch checked out is beside the point, and not judged.
+    await git.checkoutBranch(branchName, remoteBranch);
+  }
 }
 
 /** Check out an existing local branch and pull the remote branch into it. Unlike

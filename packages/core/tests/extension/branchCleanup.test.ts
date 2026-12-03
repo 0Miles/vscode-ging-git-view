@@ -191,4 +191,22 @@ describe("resolveCleanupCandidates", () => {
     // Nothing to compare against, so the deep check has nothing it could ask.
     expect(result.scannable).toEqual([]);
   });
+
+  // git refuses to delete a branch another worktree has checked out, just as
+  // it refuses the one checked out here (#507): proposing it would only put a
+  // failed row in the summary.
+  it("never proposes a branch another worktree has checked out", () => {
+    const result = resolveCleanupCandidates({
+      branches: ["main", "held", "done"],
+      head: "main",
+      defaultBranch: "main",
+      dates: {},
+      merged: classified(["held", "done"]),
+      inactive: nothing,
+      checkedOutElsewhere: { held: "/work/held" },
+      patterns: []
+    });
+    expect(result.candidates.map((c) => c.ref)).toEqual(["done"]);
+    expect(result.scannable).not.toContain("held");
+  });
 });

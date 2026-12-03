@@ -111,6 +111,13 @@ export type BranchTreeMeta = {
   checkedOutElsewhere?: Readonly<Record<string, string>>;
 };
 
+/** `record[key]` when `record` has it as its own: a branch named `toString`
+ *  or `constructor` must not read what every object inherits — a function,
+ *  which no structured clone (the desktop's IPC) can carry. */
+function ownValue<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | null {
+  return record !== undefined && Object.hasOwn(record, key) ? record[key] : null;
+}
+
 export function buildBranchTree(
   branches: readonly string[],
   head: string | null,
@@ -139,9 +146,9 @@ export function buildBranchTree(
       isMerged: meta?.merged?.has(branch) ?? false,
       isInactive: meta?.inactive?.has(branch) ?? false,
       isHidable: meta?.hidable?.has(branch) ?? false,
-      otherWorktreePath: (!isRemote && meta?.checkedOutElsewhere?.[branch]) || null,
+      otherWorktreePath: isRemote ? null : ownValue(meta?.checkedOutElsewhere, branch),
       isCleanupCandidate: meta?.cleanupCandidates?.has(branch) ?? false,
-      lastActivitySec: meta?.dates?.[branch]
+      lastActivitySec: ownValue(meta?.dates, branch) ?? undefined
     });
   }
 

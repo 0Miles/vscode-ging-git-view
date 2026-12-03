@@ -76,6 +76,13 @@ describe("a checkout, move or delete of a branch another worktree has checked ou
     expect(rev(repo, "HEAD"), "nothing was checked out").toBe(rev(repo, "main"));
   });
 
+  it("checkout -B (reset to the remote branch) fails naming that worktree", async () => {
+    const error = await rejection(
+      checkoutBranch(simpleGit(repo), { branchName: "taken", remoteBranch: "free", force: true })
+    );
+    expect(reported(error)).toEqual({ worktreePath: elsewhere });
+  });
+
   it("checkout and pull fails at the checkout naming that worktree, and pulls nothing", async () => {
     const error = await rejection(
       checkoutAndPullBranch(simpleGit(repo), {
@@ -148,6 +155,15 @@ describe("a checkout, move or delete that fails for any other reason", () => {
     );
     expect(reported(error)).toBeNull();
     expect(formatGitError(error)).toBe(formatGitError(direct));
+  });
+
+  // `checkout -b` makes a new branch: it fails only because the name is taken,
+  // whoever has it checked out — so that is not blamed on the worktree.
+  it("never names a worktree when creating a branch whose name another worktree holds", async () => {
+    const error = await rejection(
+      checkoutBranch(simpleGit(repo), { branchName: "taken", remoteBranch: "free", force: false })
+    );
+    expect(reported(error)).toBeNull();
   });
 
   // The branch is this worktree's own: `checkout -b` refuses it as existing.
