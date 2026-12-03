@@ -1641,9 +1641,9 @@ class GitGraphView {
       // item is offered, so a stale set has nothing to flash and self-corrects
       // on the next load.
       this.cleanupCandidateRefs = new Set(cleanupCandidates.map(displayRef));
+      const worktreesUnchanged = recordsEqual(this.checkedOutElsewhere, checkedOutElsewhere);
       const dimmedUnchanged =
-        arraysEqual(this.dimmedBranches, dimmedBranches, (a, b) => a === b) &&
-        recordsEqual(this.checkedOutElsewhere, checkedOutElsewhere);
+        arraysEqual(this.dimmedBranches, dimmedBranches, (a, b) => a === b) && worktreesUnchanged;
       const branchesUnchanged =
         arraysEqual(this.gitBranches, branchOptions, (a, b) => a === b) &&
         this.gitBranchHead === branchHead;
@@ -1661,6 +1661,12 @@ class GitGraphView {
       this.setCurrentBranches(filter);
       this.saveState();
       changes = true;
+      // A worktree added or removed elsewhere changes nothing but the map, and
+      // the soft reload git's watcher starts for it gets the same commits back,
+      // which {@link loadCommits} short-circuits without a redraw: the chips
+      // are redrawn here instead, as {@link loadRemotes} does (#508). A hard
+      // load needs none — its commits always redraw.
+      if (!hard && !worktreesUnchanged && this.commits.length > 0) this.render();
     } finally {
       // If the body threw and the callback throws too, the callback's
       // exception replaces the original one, and ADR-0016 reports only that

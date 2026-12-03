@@ -61,13 +61,16 @@ const chip = (name: string): HTMLElement =>
 const glyph = (name: string) =>
   chip(name).querySelector(":scope > svg path")!.getAttribute("d") ?? "";
 
-function load(checkedOutElsewhere?: Record<string, string>) {
+/** A load of the same branches and commits, the map as given. `hard: false`
+ *  is a watcher's refresh: the commits come back unchanged, so the redraw
+ *  they would bring does not come. */
+function load(checkedOutElsewhere?: Record<string, string>, hard = true) {
   receive({
     command: "loadBranches",
     token: 0,
     branches: BRANCHES,
     head: "main",
-    hard: true,
+    hard,
     isRepo: true,
     filter: [],
     ...(checkedOutElsewhere === undefined ? {} : { checkedOutElsewhere })
@@ -78,7 +81,7 @@ function load(checkedOutElsewhere?: Record<string, string>) {
     commits,
     head: "aaa111",
     moreCommitsAvailable: false,
-    hard: true
+    hard
   });
 }
 
@@ -122,5 +125,29 @@ describe("branch chips of branches other worktrees have checked out", () => {
     expect(chip("wip").hasAttribute("title")).toBe(false);
     load({ wip: "/repos/alpha-wip" });
     expect(glyph("wip")).toMatch(WORKTREE_GLYPH);
+  });
+
+  // A worktree added or removed elsewhere changes only the map: git's
+  // watcher refreshes softly, and the commits it reloads are the same.
+  it("redraws the chip on a soft refresh that only marks a branch as held elsewhere", () => {
+    load({});
+    expect(glyph("wip")).toMatch(BRANCH_GLYPH);
+    load({ wip: "/repos/alpha-wip" }, false);
+    expect(glyph("wip")).toMatch(WORKTREE_GLYPH);
+    expect(chip("wip").title).toBe("Checked out in another worktree: /repos/alpha-wip");
+  });
+
+  it("redraws the chip on a soft refresh that only frees a branch another worktree held", () => {
+    load({ wip: "/repos/alpha-wip" });
+    expect(glyph("wip")).toMatch(WORKTREE_GLYPH);
+    load({}, false);
+    expect(glyph("wip")).toMatch(BRANCH_GLYPH);
+    expect(chip("wip").hasAttribute("title")).toBe(false);
+  });
+
+  it("redraws the chip on a soft refresh that only moves the branch to another worktree", () => {
+    load({ wip: "/repos/alpha-wip" });
+    load({ wip: "/repos/alpha-other" }, false);
+    expect(chip("wip").title).toBe("Checked out in another worktree: /repos/alpha-other");
   });
 });
