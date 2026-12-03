@@ -1,0 +1,178 @@
+/* The desktop host's Worktrees side view (#506), under the Stash view: every
+ * worktree of the Tab's repository, the main one first — drawn with the repo
+ * icon, a linked one with VS Code's worktree icon, as VS Code's Source Control
+ * Repositories list draws them — its branch, or its commit when detached, and
+ * whether it is locked or prunable. The Tab's current worktree is marked.
+ *
+ * Choosing a row asks the host to switch the Tab to it: the host checks it is
+ * a working tree to show, says why when it is not, and opens the Tab's graph
+ * on it. A bare or prunable row is offered no switch. Every request names a
+ * row by the path the host listed, and the host acts only on one it listed
+ * last. */
+
+import { escapeHtml } from "@ging/webview/utils/html";
+import { svgIcons } from "@ging/webview/utils/icons";
+
+import type {
+  SideViewRequest,
+  SideViewStateMessage,
+  SideViewWorktree,
+  SideViewWorktreeAction
+} from "./protocol";
+import { isMenuKey, keyboardMenuEvent, redrawTree, rowOf, treeKeys } from "./tree";
+
+const worktreeKey = (path: string) => "worktree:" + path;
+
+/** A worktree's menu: Reveal in File Explorer — greyed out where git says
+ *  its folder is not there — and Copy Path. */
+export function worktreeMenu(
+  worktree: SideViewWorktree,
+  strings: SideViewStateMessage["strings"],
+  run: (action: SideViewWorktreeAction) => void
+): ContextMenuElement[] {
+  return [
+    {
+      title: escapeHtml(strings.revealWorktree),
+      icon: "openFolder",
+      disabled: worktree.prunable,
+      onClick: () => run("reveal")
+    },
+    { title: escapeHtml(strings.copyWorktreePath), icon: "copy", onClick: () => run("copyPath") }
+  ];
+}
+
+export type WorktreesView = {
+  /** The host's state of every view: this one's part of it. */
+  update(state: SideViewStateMessage): void;
+};
+
+/** Draw the Worktrees view in `view`, its section of the side views'
+ *  column. */
+export function createWorktreesView(
+  view: HTMLElement,
+  deps: {
+    post(message: SideViewRequest): void;
+    showContextMenu: (e: Event, items: ContextMenuElement[], source: HTMLElement) => void;
+  }
+): WorktreesView {
+  const body = view.querySelector<HTMLElement>(".sideViewBody")!;
+  const title = view.querySelector<HTMLElement>(".sideViewTitle")!;
+  let state: SideViewStateMessage | null = null;
+  /** The row holding the tree's tab stop, by key. */
+  let focusKey: string | null = null;
+  /** Whether the user opened or closed the view on this page: from then on
+   *  it stays as they left it, whatever the listing. */
+  let userToggled = false;
+
+  const worktrees = (): SideViewWorktree[] => state?.worktrees ?? [];
+  const worktreeOf = (path: string | undefined) =>
+    path === undefined ? undefined : worktrees().find((w) => w.path === path);
+
+  title.addEventListener("click", () => {
+    userToggled = true;
+  });
+
+  /** Open while the repository has a linked worktree — to go between it and
+   *  the main one — closed while it has the main one alone; until the user
+   *  says otherwise on this page. */
+  const applyDefaultOpen = () => {
+    if (userToggled || state?.worktrees === null || state === null) return;
+    const open = worktrees().length > 1;
+    view.classList.toggle("open", open);
+    title.setAttribute("aria-expanded", String(open));
+  };
+
+  const rowHtml = (w: SideViewWorktree): string => {
+    const key = worktreeKey(w.path);
+    const classes = ["sideViewRow", "worktree"];
+    if (w.current) classes.push("current");
+    if (!w.switchable) classes.push("dimmed");
+    const badges = [
+      ...(w.locked ? [strings().locked] : []),
+      ...(w.prunable ? [strings().prunable] : [])
+    ];
+    return `<div class="${classes.join(" ")}" role="treeitem" aria-level="1"${
+      w.current ? ' aria-current="true"' : ""
+    }${w.switchable ? "" : ' aria-disabled="true"'} tabindex="${key === focusKey ? 0 : -1}" data-key="${escapeHtml(key)}" data-path="${escapeHtml(w.path)}" title="${escapeHtml(w.tooltip)}" style="padding-left:8px"><span class="sideViewIcon">${
+      w.main ? svgIcons.repo : svgIcons.worktree
+    }</span><span class="sideViewLabel">${escapeHtml(w.label)}</span><span class="sideViewDescription">${escapeHtml(
+      [w.description, ...badges].join(" · ")
+    )}</span></div>`;
+  };
+
+  const strings = () => state!.strings;
+
+  const render = () => {
+    const listed = worktrees();
+    if (state === null || state.worktrees === null || listed.length === 0) {
+      body.innerHTML = "";
+      return;
+    }
+    const keys = listed.map((w) => worktreeKey(w.path));
+    if (focusKey === null || !keys.includes(focusKey)) {
+      focusKey = worktreeKey((listed.find((w) => w.current) ?? listed[0]).path);
+    }
+    redrawTree(body, listed.map(rowHtml).join(""), focusKey);
+  };
+
+  /** Ask the host to switch the Tab to `row`'s worktree: not the Tab's own,
+   *  nor one offered no switch. */
+  const activate = (row: HTMLElement) => {
+    focusKey = row.dataset.key!;
+    const w = worktreeOf(row.dataset.path);
+    if (w === undefined || w.current || !w.switchable) return;
+    deps.post({ command: "sideViewWorktree", action: "switch", path: w.path });
+  };
+
+  const openMenu = (e: Event, row: HTMLElement) => {
+    const w = worktreeOf(row.dataset.path);
+    if (w === undefined || state === null) return;
+    deps.showContextMenu(
+      e,
+      worktreeMenu(w, state.strings, (action) =>
+        deps.post({ command: "sideViewWorktree", action, path: w.path })
+      ),
+      row
+    );
+  };
+
+  body.addEventListener("click", (e) => {
+    const row = rowOf(e.target);
+    if (row !== null) activate(row);
+  });
+  body.addEventListener("contextmenu", (e) => {
+    const row = rowOf(e.target);
+    if (row === null) return;
+    e.preventDefault();
+    // Not on to the document, whose listener closes the menu just raised.
+    e.stopPropagation();
+    focusKey = row.dataset.key!;
+    openMenu(e, row);
+  });
+
+  treeKeys(
+    body,
+    (row, e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        activate(row);
+        return true;
+      }
+      if (isMenuKey(e)) {
+        openMenu(keyboardMenuEvent(), row);
+        return true;
+      }
+      return false;
+    },
+    (next) => {
+      focusKey = next.dataset.key!;
+    }
+  );
+
+  return {
+    update(next) {
+      state = next;
+      applyDefaultOpen();
+      render();
+    }
+  };
+}

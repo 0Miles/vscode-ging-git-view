@@ -2,7 +2,7 @@ import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { REPO_CHANGE_DEBOUNCE_MS } from "@ging/core/backend/utils/repoWatchPaths";
 import { createGraphInstance } from "@ging/desktop/graphInstance";
@@ -115,7 +115,13 @@ function setUp() {
 
   /** An instance on `repo`, as the main process opens one; `asked` is what its
    *  own prompts were asked. */
-  const open = (repo: string, picked: (root: string) => string | null = () => null) => {
+  const open = (
+    repo: string,
+    picked: (root: string) => string | null = () => null,
+    /** Whether its Tab switches when asked: false for a busy Tab kept
+     *  where it is. */
+    switches = true
+  ) => {
     const page = fakeWebview();
     const { ports, answers, calls } = fakePorts();
     shared.repoSource.addRepo(repo);
@@ -124,8 +130,14 @@ function setUp() {
     const sideViews: SideViewStateMessage[] = [];
     /** The diffs (#404) and files (#405) it handed its page. */
     const diffs: ViewerMessage[] = [];
+    /** The worktrees it asked its Tab to switch to (#506). */
+    const switched: string[] = [];
     const instance = createGraphInstance(shared, {
       repo,
+      switchWorktree: async (target) => {
+        switched.push(target);
+        return switches;
+      },
       channel: page.webview,
       prompts: ports.prompts,
       postSideView: (message) => {
@@ -140,7 +152,7 @@ function setUp() {
       pickFile: async (root) => picked(root)
     });
     instances.push(instance);
-    return { instance, answers, state, asked: calls, diffs, sideViews, ...page };
+    return { instance, answers, state, asked: calls, diffs, sideViews, switched, ...page };
   };
   return { shared, repos, open, logged, opened, revealed, copied };
 }
@@ -325,6 +337,22 @@ describe("a graph instance", () => {
     expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
   });
 
+  it("says nothing more in its page once disposed, not even what it was asked before (#506)", async () => {
+    const { repos, open } = setUp();
+    const page = open(repos[0]);
+    await page.receive({ command: "selectRepo", repo: repos[0] });
+    // Asked, and its Tab switched to another worktree before git answered:
+    // the next worktree's page is loaded in the same view.
+    const asked = page.receive({ command: "loadBranches", hard: true, token: 1 } as RequestMessage);
+    page.instance.dispose();
+    const before = page.posted.length;
+
+    await asked;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    expect(page.posted.slice(before)).toEqual([]);
+  });
+
   it("tells its page when the known repositories change, until it is disposed", () => {
     const { shared, repos, open } = setUp();
     const live = open(repos[0]);
@@ -359,6 +387,98 @@ describe("a graph instance", () => {
     // state: a known repository passes `setLastActiveRepo`'s rule.
     expect(page.state.getLastActiveRepo()).toBe(repos[0]);
     expect(logged).toContain(`tabs: the Tab on ${repos[0]} stays on it, not ${repos[1]}`);
+  });
+
+  it("shows its page its repository's worktrees, and switches its Tab for a selectRepo of one (#506)", async () => {
+    const { repos, open, logged } = setUp();
+    const main = repos[0];
+    const linked = `${main}-linked`;
+    git(["worktree", "add", linked, "-b", "linked"], main);
+    onTestFinished(() => rmrf(linked));
+    const page = open(main);
+    open(repos[1]);
+
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() =>
+      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked])
+    );
+
+    // Its own repository's worktrees, and no other repository.
+    expect(Object.keys(page.instance.pageViewState().repos)).toEqual([main, linked]);
+    expect(sentOf(page.posted, "loadRepos").at(-1)).toHaveProperty("repos", {
+      [main]: expect.anything(),
+      [linked]: { columnWidths: null }
+    });
+
+    await page.receive({ command: "selectRepo", repo: linked });
+    await page.receive({ command: "selectRepo", repo: repos[1] });
+
+    expect(page.switched).toEqual([linked]);
+    // Neither reached the dispatch: the Tab's own write is its Tab's to make.
+    expect(page.state.getLastActiveRepo()).toBe(main);
+    expect(logged).toContain(`tabs: the Tab on ${main} stays on it, not ${repos[1]}`);
+  });
+
+  it("puts its page back on its own worktree when one it asked for cannot be switched to, saying so once (#506)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const broken = `${main}-broken`;
+    git(["worktree", "add", broken, "-b", "broken"], main);
+    onTestFinished(() => rmrf(broken));
+    // Still listed by git, but no working tree any more: its .git leads nowhere.
+    // Replaced, not written over: Git for Windows hides a .git it writes
+    // (core.hideDotFiles), and Windows refuses to overwrite a hidden file.
+    const dotGit = path.join(broken, ".git");
+    fs.rmSync(dotGit);
+    fs.writeFileSync(dotGit, "gitdir: /nowhere/at/all\n");
+    const page = open(main);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() =>
+      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken])
+    );
+
+    // As the graph asks, having shown it as current (a CDV click into it).
+    await page.receive({ command: "selectRepo", repo: broken });
+    await page.receive({ command: "selectRepo", repo: broken });
+
+    expect(page.switched).toEqual([]);
+    expect(page.asked.filter((call) => call[0] === "showError")).toHaveLength(1);
+    const told = sentOf(page.posted, "loadRepos").at(-1);
+    expect(told).toMatchObject({ lastActiveRepo: main });
+    expect(Object.keys((told as { repos: object }).repos)).toEqual([main]);
+  });
+
+  it("puts its page back on its own worktree when its busy Tab is kept where it is, offering the worktree again (#506)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const linked = `${main}-linked`;
+    git(["worktree", "add", linked, "-b", "linked"], main);
+    onTestFinished(() => rmrf(linked));
+    const page = open(main, () => null, false);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() =>
+      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked])
+    );
+    const before = sentOf(page.posted, "loadRepos").length;
+
+    await page.receive({ command: "selectRepo", repo: linked });
+
+    expect(page.switched).toEqual([linked]);
+    // First without it, which puts a graph that shows it back on its own
+    // worktree; then with it again, for when the Tab is free.
+    const told = sentOf(page.posted, "loadRepos").slice(before) as unknown as {
+      repos: object;
+      lastActiveRepo: string;
+    }[];
+    expect(told.map((m) => [Object.keys(m.repos), m.lastActiveRepo])).toEqual([
+      [[main], main],
+      [[main, linked], main]
+    ]);
+    // The page, back on its own worktree, asks for it: nothing more is asked
+    // of the Tab.
+    await page.receive({ command: "selectRepo", repo: main });
+    expect(page.switched).toEqual([linked]);
+    expect(page.state.getLastActiveRepo()).toBe(main);
   });
 
   it("tells its page of a Repository Setting default the host wrote", async () => {

@@ -1259,6 +1259,16 @@ body.vscode-high-contrast #contextMenu {
   background-color: var(--vscode-menu-selectionBackground);
   color: var(--vscode-menu-selectionForeground);
 }
+/* An action that does not apply now: shown, greyed out, never highlighted as
+   one to choose. */
+#contextMenu li.contextMenuItem.disabled {
+  opacity: 0.5;
+}
+#contextMenu li.contextMenuItem.disabled:hover,
+#contextMenu li.contextMenuItem.disabled:focus {
+  background-color: transparent;
+  color: inherit;
+}
 /* Only keyboard focus draws the selection border; a pointer usually leaves
    :focus set without :focus-visible, and native menus stay borderless there. */
 #contextMenu li.contextMenuItem:focus-visible {

@@ -57,6 +57,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
+Codicons (https://github.com/microsoft/vscode-codicons)
+--------------------------------------------------------------------------------
+
+Icon artwork embedded as inline SVG in packages/webview/src/utils/icons.ts is
+taken from Visual Studio Code's Codicons (@vscode/codicons), unmodified. The
+icons used are:
+
+- worktree (src/icons/worktree.svg)
+
+Copyright (c) Microsoft Corporation.
+
+The icon artwork is licensed under the Creative Commons Attribution 4.0
+International License (CC BY 4.0): https://creativecommons.org/licenses/by/4.0/
+
+--------------------------------------------------------------------------------
 Visual Studio Code (https://github.com/microsoft/vscode)
 --------------------------------------------------------------------------------
 

@@ -1,6 +1,10 @@
-/* One webview instance of the desktop host: a graph on one repository, with a
- * dispatch, ports and git client of its own over the services every instance
- * shares (sharedServices.ts). Each Tab opens one (#388, #393). */
+/* One webview instance of the desktop host: a graph on one worktree of its
+ * Tab's repository, with a dispatch, ports and git client of its own over the
+ * services every instance shares (sharedServices.ts). Each Tab opens one
+ * (#388, #393), and a new one each time it switches to another of its
+ * repository's worktrees (#506). */
+
+import path from "node:path";
 
 import { type GitClient, gitClientFactory } from "@ging/core/backend/gitClient";
 import { type NetworkGit, stoppableNetworkCommands } from "@ging/core/backend/gitRun";
@@ -19,6 +23,7 @@ import { createReflogCommand } from "@ging/core/extension/reflogCommand";
 import { createRemoteCommands } from "@ging/core/extension/remoteCommands";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { createRunRepoMutation } from "@ging/core/extension/repoMutation";
+import { loadWorktrees, worktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import { SequenceEditorManager } from "@ging/core/extension/sequenceEditor/sequenceEditorManager";
 import { type WebviewChannel, webviewBridgeFactory } from "@ging/core/extension/webviewBridge";
 import { createWorkingTreeService } from "@ging/core/extension/workingTreeService";
@@ -26,6 +31,7 @@ import type { Prompts, RepoSource } from "@ging/core/host/ports";
 import { createShowDiff, createShowFile, type ShowFile } from "@ging/desktop/diffViewer";
 import { createDesktopOpener } from "@ging/desktop/ports/opener";
 import { createDesktopWatcher, watchOneOnDisk } from "@ging/desktop/ports/watcher";
+import type { WorktreeEntry } from "@ging/shared/backend/types";
 import type {
   GitGraphViewState,
   GitRepoSet,
@@ -64,8 +70,14 @@ import { answerWorkingTree, workingTreeStrings } from "./workingTree";
 import { createWorkingTreeDiffs } from "./workingTreeDiff";
 
 type GraphInstanceOptions = {
-  /** The repository it opens on, already checked (`repoToOpen`). */
+  /** The worktree it opens on, already checked (`repoToOpen`): its Tab's
+   *  current worktree. */
   repo: string;
+  /** Switch its Tab to another worktree of the repository, `path` one this
+   *  instance listed (#506): the Tab disposes of this instance and opens
+   *  another on it. Settles on whether it did: a busy Tab may be kept where
+   *  it is. */
+  switchWorktree: (path: string) => Promise<boolean>;
   /** Its page. */
   channel: WebviewChannel;
   /** Asks in its own page: a prompt git raises comes back here. */
@@ -104,6 +116,9 @@ export type GraphInstance = {
   /** Show a file read-only in its page, over its graph (#405), as the
    *  `Opener`'s File at Revision does, offered to be blamed (#409). */
   showFile: ShowFile;
+  /** A git it started is still out on the network (a fetch, a push): what
+   *  disposing of it now would stop (#506). */
+  busy(): boolean;
   dispose(): void;
 };
 
@@ -137,20 +152,44 @@ export function createGraphInstance(
   shared: SharedServices,
   {
     repo,
-    channel: page,
+    switchWorktree,
+    channel: pageChannel,
     prompts,
-    postSideView,
+    postSideView: postSideViewToPage,
     extensionState,
     revealSetting,
-    postDiff,
+    postDiff: postDiffToPage,
     pickFile
   }: GraphInstanceOptions
 ): GraphInstance {
   const { config, l10n, logger, branchFacts, avatarManager } = shared;
 
-  // And should the page still ask for another — it was shown none, but a
-  // page is not to be taken at its word — the dispatch never hears it: the
-  // Tab would end up on a repository another Tab may have open.
+  // Aborted when it is disposed of — its Tab closed, the app quitting (#450),
+  // or its Tab switched to another worktree (#506): the git its fetches and
+  // pushes started is sent a kill, best-effort (ADR-0028), none starts after,
+  // and nothing more is said in its page. Its own, so another Tab's git runs
+  // on.
+  const disposed = new AbortController();
+  // Its page, silent once it is disposed of: a switch loads the next
+  // worktree's page in the same view (#506), and an answer of this one's
+  // still under way — its branches, its commits — would be taken there as
+  // that worktree's (a fresh page's tokens start over).
+  const page: WebviewChannel = {
+    postMessage: (message) =>
+      disposed.signal.aborted ? Promise.resolve(false) : pageChannel.postMessage(message),
+    onDidReceiveMessage: (listener) => pageChannel.onDidReceiveMessage(listener)
+  };
+  const postSideView = (message: SideViewMessage) => {
+    if (!disposed.signal.aborted) postSideViewToPage(message);
+  };
+  const postDiff = (message: ViewerMessage) => !disposed.signal.aborted && postDiffToPage(message);
+
+  // And should the page ask for another repository — it was shown only its
+  // own repository's worktrees, but a page is not to be taken at its word —
+  // the dispatch never hears it: the Tab would end up on a repository another
+  // Tab may have open, or on a worktree its watcher, side views and working
+  // tree panel are not on. One of its own repository's worktrees, as listed,
+  // switches the Tab to it, as choosing it in the Worktrees view does (#506).
   // The working tree panel's requests are not the graph's: answered here, by
   // core's working tree service, and never handed to the dispatch (ADR-0031).
   // The banner's Mark Resolved is the graph's, asked about first (#410).
@@ -172,9 +211,14 @@ export function createGraphInstance(
         if (isFileBlameRequest(posted)) return fileBlame.receive(posted);
         if (message.command === "markResolved") return markResolvedAsked(message, listener);
         if (message.command === "selectRepo" && message.repo !== repo) {
-          if (message.repo) {
-            logger.log(`tabs: the Tab on ${repo} stays on it, not ${message.repo}`);
+          if (!message.repo) return;
+          if (switchable(message.repo)) {
+            logger.log(
+              `tabs: the page on ${repo} asked for ${message.repo}, a worktree of its own`
+            );
+            return switchAsked(message.repo);
           }
+          logger.log(`tabs: the Tab on ${repo} stays on it, not ${message.repo}`);
           return;
         }
         return listener(message);
@@ -186,16 +230,17 @@ export function createGraphInstance(
   const askpass = shared.askpass.route(prompts);
   const sequenceEditor = new SequenceEditorManager(shared.helperDir);
   const gitEnv = { ...askpass.env, ...sequenceEditor.getEnv() };
-  // Aborted when it is disposed of — its Tab closed, the app quitting (#450):
-  // the git its fetches and pushes started is sent a kill, best-effort
-  // (ADR-0028), none starts after, and nothing more is said in its page. Its
-  // own, so another Tab's git runs on.
-  const disposed = new AbortController();
+  /** Its gits out on the network now. */
+  let networkRuns = 0;
   const networkGit: NetworkGit = {
     gitPath: shared.gitPath,
     gitEnv,
     signal: disposed.signal,
-    onAborted: (exited) => shared.stoppingGits.add(exited)
+    onAborted: (exited) => shared.stoppingGits.add(exited),
+    onRun: (ended) => {
+      networkRuns++;
+      void ended.finally(() => networkRuns--);
+    }
   };
   const ownClient = gitClientFactory(repo, shared.gitPath(), undefined, gitEnv);
   // The dispatch's: the graph's Fetch button and its pushes reach git through
@@ -358,13 +403,31 @@ export function createGraphInstance(
   };
 
   // A Tab is one repository, and a repository is open in at most one Tab
-  // (GLOSSARY.md; `branchFilterStore` counts on it). So the graph is shown
-  // its own repository alone out of the known set — no other to boot on when
-  // its own leaves the set, as `pickBootRepo` would fall back to; none in a
-  // repo dropdown; no sub-repository to switch to (#155) — and the known set
-  // itself stays the app's.
-  const own = (repos: GitRepoSet): GitRepoSet =>
-    Object.hasOwn(repos, repo) ? { [repo]: repos[repo] } : {};
+  // (GLOSSARY.md; `branchFilterStore` counts on it, with a working tree shown
+  // by at most one Tab). So the graph is shown its own repository's worktrees
+  // alone out of the known set — those the Worktrees view listed last that it
+  // could switch to, its own first among them (#506) — no other repository to
+  // boot on when its own leaves the set, as `pickBootRepo` would fall back
+  // to; none in a repo dropdown; no other repository to switch to (#155) —
+  // and the known set itself stays the app's. A worktree of its own not yet
+  // known is shown with the state a repository starts with.
+  /** The worktrees of its repository as last listed. */
+  let listedWorktrees: readonly WorktreeEntry[] = [];
+  /** Worktrees its page asked for that its Tab refused to switch to: not
+   *  offered to the graph again, which would ask for them again (#506). */
+  const refused = new Set<string>();
+  const switchable = (folder: string) =>
+    !refused.has(folder) &&
+    listedWorktrees.some((entry) => entry.path === folder && !entry.bare && !entry.prunable);
+  const own = (repos: GitRepoSet): GitRepoSet => {
+    const shown: GitRepoSet = Object.hasOwn(repos, repo) ? { [repo]: repos[repo] } : {};
+    if (shown[repo] === undefined) return shown;
+    for (const entry of listedWorktrees) {
+      if (entry.path === repo || !switchable(entry.path)) continue;
+      shown[entry.path] = repos[entry.path] ?? { columnWidths: null };
+    }
+    return shown;
+  };
   const known = () => Object.hasOwn(shared.repoSource.getRepos(), repo);
   // Its side views draw themselves from three fields of its repository's
   // state, and more than one thing writes them: their own toggles, and the
@@ -405,13 +468,37 @@ export function createGraphInstance(
     updateRepoState: (target, patch) =>
       written(target, () => shared.repoSource.updateRepoState(target, patch))
   };
-  const reposChanged = shared.repoSource.onDidChangeRepos((repos) => {
+  /** Tell the graph its repository's worktrees, `leaving` out — which puts
+   *  a graph that shows it as current back on its own worktree. */
+  const postRepos = (repos: GitRepoSet, leaving: string | null = null) =>
     void bridge.post({
       command: "loadRepos",
-      repos: own(repos),
+      repos: Object.fromEntries(Object.entries(own(repos)).filter(([shown]) => shown !== leaving)),
       lastActiveRepo: repoSource.getBootRepo()
     });
-  });
+  const reposChanged = shared.repoSource.onDidChangeRepos(postRepos);
+  /** The page's graph asked for `folder`, a worktree of its own, having
+   *  already shown it as current (`switchToRepo`): the Tab switches to it;
+   *  or — refused, and said why — the graph is put back on its own worktree
+   *  and offered `folder` no more; or — kept where it is, the user would not
+   *  stop what it was doing — the graph is put back on its own worktree and
+   *  offered `folder` again, for when it is free. */
+  const switchAsked = async (folder: string): Promise<void> => {
+    const outcome = await sideViews.switchWorktree(folder);
+    if (outcome === "switched") return;
+    if (outcome === "refused") refused.add(folder);
+    postRepos(shared.repoSource.getRepos(), folder);
+    if (outcome === "kept") postRepos(shared.repoSource.getRepos());
+  };
+  /** A listing that landed: the graph is told its repository's worktrees
+   *  again when they changed. */
+  const worktreesListed = (entries: readonly WorktreeEntry[]) => {
+    const paths = (list: readonly WorktreeEntry[]) =>
+      JSON.stringify(list.filter((e) => switchable(e.path)).map((e) => e.path));
+    const before = paths(listedWorktrees);
+    listedWorktrees = entries;
+    if (paths(entries) !== before) postRepos(shared.repoSource.getRepos());
+  };
 
   // Its own, so what it says is said in this instance's window.
   const notifier = { prompts, l10n, logger };
@@ -501,6 +588,15 @@ export function createGraphInstance(
       watch: watchOneOnDisk(logger.logError)
     },
     openCommitDiff: (request) => opener.openCommitDiff(request),
+    // Its own repository's worktrees (#506): listed through core, and
+    // switched to by its Tab, which opens another instance on the one chosen.
+    worktrees: {
+      list: () => loadWorktrees(gitClients.gitClientFor(repo)),
+      unusable: (entry) => worktreeUnusable(entry, repo, shared.gitPath()),
+      switchTo: switchWorktree,
+      reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
+      listed: worktreesListed
+    },
     formatDate: (unixSec) => new Date(unixSec * 1000).toLocaleString(),
     logger,
     nowMs: () => Date.now()
@@ -564,6 +660,7 @@ export function createGraphInstance(
       sideViews.settingChanged();
     },
     showFile,
+    busy: () => networkRuns > 0,
     commands,
     sideView: (message) => sideViews.receive(message),
     dispose: () => {

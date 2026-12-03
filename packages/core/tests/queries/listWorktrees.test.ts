@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { listWorktrees, parseWorktreeList } from "@ging/core/backend/queries/listWorktrees";
 
-import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+import { git, makeRepo, makeTempDir, rev, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
 // `makeTempDir` (behind `makeRepo` too) spells the temp paths the way git reports them;
 // `toRepoPath` covers the separators, since git reports "/" even on Windows.
@@ -53,13 +53,51 @@ describe("listWorktrees (real git)", () => {
     expect(entries[0]).toMatchObject({ path: soloRepo, branch: "main" });
   });
 
-  it("returns [] when the command fails (directory is not a git repo)", async () => {
-    expect(await listWorktrees(simpleGit(notARepo))).toEqual([]);
+  it("throws when the command fails (directory is not a git repo), for the caller to catch", async () => {
+    await expect(listWorktrees(simpleGit(notARepo))).rejects.toThrow();
+  });
+
+  it("reads a lock's reason, and a worktree whose folder has gone as prunable", async () => {
+    const lockedWt = `${repo}-wt-locked`;
+    const goneWt = `${repo}-wt-gone`;
+    git(["worktree", "add", "--detach", lockedWt], repo);
+    git(["worktree", "lock", "--reason", "on a USB disk", lockedWt], repo);
+    git(["worktree", "add", "--detach", goneWt], repo);
+    rmrf(goneWt);
+    try {
+      const byPath = new Map((await listWorktrees(simpleGit(repo))).map((e) => [e.path, e]));
+
+      expect(byPath.get(lockedWt)).toMatchObject({
+        locked: true,
+        lockedReason: "on a USB disk",
+        prunable: false
+      });
+      expect(byPath.get(goneWt)).toMatchObject({
+        prunable: true,
+        prunableReason: expect.any(String)
+      });
+      expect(byPath.get(repo)!.head).toBe(rev(repo, "HEAD"));
+    } finally {
+      git(["worktree", "unlock", lockedWt], repo);
+      git(["worktree", "remove", "--force", lockedWt], repo);
+      git(["worktree", "prune"], repo);
+    }
   });
 });
 
+/** An entry as `parseWorktreeList` reads one with nothing more said of it. */
+const plain = {
+  branch: null,
+  detached: false,
+  bare: false,
+  locked: false,
+  lockedReason: null,
+  prunable: false,
+  prunableReason: null
+};
+
 describe("parseWorktreeList", () => {
-  it("parses branch, detached, bare and locked flags", () => {
+  it("parses branch, HEAD, detached, bare and locked flags", () => {
     const stdout =
       "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n" +
       "worktree /repo-detached\nHEAD bbb\ndetached\n\n" +
@@ -67,10 +105,76 @@ describe("parseWorktreeList", () => {
       "worktree /bare-repo\nbare\n\n";
 
     expect(parseWorktreeList(stdout)).toEqual([
-      { path: "/repo", branch: "main", detached: false, bare: false, locked: false },
-      { path: "/repo-detached", branch: null, detached: true, bare: false, locked: false },
-      { path: "/repo-locked", branch: "feat/y", detached: false, bare: false, locked: true },
-      { path: "/bare-repo", branch: null, detached: false, bare: true, locked: false }
+      { ...plain, path: "/repo", head: "aaa", branch: "main" },
+      { ...plain, path: "/repo-detached", head: "bbb", detached: true },
+      {
+        ...plain,
+        path: "/repo-locked",
+        head: "ccc",
+        branch: "feat/y",
+        locked: true,
+        lockedReason: "on removable media"
+      },
+      { ...plain, path: "/bare-repo", head: null, bare: true }
+    ]);
+  });
+
+  it("reads locked and prunable with and without a reason", () => {
+    const stdout =
+      "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n" +
+      "worktree /locked-bare\nHEAD bbb\nbranch refs/heads/a\nlocked\n\n" +
+      "worktree /locked-why\nHEAD ccc\nbranch refs/heads/b\nlocked reason why is locked\n\n" +
+      "worktree /prunable-bare\nHEAD ddd\ndetached\nprunable\n\n" +
+      "worktree /prunable-why\nHEAD eee\ndetached\nprunable gitdir file points to non-existent location\n\n";
+
+    expect(parseWorktreeList(stdout).slice(1)).toEqual([
+      { ...plain, path: "/locked-bare", head: "bbb", branch: "a", locked: true },
+      {
+        ...plain,
+        path: "/locked-why",
+        head: "ccc",
+        branch: "b",
+        locked: true,
+        lockedReason: "reason why is locked"
+      },
+      { ...plain, path: "/prunable-bare", head: "ddd", detached: true, prunable: true },
+      {
+        ...plain,
+        path: "/prunable-why",
+        head: "eee",
+        detached: true,
+        prunable: true,
+        prunableReason: "gitdir file points to non-existent location"
+      }
+    ]);
+  });
+
+  it("reads a bare main worktree followed by its linked worktrees", () => {
+    const stdout =
+      "worktree /srv/project.git\nbare\n\n" +
+      "worktree /work/feature\nHEAD 1234567890abcdef1234567890abcdef12345678\nbranch refs/heads/feature\n\n" +
+      "worktree /work/detached\nHEAD fedcba0987654321fedcba0987654321fedcba09\ndetached\n\n";
+
+    expect(parseWorktreeList(stdout)).toEqual([
+      { ...plain, path: "/srv/project.git", head: null, bare: true },
+      {
+        ...plain,
+        path: "/work/feature",
+        head: "1234567890abcdef1234567890abcdef12345678",
+        branch: "feature"
+      },
+      {
+        ...plain,
+        path: "/work/detached",
+        head: "fedcba0987654321fedcba0987654321fedcba09",
+        detached: true
+      }
+    ]);
+  });
+
+  it("reads CRLF output as LF output", () => {
+    expect(parseWorktreeList("worktree C:/repo\r\nHEAD aaa\r\nlocked\r\n\r\n")).toEqual([
+      { ...plain, path: "C:/repo", head: "aaa", locked: true }
     ]);
   });
 

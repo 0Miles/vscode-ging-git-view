@@ -83,6 +83,9 @@ declare global {
      * toggling menus (column visibility, commit ordering) carry no icons.
      */
     checked?: boolean;
+    /** Shown but greyed out, and does nothing when chosen: an action that
+     *  does not apply to this target now, said so in place (#506). */
+    disabled?: boolean;
   }
 
   type ContextMenuElement = ContextMenuItem | null;
