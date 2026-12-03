@@ -69,6 +69,8 @@ const STRINGS = Object.fromEntries(
     "worktrees",
     "revealWorktree",
     "copyWorktreePath",
+    "openWorktreeInNewTab",
+    "alreadyInThisTab",
     "locked",
     "prunable"
   ].map((key) => [key, `<${key}>`])
@@ -92,6 +94,7 @@ const WORKTREES: SideViewWorktree[] = [
     locked: false,
     prunable: false,
     switchable: true,
+    elsewhere: false,
     tooltip: "main tooltip"
   },
   {
@@ -103,6 +106,7 @@ const WORKTREES: SideViewWorktree[] = [
     locked: true,
     prunable: false,
     switchable: true,
+    elsewhere: false,
     tooltip: "feature tooltip"
   },
   {
@@ -114,6 +118,7 @@ const WORKTREES: SideViewWorktree[] = [
     locked: false,
     prunable: true,
     switchable: false,
+    elsewhere: false,
     tooltip: "gone tooltip"
   }
 ];
@@ -152,6 +157,7 @@ function state(
       : [],
     stashes: STASHES,
     worktrees: WORKTREES,
+    worktreesShown: true,
     cmv: DEFAULT_CONTEXT_MENU_ACTIONS_VISIBILITY,
     strings: STRINGS,
     ...more
@@ -177,6 +183,9 @@ const row = (ref: string) => {
 /** A button on the Branches view's heading. */
 const branchesAction = (action: string) =>
   document.querySelector<HTMLElement>(`#branchesView .sideViewActions [data-action="${action}"]`);
+
+/** The first item of the menu up now. */
+const openItem = () => document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem")[0];
 
 /** The Worktrees view's section (#506). */
 const worktreesSection = () => document.getElementById("worktreesView")!;
@@ -573,8 +582,12 @@ describe("the desktop side views", () => {
 
   it("offers Reveal and Copy Path, Reveal greyed out and doing nothing where the folder is not there", () => {
     rightClick(worktreeRow("/wt/gone"));
-    expect(menuItemLabels()).toEqual(["<revealWorktree>", "<copyWorktreePath>"]);
-    const reveal = document.querySelector<HTMLElement>("#contextMenu .contextMenuItem")!;
+    expect(menuItemLabels()).toEqual([
+      "<openWorktreeInNewTab>",
+      "<revealWorktree>",
+      "<copyWorktreePath>"
+    ]);
+    const reveal = document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem")[1];
     expect(reveal.getAttribute("aria-disabled")).toBe("true");
     clickElem(reveal);
     clickItem("<copyWorktreePath>");
@@ -585,6 +598,41 @@ describe("the desktop side views", () => {
       { command: "sideViewWorktree", action: "copyPath", path: "/wt/gone" },
       { command: "sideViewWorktree", action: "reveal", path: "/wt/feature" }
     ]);
+  });
+
+  it("offers Open in New Tab, greyed out on the Tab's own row, saying it is in this Tab already (#516)", () => {
+    rightClick(worktreeRow(DEFAULT_REPO));
+    expect(openItem().textContent).toBe("<openWorktreeInNewTab>");
+    expect(openItem().getAttribute("aria-disabled")).toBe("true");
+    expect(openItem().title).toBe("<alreadyInThisTab>");
+    clickElem(openItem());
+    // Nor where there is no working tree to show.
+    rightClick(worktreeRow("/wt/gone"));
+    expect(openItem().getAttribute("aria-disabled")).toBe("true");
+    clickElem(openItem());
+    rightClick(worktreeRow("/wt/feature"));
+    expect(openItem().getAttribute("aria-disabled")).toBeNull();
+    expect(openItem().title).toBe("");
+    clickItem("<openWorktreeInNewTab>");
+
+    expect(sideViewPosts()).toEqual([
+      { command: "sideViewWorktree", action: "openInNewTab", path: "/wt/feature" }
+    ]);
+  });
+
+  it("marks a row another Tab shows (#516)", () => {
+    const worktrees = structuredClone(WORKTREES);
+    worktrees[1].elsewhere = true;
+    hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees }));
+
+    expect(worktreeRow("/wt/feature").classList.contains("elsewhere")).toBe(true);
+    expect(worktreeRow(DEFAULT_REPO).classList.contains("elsewhere")).toBe(false);
+  });
+
+  it("has no Worktrees view in a standalone worktree Tab (#516)", () => {
+    expect(worktreesSection().hidden).toBe(false);
+    hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees: null, worktreesShown: false }));
+    expect(worktreesSection().hidden).toBe(true);
   });
 
   // --- Search Branch and View Reflog (#459) ---------------------------------

@@ -10063,6 +10063,7 @@ function showContextMenu(e: Event, rawItems: ContextMenuElement[], sourceElem: H
       '"' +
       (item.checked === undefined ? "" : ' aria-checked="' + item.checked + '"') +
       (item.disabled === true ? ' aria-disabled="true"' : "") +
+      (item.tooltip === undefined ? "" : ' title="' + escapeHtml(item.tooltip) + '"') +
       '><span class="contextMenuItemGutter">' +
       gutter +
       '</span><span class="contextMenuItemLabel">' +

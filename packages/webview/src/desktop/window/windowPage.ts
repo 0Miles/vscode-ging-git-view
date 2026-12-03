@@ -50,6 +50,8 @@ body.windowPage { margin: 0; padding: 0; overflow: hidden; }
 .tab.focused { background: var(--vscode-editor-background); color: var(--vscode-foreground); box-shadow: inset 0 2px 0 var(--vscode-focusBorder); }
 .tab:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .tabTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
+.tabIcon { display: flex; align-items: center; flex: 0 0 auto; }
+.tabIcon svg { fill: currentColor; width: 14px; height: 14px; }
 .tabAsking { width: 8px; height: 8px; border-radius: 50%; background: var(--vscode-editorWarning-foreground); flex: 0 0 auto; }
 .tabClose {
   display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0;
@@ -145,6 +147,12 @@ function tabEntry(existing: HTMLElement | undefined, tab: TabStripEntry, closeTa
   setFront(entry, tab.focused);
   entry.title = tab.tooltip;
   entry.querySelector(".tabTitle")!.textContent = tab.title;
+  // A standalone worktree Tab, told apart from a repository's (#516).
+  const icon = entry.querySelector(".tabIcon");
+  if (tab.standalone && icon === null) {
+    entry.prepend(elementOf(`<span class="tabIcon">${svgIcons.worktree}</span>`));
+  }
+  if (!tab.standalone) icon?.remove();
   const close = entry.querySelector(".tabClose")!;
   close.setAttribute("title", closeTab);
   close.setAttribute("aria-label", closeTab);

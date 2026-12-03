@@ -52,6 +52,8 @@ body.sideViewResizing { cursor: col-resize; user-select: none; }
 #stashView.open { flex: 1 1 0; }
 /* As tall as its few rows, up to a share of the column (#506). */
 #worktreesView.open { flex: 0 1 auto; max-height: 30%; }
+/* None in a standalone worktree Tab (#516). */
+.sideView[hidden] { display: none; }
 .sideViewHeader { display: flex; align-items: center; height: 24px; padding: 0 4px 0 2px; flex: 0 0 auto; }
 .sideViewTitle {
   display: flex; align-items: center; gap: 2px; flex: 1 1 auto; min-width: 0; height: 100%; padding: 0;
@@ -90,6 +92,8 @@ body.sideViewResizing { cursor: col-resize; user-select: none; }
 .sideViewRow.dimmed .sideViewLabel { color: var(--vscode-disabledForeground); }
 /* The Tab's current worktree (#506). */
 .sideViewRow.worktree.current .sideViewLabel { font-weight: bold; }
+/* One another Tab shows (#516): its description says so. */
+.sideViewRow.worktree.elsewhere .sideViewLabel { font-style: italic; }
 .sideViewDescription { margin-left: 6px; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; color: var(--vscode-descriptionForeground); font-size: 12px; }
 .sideViewRow.selected .sideViewDescription { color: inherit; }
 /* A stash file's change, as VS Code's file decorations colour it; a rename as
