@@ -74,7 +74,11 @@ body.sideViewResizing { cursor: col-resize; user-select: none; }
 .sideViewActions button:disabled:hover { background-color: transparent; }
 .sideViewActions svg { fill: currentColor; }
 .sideView:not(.open) .sideViewActions, .sideView:not(.open) .sideViewBody { display: none; }
-.sideViewBody { flex: 1 1 auto; min-height: 0; overflow: auto; outline: none; }
+.sideViewBody { flex: 1 1 auto; min-height: 0; overflow: auto; }
+/* The tree itself has the keyboard when its row is out of the Branches
+   tree's window, or a click landed between rows (#535): outlined as a row
+   with the keyboard is. */
+.sideViewBody:focus { outline: 1px solid var(--vscode-list-focusOutline); outline-offset: -1px; }
 /* The Branches tree's drawn rows (#459): as tall as all of its rows, the
    ones drawn pushed down to where they sit. */
 .sideViewRows { box-sizing: border-box; }

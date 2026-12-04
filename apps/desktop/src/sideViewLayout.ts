@@ -42,8 +42,15 @@ export function createSideViewLayoutStore(store: StateStore): SideViewLayoutStor
     };
   };
 
-  const write = (key: string, value: unknown) => {
+  /** Keep `field` of the layout as `value` under `key`: not written when the
+   *  layout has it already (#534), as a step past the column's bound asks. */
+  const write = <F extends keyof SideViewLayout>(
+    key: string,
+    field: F,
+    value: SideViewLayout[F]
+  ) => {
     const before = get();
+    if (before[field] === value) return;
     void store.update(key, value);
     const after = get();
     if (after.width === before.width && after.shown === before.shown) return;
@@ -52,8 +59,8 @@ export function createSideViewLayoutStore(store: StateStore): SideViewLayoutStor
 
   return {
     get,
-    setWidth: (width) => write(WIDTH_KEY, clampSideViewWidth(width)),
-    setShown: (shown) => write(SHOWN_KEY, shown),
+    setWidth: (width) => write(WIDTH_KEY, "width", clampSideViewWidth(width)),
+    setShown: (shown) => write(SHOWN_KEY, "shown", shown),
     onDidChange: (listener) => {
       listeners.add(listener);
       return { dispose: () => void listeners.delete(listener) };
