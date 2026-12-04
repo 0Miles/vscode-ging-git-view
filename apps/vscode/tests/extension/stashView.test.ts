@@ -48,6 +48,13 @@ const REACH_MS = REPO_CHANGE_DEBOUNCE_MS + 4000;
 // re-reads the stash list the way the view does, and each scenario waits for
 // that list to show what git did.
 suite("Stash side-view watch (graph panel closed)", function () {
+  // Each test waits on the clock by design: WATCH_UP_MS for the watch, then
+  // up to REACH_MS for the list, past a `makeRepo` and the git it runs.
+  // Measured in the extension host on macOS, 10 cores (#536): 2.6–4.2s over
+  // ten idle runs, 2.9–4.4s beside vitest and 80 busy loops — past Mocha's
+  // 2000ms default even idle. Its own waits and a seed's budget
+  // (`SEED_TIMEOUT_MS`, 10s) come to about 16s; 30s leaves Windows, whose
+  // spawns run seconds apiece under load (#425), room on top.
   this.timeout(30_000);
 
   const dirs: string[] = [];
@@ -166,6 +173,13 @@ suite("Stash side-view watch (graph panel closed)", function () {
 // What a click on an expanded stash's file, and Copy Stash Name, do through the
 // commands the activated extension registers for the view.
 suite("Stash side-view commands (integration)", function () {
+  // The setup activates the extension and builds a stash (`makeRepo`, then
+  // three more git runs); each test then reads the stash with git and opens a
+  // diff editor. Measured in the extension host on macOS, 10 cores (#536): the
+  // setup 0.1–0.3s idle and 0.9s beside vitest and 80 busy loops, each test at
+  // most 0.13s idle and 0.5s so loaded. Kept at the watch suite's 30s: the
+  // setup runs as many spawns as a seed (`SEED_TIMEOUT_MS`), and a Windows
+  // spawn has taken 2.6s under load (#425).
   this.timeout(30_000);
   let repo: string;
   let stash: string;
