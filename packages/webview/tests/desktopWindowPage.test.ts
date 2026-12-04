@@ -49,7 +49,7 @@ const STATE: WindowStateMessage = {
 const strip = () => document.getElementById("tabStrip")!;
 const tabs = () => Array.from(strip().querySelectorAll<HTMLElement>(".tab"));
 const tabList = () => strip().querySelector<HTMLElement>("[role=tablist]")!;
-const newTab = () => strip().querySelector<HTMLElement>(".newTabButton")!;
+const newTabButton = () => strip().querySelector<HTMLElement>(".newTabButton")!;
 
 describe("the desktop entry on the window's page", () => {
   it("says it listens for the tab strip, and for no prompt: it asks none (#501)", async () => {
@@ -181,7 +181,7 @@ describe("the desktop entry on the window's page", () => {
     await load();
     hear(STATE);
 
-    const button = newTab();
+    const button = newTabButton();
     expect(button.tagName).toBe("BUTTON");
     expect(button.title).toBe("New Tab");
     expect(button.getAttribute("aria-label")).toBe("New Tab");
@@ -192,7 +192,7 @@ describe("the desktop entry on the window's page", () => {
     expect(tabList().contains(tabs()[1])).toBe(true);
     // Drawn again, it is the same one, still last.
     hear({ ...STATE, tabs: STATE.tabs.toReversed() });
-    expect(newTab()).toBe(button);
+    expect(newTabButton()).toBe(button);
     expect(strip().querySelectorAll(".newTabButton")).toHaveLength(1);
   });
 
@@ -201,7 +201,7 @@ describe("the desktop entry on the window's page", () => {
     hear(STATE);
     mock.sentMessages.length = 0;
 
-    newTab().click();
+    newTabButton().click();
 
     expect(mock.sentMessages).toEqual([{ command: "newTab" }]);
     expect(tabs()).toHaveLength(2);
