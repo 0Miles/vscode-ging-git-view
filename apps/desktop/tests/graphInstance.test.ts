@@ -4,6 +4,7 @@ import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import type { GitSpawnOptions, GitSpawnResult } from "@ging/core/backend/gitSpawn";
 import { createGraphInstance } from "@ging/desktop/graphInstance";
 import { createRecentRepos } from "@ging/desktop/recentRepos";
 import { createSharedServices } from "@ging/desktop/sharedServices";
@@ -48,6 +49,21 @@ vi.mock("@ging/core/extension/stashWatch", async (importOriginal) => {
     ...actual,
     createStashViewWatch: (deps: Parameters<typeof actual.createStashViewWatch>[0]) =>
       actual.createStashViewWatch({ ...deps, debounceMs: stashWatchDebounce.ms ?? deps.debounceMs })
+  };
+});
+
+/** Git paths that answer as set here instead of running a git: one that
+ *  cannot start, or one that ran and failed, the way no real git on the test
+ *  machine can be made to on cue (#523). Every other git path runs git. */
+const fakedGits = vi.hoisted(() => new Map<string, GitSpawnResult>());
+vi.mock("@ging/core/backend/gitSpawn", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@ging/core/backend/gitSpawn")>();
+  return {
+    ...actual,
+    spawnGit: (options: GitSpawnOptions) => {
+      const faked = fakedGits.get(options.gitPath);
+      return faked === undefined ? actual.spawnGit(options) : Promise.resolve(faked);
+    }
   };
 });
 
@@ -377,6 +393,97 @@ describe("a graph instance", () => {
     recent.check();
     await looked;
     expect(recent.list()).toEqual([expect.objectContaining({ path: unmounted, missing: true })]);
+  });
+
+  describe("keeps its own repository when git could not say it is none (#523)", () => {
+    /** A git path set up in `fakedGits` to answer `result`, until the test
+     *  ends. */
+    const fakeGit = (result: GitSpawnResult) => {
+      const gitPath = `/fake/git-${fakedGits.size}`;
+      fakedGits.set(gitPath, result);
+      onTestFinished(() => void fakedGits.delete(gitPath));
+      return gitPath;
+    };
+    const spawnFails = (code: string) =>
+      fakeGit({ kind: "error", error: Object.assign(new Error(`spawn ${code}`), { code }) });
+    const exits128 = (stderr: string) =>
+      fakeGit({ kind: "ok", exitCode: 128, stdout: Buffer.from(""), stderr });
+
+    it.each([
+      ["a git path naming no git", () => "/no/such/folder/git", "ENOENT"],
+      ["git failing to start: ENOENT", () => spawnFails("ENOENT"), "ENOENT"],
+      ["git failing to start: EBUSY", () => spawnFails("EBUSY"), "EBUSY"],
+      ["git failing to start: EMFILE", () => spawnFails("EMFILE"), "EMFILE"],
+      [
+        "git refusing it for its owner (dubious ownership)",
+        () => exits128("fatal: detected dubious ownership in repository at '/x'\n"),
+        "dubious ownership"
+      ]
+    ])("with %s", async (_case, gitPath, said) => {
+      const { shared, repos, open, logged } = setUp();
+      const page = open(repos[0]);
+      const other = open(repos[1]);
+      const before = sentOf(page.posted, "loadRepos").length;
+      const otherBefore = sentOf(other.posted, "loadRepos").length;
+      vi.spyOn(shared, "gitPath").mockReturnValue(gitPath());
+
+      await page.receive({ command: "loadRepos", check: true });
+
+      expect(Object.keys(shared.repoSource.getRepos()).toSorted()).toEqual(
+        [repos[0], repos[1]].toSorted()
+      );
+      // Nothing dropped: answered as an unchecked loadRepos is, once, and no
+      // other Tab told of a change.
+      expect(sentOf(page.posted, "loadRepos").slice(before)).toEqual([
+        expect.objectContaining({ lastActiveRepo: repos[0] })
+      ]);
+      expect(sentOf(other.posted, "loadRepos")).toHaveLength(otherBefore);
+      const kept = logged.filter((line) => line.endsWith(", kept in the known set"));
+      expect(kept).toEqual([expect.stringContaining(repos[0])]);
+      expect(kept[0]).toContain(said);
+      expect(logged.filter((line) => line.includes("dropped from the known set"))).toEqual([]);
+    });
+
+    it("but drops it when git ran and said it is not a git repository", async () => {
+      const { shared, repos, open, logged } = setUp();
+      const page = open(repos[0]);
+      vi.spyOn(shared, "gitPath").mockReturnValue(
+        exits128("fatal: not a git repository (or any of the parent directories): .git\n")
+      );
+
+      await page.receive({ command: "loadRepos", check: true });
+
+      expect(shared.repoSource.getRepos()).toEqual({});
+      expect(logged).toContain(
+        `tabs: ${repos[0]} is no Git repository any more, dropped from the known set`
+      );
+    });
+
+    it("with a linked worktree whose main repository cannot be reached now", async () => {
+      const { shared, repos, open, logged } = setUp();
+      const main = repos[0];
+      const root = makeTempDir("ngg-wt-");
+      const linked = toRepoPath(path.join(root, "wt"));
+      git(["worktree", "add", "-q", "-b", "wt", linked], main);
+      onTestFinished(() => rmrf(root));
+      const page = open(linked);
+      // The main repository's disk not mounted: git would say of the
+      // worktree "not a git repository".
+      fs.renameSync(main, `${main}-unmounted`);
+      onTestFinished(() => fs.renameSync(`${main}-unmounted`, main));
+      const before = sentOf(page.posted, "loadRepos").length;
+
+      await page.receive({ command: "loadRepos", check: true });
+
+      expect(Object.keys(shared.repoSource.getRepos())).toContain(linked);
+      expect(sentOf(page.posted, "loadRepos").slice(before)).toEqual([
+        expect.objectContaining({ lastActiveRepo: linked })
+      ]);
+      expect(logged).toContain(
+        `tabs: ${linked}'s Git folder ${main}/.git/worktrees/wt cannot be reached now, kept in the known set`
+      );
+      expect(logged.filter((line) => line.includes("dropped from the known set"))).toEqual([]);
+    });
   });
 
   it("answers the graph's requests from its repository", async () => {
