@@ -1450,6 +1450,22 @@ describe("the desktop side views", () => {
       expect(document.getElementById(named()!)).toBe(row("b0005"));
     });
 
+    it("moves the tab stop and the row it names to a row right-clicked (#535)", () => {
+      clickElem(row("b0003"));
+      row("b0003").focus();
+
+      rightClick(row("b0007"));
+      hideMenu();
+      body().focus();
+
+      const named = body().getAttribute("aria-activedescendant");
+      expect(named).not.toBeNull();
+      expect(document.getElementById(named!)).toBe(row("b0007"));
+      expect(row("b0007").tabIndex).toBe(0);
+      expect(row("b0003").tabIndex).toBe(-1);
+      expect(drawn().filter((r) => r.tabIndex === 0)).toHaveLength(1);
+    });
+
     it("outlines the tree when it has the keyboard itself (#535)", () => {
       const css = Array.from(document.querySelectorAll("style"))
         .map((style) => style.textContent ?? "")

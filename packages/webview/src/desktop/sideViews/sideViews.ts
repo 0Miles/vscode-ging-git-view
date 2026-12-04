@@ -753,7 +753,10 @@ export function startSideViews(
     e.preventDefault();
     // Not on to the document, whose listener closes the menu just raised.
     e.stopPropagation();
+    // The keyboard's row from now on: its tab stop, and the row the tree
+    // names (#535), drawn where it is.
     focusKey = row.dataset.key!;
+    placeBranchTabStop();
     openBranchMenu(e, row);
   });
   remotesBody.addEventListener("click", (e) => {
