@@ -609,10 +609,7 @@ describe("a graph instance", () => {
     expect(inputs[1]).toEqual(["input", expect.objectContaining({ value: commit })]);
     expect(page.switched).toEqual([added]);
     expect(
-      cp
-        .execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: added })
-        .toString()
-        .trim()
+      cp.execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: added }).toString().trim()
     ).toBe("from-commit");
     expect(rev(added, "HEAD")).toBe(commit);
     expect(page.asked.filter((call) => call[0] === "showError")).toEqual([]);
