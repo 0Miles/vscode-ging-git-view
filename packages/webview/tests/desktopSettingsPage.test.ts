@@ -65,9 +65,19 @@ const STATE: SettingsPageState = {
   }
 };
 
-async function load(state: SettingsPageState | undefined) {
+/** `onPost` hears each message the page posts, as it posts it. */
+async function load(
+  state: SettingsPageState | undefined,
+  onPost: (message: { command: string }) => void = () => {}
+) {
   vi.resetModules();
   const mock = createVscodeMock();
+  const api = acquireVsCodeApi();
+  const postMessage = api.postMessage.bind(api);
+  api.postMessage = (message) => {
+    postMessage(message);
+    onPost(message);
+  };
   (globalThis as { settingsPage?: SettingsPageState }).settingsPage = state;
   document.documentElement.dataset.gingPage = "settings";
   document.body.innerHTML = '<main id="settings"></main>';
@@ -162,6 +172,7 @@ describe("the desktop entry on a settings page", () => {
 
   it("sends each change as it is made", async () => {
     const mock = await load(STATE);
+    mock.clearMessages(); // past its word that it listens
     const format = control<HTMLSelectElement>("ging-git-view.dates.format");
     format.value = "0";
     change(format);
@@ -177,6 +188,7 @@ describe("the desktop entry on a settings page", () => {
 
   it("sends no JSON that does not parse, and says so", async () => {
     const mock = await load(STATE);
+    mock.clearMessages(); // past its word that it listens
     const palette = control<HTMLTextAreaElement>("ging-git-view.graph.palette");
     palette.value = "[oops";
     change(palette);
@@ -212,11 +224,32 @@ describe("the desktop entry on a settings page", () => {
 
   it("sends the theme chosen", async () => {
     const mock = await load(STATE);
+    mock.clearMessages(); // past its word that it listens
     const theme = document.querySelector<HTMLSelectElement>("#ging-theme select")!;
     expect(theme.value).toBe("system");
     theme.value = "light";
     change(theme);
     expect(mock.sentMessages).toEqual([{ command: "setTheme", theme: "light" }]);
+  });
+
+  it("tells the host it listens, once it does (#524)", async () => {
+    const mock = await load(STATE, (message) => {
+      // Sent the moment the page says so: the host's held values come then.
+      if (message.command !== "settingsPageReady") return;
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            command: "settingUpdated",
+            key: "ging-git-view.show.tags",
+            value: false,
+            error: null
+          }
+        })
+      );
+    });
+
+    expect(mock.sentMessages).toEqual([{ command: "settingsPageReady" }]);
+    expect(control<HTMLInputElement>("ging-git-view.show.tags").checked).toBe(false);
   });
 
   it("reports a settings page served without its settings", async () => {

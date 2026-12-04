@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
 import { createSideViewLayoutStore } from "@ging/desktop/sideViewLayout";
@@ -54,6 +54,29 @@ describe("the side views' column layout", () => {
     storage.global.update("desktopSideViewWidth", "wide");
     storage.global.update("desktopSideViewShown", "no");
     expect(layout.get()).toEqual({ width: 260, shown: true });
+    await storage.flush();
+  });
+
+  it("writes nothing for a layout it has already, as steps past a bound ask (#534)", async () => {
+    const { storage, layout } = launch();
+    layout.setWidth(600);
+    layout.setShown(false);
+    const update = vi.spyOn(storage.global, "update");
+
+    // Pushed on past the bound, and told what it is.
+    layout.setWidth(600);
+    layout.setWidth(610);
+    layout.setWidth(5000);
+    layout.setShown(false);
+    expect(update).not.toHaveBeenCalled();
+
+    // What moves something is written.
+    layout.setWidth(590);
+    layout.setShown(true);
+    expect(update.mock.calls).toEqual([
+      ["desktopSideViewWidth", 590],
+      ["desktopSideViewShown", true]
+    ]);
     await storage.flush();
   });
 

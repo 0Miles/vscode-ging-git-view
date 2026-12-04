@@ -61,9 +61,12 @@ const PERMISSION_QUESTION =
   /^(?:Allow (?:shared connection|forward) to |Terminate shared connection to |Disable further multiplexing on shared connection to |Open .+ on )[^\n]*\?\s*$/;
 
 /** What a prompt masks: a password, a key's passphrase, a security key's or
- *  a PKCS#11 token's PIN. */
+ *  a PKCS#11 token's PIN. Only what the prompt asks counts, not the URL or
+ *  path it names: git and ssh put those in single quotes, so a username
+ *  prompt for `'https://password-vault.example.com'` stays unmasked. */
 function isSecret(request: string): boolean {
-  return /password|passphrase/i.test(request) || /\bPIN\b/.test(request);
+  const asked = request.replace(/'[^']*'/g, "");
+  return /password|passphrase/i.test(asked) || /\bPIN\b/.test(asked);
 }
 
 /** A yes-or-no of ssh's as the `choose` that asks it, whose only action is

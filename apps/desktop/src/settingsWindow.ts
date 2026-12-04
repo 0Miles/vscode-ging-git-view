@@ -1,13 +1,16 @@
 /* The window the desktop app's settings open in (#397): one at most, brought
  * forward when asked for again. Its page is a page kind of the desktop entry
  * (`data-ging-page="settings"`), served at `ging://app/settings`; what the page
- * asks is answered by `createSettingsPageHandler`. */
+ * asks is answered by `createSettingsPageHandler`. What is sent to a page that
+ * has yet to say it listens (`settingsPageReady`) would be lost, so it waits
+ * until the page does (#524). */
 
 import type { BrowserWindow, WebContents } from "electron";
 
 import type { HostLogger, Opener } from "@ging/core/host/ports";
 import {
   SETTING_PARAM,
+  SETTINGS_PAGE_READY,
   type SettingsHostMessage,
   type SettingsResponse
 } from "@ging/webview/desktop/settings/protocol";
@@ -26,11 +29,13 @@ export type SettingsWindow = {
   /** Show an open window the value setting `key` holds now, as written —
    *  over whatever is typed and not yet sent in that row, since sending it
    *  would write over the new value (#446). Nothing, when no window is open:
-   *  one opened later is served the value then. */
+   *  one opened later is served the value then. One whose page has yet to
+   *  listen is told once it does (#524). */
   updated(key: string): void;
   /** Hand the settings a message `sender` posted; anything not from the
    *  settings window's page answers false and is left to whoever else it is
-   *  for. */
+   *  for. The page's word that it listens is the window's own; the rest goes
+   *  to `handle`. */
   deliver(sender: WebContents, message: unknown): boolean;
 };
 
@@ -56,6 +61,15 @@ export function createSettingsWindow({
   logger: Pick<HostLogger, "logError">;
 }): SettingsWindow {
   let win: BrowserWindow | null = null;
+  /** Whether `win`'s page has its `message` listener up: until it does,
+   *  anything sent to it is lost, so what would be is held below. */
+  let listening = false;
+  /** The settings whose value the page is to be told once it listens — each
+   *  once, as it is then, however often it was written meanwhile. */
+  const held = new Set<string>();
+  /** The setting whose row the page is to show once it listens; the last one
+   *  asked for, over the one its URL names. */
+  let heldReveal: string | null = null;
 
   /** The window, brought forward; `null` when there is none yet. */
   const raise = (): BrowserWindow | null => {
@@ -69,6 +83,9 @@ export function createSettingsWindow({
   const create = (at: string) => {
     const opened = createWindow();
     win = opened;
+    listening = false;
+    held.clear();
+    heldReveal = null;
     // A link to another setting moves within the page, which is no navigation;
     // anything else stays as every page of the app does: what leaves it is the
     // opener's to decide.
@@ -86,6 +103,15 @@ export function createSettingsWindow({
   /** Tell the page of `shown` the value `key` holds now. */
   const pushValue = (shown: BrowserWindow, key: string) =>
     send(shown, { command: "settingUpdated", key, value: valueOf(key), error: null });
+  /** The page of `shown` says it listens: told what was held for it. */
+  const pageListens = (shown: BrowserWindow) => {
+    if (listening) return;
+    listening = true;
+    for (const key of held) pushValue(shown, key);
+    if (heldReveal !== null) send(shown, { command: "revealSetting", key: heldReveal });
+    held.clear();
+    heldReveal = null;
+  };
 
   return {
     open: () => {
@@ -100,15 +126,26 @@ export function createSettingsWindow({
       }
       // Not reloaded, which would drop what is typed and not yet sent in its
       // other rows: told the value now, then to show the row.
+      if (!listening) {
+        held.add(key);
+        heldReveal = key;
+        return;
+      }
       pushValue(shown, key);
       send(shown, { command: "revealSetting", key });
     },
     updated: (key) => {
-      if (win !== null) pushValue(win, key);
+      if (win === null) return;
+      if (listening) pushValue(win, key);
+      else held.add(key);
     },
     deliver(sender, message) {
       if (win === null || sender !== win.webContents) return false;
       const shown = win;
+      if ((message as { command?: unknown } | null)?.command === SETTINGS_PAGE_READY) {
+        pageListens(shown);
+        return true;
+      }
       const reply = (answer: SettingsResponse) => send(shown, answer);
       handle(message, reply).catch((e: unknown) =>
         logger.logError(`settings: handling a message failed: ${String(e)}`)

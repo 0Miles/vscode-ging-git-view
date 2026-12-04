@@ -89,10 +89,10 @@ function failure(e: unknown, l10n: L10n): string {
 }
 
 /** What the host does with each message its settings page posts. A setting
- *  is written through `HostConfig.update`, and the page is answered with the
- *  value the app holds now — the new one, or, when the write failed, the old
- *  one and why. Who else hears of a write is `tellOfSettingWrites`'s, as it
- *  is for every write, the page's or not (#446). */
+ *  is written through `HostConfig.update`. A write that lands is shown to the
+ *  page by `tellOfSettingWrites`, as every write is, the page's or not
+ *  (#446), and not answered as well, which would show it twice (#524); one
+ *  that failed is answered with the value the app holds now and why. */
 export function createSettingsPageHandler(deps: SettingsPageDeps) {
   const { config, settings, l10n, logger } = deps;
   /** What the app holds for `key`; nothing, for a key it has no setting for. */
@@ -121,7 +121,6 @@ export function createSettingsPageHandler(deps: SettingsPageDeps) {
         return;
       }
       logger.log(`settings: ${key} saved`);
-      reply({ command: "settingUpdated", key, value: valueOf(key), error: null });
       return;
     }
     if (m?.command === "setTheme" && isThemeChoice(m.theme)) {
