@@ -572,18 +572,18 @@ describe("a graph instance", () => {
         ?.worktrees?.map((w) => [w.path, w.lockedLabel, w.prunable])
         .toSorted(([a], [b]) => String(a).localeCompare(String(b)));
 
-    page.answers.replies.push("on a USB disk");
+    page.answers.replies.push("放在外接磁碟上");
     await page.instance.sideView({ command: "sideViewWorktree", action: "lock", path: locked });
     expect(rows()).toEqual([
       [main, "", false],
       [gone, "", true],
-      [locked, "Locked: on a USB disk", false]
+      [locked, "Locked: 放在外接磁碟上", false]
     ]);
     page.answers.replies.push("Prune");
     await page.instance.sideView({ command: "sideViewPruneWorktrees" });
     expect(rows()).toEqual([
       [main, "", false],
-      [locked, "Locked: on a USB disk", false]
+      [locked, "Locked: 放在外接磁碟上", false]
     ]);
     await page.instance.sideView({ command: "sideViewWorktree", action: "unlock", path: locked });
     expect(rows()).toEqual([

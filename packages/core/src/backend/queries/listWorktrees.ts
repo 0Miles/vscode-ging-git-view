@@ -5,11 +5,65 @@ import type { WorktreeEntry } from "@ging/shared/backend/types";
 const eolRegex = /\r?\n/;
 const headsPrefix = "refs/heads/";
 
+/** The bytes each of git's one-letter C escapes stands for. */
+const C_ESCAPES: Record<string, number> = {
+  a: 0x07,
+  b: 0x08,
+  t: 0x09,
+  n: 0x0a,
+  v: 0x0b,
+  f: 0x0c,
+  r: 0x0d,
+  '"': 0x22,
+  "\\": 0x5c
+};
+
+const utf8In = new TextDecoder();
+const utf8Out = new TextEncoder();
+
+/** `text` as git meant it: one it C-quoted (`quote_c_style`, which wraps in
+ *  double quotes text holding a byte past ASCII, a control character, a
+ *  double quote or a backslash) has its escapes undone and its bytes read as
+ *  UTF-8; any other is as it stands (#511). */
+function cUnquote(text: string): string {
+  if (text.length < 2 || !text.startsWith('"') || !text.endsWith('"')) return text;
+  const inner = text.slice(1, -1);
+  const bytes: number[] = [];
+  let i = 0;
+  while (i < inner.length) {
+    if (inner[i] !== "\\") {
+      // A run up to the next escape, encoded whole: a character outside the
+      // BMP is two UTF-16 units, never split.
+      const next = inner.indexOf("\\", i);
+      const end = next === -1 ? inner.length : next;
+      bytes.push(...utf8Out.encode(inner.slice(i, end)));
+      i = end;
+      continue;
+    }
+    const letter = inner[i + 1];
+    const octal = inner.slice(i + 1, i + 4);
+    if (letter !== undefined && C_ESCAPES[letter] !== undefined) {
+      bytes.push(C_ESCAPES[letter]);
+      i += 2;
+    } else if (/^[0-3][0-7]{2}$/.test(octal)) {
+      bytes.push(parseInt(octal, 8));
+      i += 4;
+    } else {
+      // Not an escape git writes: the backslash as it stands.
+      bytes.push(0x5c);
+      i += 1;
+    }
+  }
+  return utf8In.decode(new Uint8Array(bytes));
+}
+
 /** What follows `name` on an attribute line that may carry a reason: `null`
- *  for the bare word, the reason after a space, `undefined` for another line. */
+ *  for the bare word, the reason after a space (unquoted: git C-quotes one
+ *  with a byte past ASCII, a double quote or a backslash), `undefined` for
+ *  another line. */
 function withReason(line: string, name: string): string | null | undefined {
   if (line === name) return null;
-  return line.startsWith(name + " ") ? line.slice(name.length + 1) : undefined;
+  return line.startsWith(name + " ") ? cUnquote(line.slice(name.length + 1)) : undefined;
 }
 
 /**

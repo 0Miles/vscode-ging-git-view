@@ -10,6 +10,7 @@ import {
   defaultWorktreePath,
   type WorktreeCommandsDeps
 } from "@ging/core/extension/worktreeCommands";
+import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
 import type { Prompts } from "@ging/core/host/ports";
 
 type InputOptions = Parameters<Prompts["input"]>[0];
@@ -414,6 +415,21 @@ describe("lock", () => {
     expect(h.inputs()[0].prompt).toBe(`worktree.lock.reasonPrompt|${wt}`);
     expect(h.mutated()).toBe(true);
     expect(h.errors()).toEqual([]);
+  });
+
+  it.each([
+    ["non-ASCII", "放在外接磁碟上"],
+    ["a quote and a backslash", 'say "hi" \\ there']
+  ])("locks with a reason holding %s, and lists it as typed", async (_case, reason) => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    const h = harness(r);
+    h.answer(reason);
+
+    expect(await h.commands.lock(r, wt)).toBe(true);
+
+    const entry = (await listWorktrees(simpleGit(r))).find((w) => w.path === wt);
+    expect(entry).toMatchObject({ locked: true, lockedReason: reason });
   });
 
   it("locks with no reason when none is typed", async () => {
