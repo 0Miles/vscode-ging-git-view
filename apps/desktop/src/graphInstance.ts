@@ -87,6 +87,15 @@ type GraphInstanceOptions = {
   openInNewTab: (path: string) => Promise<void>;
   /** Whether a Tab other than its own shows the worktree at `path` (#516). */
   shownElsewhere: (path: string) => boolean;
+  /** Remove `path`, a linked worktree its Worktrees view listed (#510), git
+   *  run in `main` — its repository's main worktree as git lists it, a bare
+   *  repository's folder included. `signal` aborts once this instance is
+   *  disposed of: its Tab closed, or switched away while the folder was
+   *  scanned. */
+  removeWorktree: (path: string, main: string, signal: AbortSignal) => Promise<void>;
+  /** Whether the Tab showing the worktree at `path` — its own or another —
+   *  waits for an answer to one of its prompts (#510). */
+  worktreeAsking: (path: string) => boolean;
   /** Its page. */
   channel: WebviewChannel;
   /** Asks in its own page: a prompt git raises comes back here. */
@@ -128,9 +137,16 @@ export type GraphInstance = {
   /** A git it started is still out on the network (a fetch, a push): what
    *  disposing of it now would stop (#506). */
   busy(): boolean;
-  /** The Tabs, or which is in front, changed: its Worktrees view marks the
-   *  worktrees other Tabs show again (#516). */
+  /** The Tabs, or which is in front, changed — or whether one of them
+   *  waits for an answer: its Worktrees view marks the worktrees other Tabs
+   *  show again (#516), and which can be removed (#510). */
   tabsChanged(): void;
+  /** Its repository changed outside it — a worktree removed (#510): its
+   *  graph and side views read it again. */
+  refresh(): void;
+  /** Its watchers are stopped first, whatever else of it fails: a worktree
+   *  being removed is let go of by disposing of what shows it (#510). Every
+   *  part is disposed of; the first that threw is thrown again after. */
   dispose(): void;
 };
 
@@ -168,6 +184,8 @@ export function createGraphInstance(
     standalone,
     openInNewTab,
     shownElsewhere,
+    removeWorktree,
+    worktreeAsking,
     channel: pageChannel,
     prompts,
     postSideView: postSideViewToPage,
@@ -620,6 +638,8 @@ export function createGraphInstance(
           shownElsewhere,
           reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
           listed: worktreesListed,
+          remove: (folder, main) => removeWorktree(folder, main, disposed.signal),
+          asking: worktreeAsking,
           add: (branch) => worktreeCommands.add(repo, branch),
           lock: (folder) => worktreeCommands.lock(repo, folder),
           unlock: (folder) => worktreeCommands.unlock(repo, folder),
@@ -690,20 +710,34 @@ export function createGraphInstance(
     showFile,
     busy: () => networkRuns > 0,
     tabsChanged: () => sideViews.tabsChanged(),
+    refresh,
     commands,
     sideView: (message) => sideViews.receive(message),
     dispose: () => {
       disposed.abort();
-      sideViews.dispose();
-      fileHistory.dispose();
-      fileBlame.dispose();
-      dispatch.dispose();
-      reposChanged.dispose();
-      fetchService.dispose();
-      watcher.stop();
-      avatarManager.deregisterBridge(bridge.post);
-      askpass.dispose();
-      sequenceEditor.dispose();
+      // The folder's watchers first (#510): a recursive watch left on a
+      // folder deleted under it sends events without end, and never closes.
+      const steps = [
+        () => watcher.stop(),
+        () => sideViews.dispose(),
+        () => fileHistory.dispose(),
+        () => fileBlame.dispose(),
+        () => dispatch.dispose(),
+        () => reposChanged.dispose(),
+        () => fetchService.dispose(),
+        () => avatarManager.deregisterBridge(bridge.post),
+        () => askpass.dispose(),
+        () => sequenceEditor.dispose()
+      ];
+      const failures: unknown[] = [];
+      for (const step of steps) {
+        try {
+          step();
+        } catch (e: unknown) {
+          failures.push(e);
+        }
+      }
+      if (failures.length > 0) throw failures[0];
     }
   };
 }

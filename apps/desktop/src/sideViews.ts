@@ -143,6 +143,13 @@ export type SideViewsDeps = {
     reveal(path: string): void;
     /** Told each listing that landed: what the Tab may switch to. */
     listed(entries: readonly WorktreeEntry[]): void;
+    /** Remove the linked worktree at `path` (#510), git run in `main` — the
+     *  main worktree as listed. Settles once it is done with: removed, or
+     *  not, which was said. */
+    remove(path: string, main: string): Promise<void>;
+    /** Whether the Tab showing the worktree at `path` — this one or
+     *  another — waits for an answer to one of its prompts (#510). */
+    asking(path: string): boolean;
     /** Add a worktree (#509, core's `WorktreeCommands.add`): on `branch`, as
      *  the Branches view lists it, or on one asked for. Resolves to its path
      *  as git lists it, or null when none was added — dismissed, refused or
@@ -186,8 +193,9 @@ export type SideViews = {
    *  dispatch's `showAllBranches` hook (#399): the empty filter, for this
    *  repository and no other (`showAllRepo`). */
   showAll(requested: string): void;
-  /** The Tabs, or which one is in front, changed: the Worktrees view's
-   *  "open in another Tab" marks are drawn again (#516). */
+  /** The Tabs, or which one is in front, changed — or whether one of them
+   *  waits for an answer: the Worktrees view's "open in another Tab" marks
+   *  (#516), and which worktree can be removed (#510), are drawn again. */
   tabsChanged(): void;
   dispose(): void;
 };
@@ -326,6 +334,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       alreadyInThisTab: t("desktop.worktree.alreadyInThisTab"),
       locked: t("desktop.worktree.locked"),
       prunable: t("desktop.worktree.prunable"),
+      removeWorktree: t("desktop.sideView.removeWorktree"),
       addWorktree: t("desktop.sideView.addWorktree"),
       checkoutInNewWorktree: t("desktop.sideView.checkoutInNewWorktree"),
       checkoutInNewWorktreeHead: t("desktop.sideView.checkoutInNewWorktree.head"),
@@ -334,6 +343,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       unlockWorktree: t("desktop.sideView.unlockWorktree"),
       mainWorktreeNotLocked: t("desktop.worktree.mainNotLocked"),
       pruneWorktrees: t("desktop.sideView.pruneWorktrees"),
+      switchToHoldingWorktree: t("desktop.sideView.switchToHoldingWorktree"),
       // The application menu's words: the same command.
       viewReflog: t("desktop.menu.viewReflog"),
       resize: t("desktop.sideView.resize")
@@ -359,6 +369,32 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     );
   };
 
+  /** Why the worktree `entry`, listed `at` in `listed`, cannot be removed
+   *  now, or null when it can (#510): the main worktree; a locked one, git
+   *  refusing it; one whose Tab waits for an answer, which closing or
+   *  switching that Tab would drop; the Tab's own when there is no main
+   *  working tree to go back to, or when another Tab shows it — a working
+   *  tree is in one Tab at a time, so this one could not go back to it. */
+  const removeRefused = (
+    listed: readonly WorktreeEntry[],
+    at: number,
+    current: string | null
+  ): string | null => {
+    const entry = listed[at];
+    if (at === 0) return l10n.t("desktop.worktree.cannotRemove.main");
+    if (entry.locked) return l10n.t("desktop.worktree.cannotRemove.locked");
+    if (deps.worktrees?.asking(entry.path) === true) {
+      return l10n.t("desktop.worktree.cannotRemove.asking");
+    }
+    if (entry.path === current && (listed[0]?.bare ?? true)) {
+      return l10n.t("desktop.worktree.cannotRemove.noMain");
+    }
+    if (entry.path === current && deps.worktrees?.shownElsewhere(listed[0].path) === true) {
+      return l10n.t("desktop.worktree.cannotRemove.mainElsewhere");
+    }
+    return null;
+  };
+
   /** A worktree's row: "current" — or, another Tab showing it, "open in
    *  another Tab" (#516) — its branch or short SHA, and its folder after its
    *  name; what it is, and why it is locked or prunable, in its tooltip. */
@@ -366,7 +402,8 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     entry: WorktreeEntry,
     main: boolean,
     current: boolean,
-    elsewhere: boolean
+    elsewhere: boolean,
+    removeRefusedBecause: string | null
   ): SideViewWorktree => {
     const at = entry.bare
       ? l10n.t("desktop.worktree.bare")
@@ -404,6 +441,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       prunable: entry.prunable,
       switchable: !entry.bare && !entry.prunable,
       elsewhere,
+      removeRefused: removeRefusedBecause,
       tooltip
     };
   };
@@ -412,12 +450,13 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     if (worktrees === null || deps.worktrees === null) return null;
     const current = currentPath(worktrees);
     const { shownElsewhere } = deps.worktrees;
-    return worktrees.map((entry, i) =>
+    return worktrees.map((entry, i, listed) =>
       worktreeRow(
         entry,
         i === 0,
         entry.path === current,
-        entry.path !== current && shownElsewhere(entry.path)
+        entry.path !== current && shownElsewhere(entry.path),
+        removeRefused(listed, i, current)
       )
     );
   };
@@ -601,6 +640,23 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     return (await view.switchTo(entry.path)) ? "switched" : "kept";
   };
 
+  /** Switch the Tab to the worktree at `path`, which has a branch checked
+   *  out that git refused to check out, move or delete here (#512): as
+   *  choosing it in the Worktrees view does, once the worktrees are listed
+   *  again — the refusal may be about one added since the view last listed
+   *  them. One no longer among them is said, and nothing switches. */
+  const switchToHolding = async (path: string): Promise<void> => {
+    if (deps.worktrees === null) return;
+    void readWorktrees();
+    await worktreesLanded();
+    const entry = listedWorktree(path);
+    if (entry === null) {
+      void deps.stash.prompts.showError(l10n.t("desktop.worktree.cannotSwitch.notListed", path));
+      return;
+    }
+    await switchTo(entry);
+  };
+
   /** Open `entry` in a Tab of its own (#516) — unless it is the Tab's own,
    *  or is no working tree to show now, which is said. */
   const openInNewTab = async (entry: WorktreeEntry): Promise<void> => {
@@ -682,6 +738,14 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       const view = deps.worktrees;
       if (view === null || isMain(entry) || !entry.locked) return;
       await changeWorktrees(() => view.unlock(entry.path));
+    },
+    // Only one the view offers removing: the page is not taken at its word.
+    remove: async (entry) => {
+      const view = deps.worktrees;
+      const listed = worktrees;
+      if (view === null || listed === null) return;
+      if (removeRefused(listed, listed.indexOf(entry), currentPath(listed)) !== null) return;
+      await view.remove(entry.path, listed[0].path);
     }
   };
 
@@ -845,6 +909,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
         break;
       case "sideViewPruneWorktrees":
         await pruneWorktrees();
+        break;
+      case "sideViewSwitchToHoldingWorktree":
+        await switchToHolding(message.path);
         break;
       case "sideViewResize":
         resizeSeq = Math.max(resizeSeq, message.seq);

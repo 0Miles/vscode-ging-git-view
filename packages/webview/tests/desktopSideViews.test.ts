@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildGroupedBranchRoots } from "@ging/shared/backend/utils/branchTree";
 import { DEFAULT_CONTEXT_MENU_ACTIONS_VISIBILITY } from "@ging/shared/backend/utils/contextMenuVisibility";
@@ -73,6 +73,7 @@ const STRINGS = Object.fromEntries(
     "alreadyInThisTab",
     "locked",
     "prunable",
+    "removeWorktree",
     "addWorktree",
     "checkoutInNewWorktree",
     "checkoutInNewWorktreeHead",
@@ -80,7 +81,8 @@ const STRINGS = Object.fromEntries(
     "lockWorktree",
     "unlockWorktree",
     "mainWorktreeNotLocked",
-    "pruneWorktrees"
+    "pruneWorktrees",
+    "switchToHoldingWorktree"
   ].map((key) => [key, `<${key}>`])
 ) as SideViewStrings;
 
@@ -104,6 +106,7 @@ const WORKTREES: SideViewWorktree[] = [
     prunable: false,
     switchable: true,
     elsewhere: false,
+    removeRefused: "<main refused>",
     tooltip: "main tooltip"
   },
   {
@@ -117,6 +120,7 @@ const WORKTREES: SideViewWorktree[] = [
     prunable: false,
     switchable: true,
     elsewhere: false,
+    removeRefused: "<locked refused>",
     tooltip: "feature tooltip"
   },
   {
@@ -130,6 +134,7 @@ const WORKTREES: SideViewWorktree[] = [
     prunable: true,
     switchable: false,
     elsewhere: false,
+    removeRefused: null,
     tooltip: "gone tooltip"
   }
 ];
@@ -196,7 +201,9 @@ const branchesAction = (action: string) =>
   document.querySelector<HTMLElement>(`#branchesView .sideViewActions [data-action="${action}"]`);
 
 /** The first item of the menu up now. */
-const openItem = () => document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem")[0];
+/** The open context menu's items. */
+const menuItems = () => document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem");
+const openItem = () => menuItems()[0];
 
 /** The open menu's item labelled `label`. */
 const menuItem = (label: string) =>
@@ -219,6 +226,10 @@ const newWorktreeItem = () =>
   Array.from(document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem")).find(
     (item) => item.textContent === "<checkoutInNewWorktree>"
   );
+
+/** The error dialog's action button, when it has one. */
+const dialogAction = () => document.getElementById("dialogAction");
+const dialogShown = () => document.getElementById("dialog")!.classList.contains("active");
 
 /** The column's edge, its handle (#459). */
 const resizer = () => document.getElementById("sideViewResizer")!;
@@ -638,7 +649,8 @@ describe("the desktop side views", () => {
       "<revealWorktree>",
       "<copyWorktreePath>",
       "<lockWorktree>",
-      "<unlockWorktree>"
+      "<unlockWorktree>",
+      "<removeWorktree>…"
     ]);
     const reveal = document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem")[1];
     expect(reveal.getAttribute("aria-disabled")).toBe("true");
@@ -670,6 +682,28 @@ describe("the desktop side views", () => {
 
     expect(sideViewPosts()).toEqual([
       { command: "sideViewWorktree", action: "openInNewTab", path: "/wt/feature" }
+    ]);
+  });
+
+  it("offers Remove… last, greyed out saying why where the host refuses it (#510)", () => {
+    /** The menu's Remove… item. */
+    const removeItem = () => Array.from(menuItems()).at(-1)!;
+    rightClick(worktreeRow(DEFAULT_REPO));
+    expect(removeItem().textContent).toBe("<removeWorktree>…");
+    expect(removeItem().getAttribute("aria-disabled")).toBe("true");
+    expect(removeItem().title).toBe("<main refused>");
+    clickElem(removeItem());
+    rightClick(worktreeRow("/wt/feature"));
+    expect(removeItem().getAttribute("aria-disabled")).toBe("true");
+    expect(removeItem().title).toBe("<locked refused>");
+    clickElem(removeItem());
+    rightClick(worktreeRow("/wt/gone"));
+    expect(removeItem().getAttribute("aria-disabled")).toBeNull();
+    expect(removeItem().title).toBe("");
+    clickElem(removeItem());
+
+    expect(sideViewPosts()).toEqual([
+      { command: "sideViewWorktree", action: "remove", path: "/wt/gone" }
     ]);
   });
 
@@ -814,6 +848,114 @@ describe("the desktop side views", () => {
     hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees: null, worktreesShown: false }));
     rightClick(row("topic"));
     expect(newWorktreeItem()).toBeUndefined();
+  });
+
+  // --- Switching to the worktree that holds a branch (#512) -----------------
+
+  describe("a checkout, move or delete refused while another worktree has the branch", () => {
+    const HOLDER = "/wt/feature";
+    /** A stand-in for git's line: the offer is judged from the reported
+     *  path, never from it. */
+    const LINE = "git refused it";
+
+    afterEach(() => {
+      document.getElementById("dialogDismiss")?.dispatchEvent(new MouseEvent("click"));
+      // The refresh it asked for answered, so the next test's is not held
+      // back behind a load still in flight.
+      receive({
+        command: "loadBranches",
+        token: 0,
+        branches: BRANCHES,
+        head: "main",
+        hard: false,
+        isRepo: true,
+        filter: []
+      });
+      receive({
+        command: "loadCommits",
+        token: 0,
+        commits: [],
+        head: null,
+        moreCommitsAvailable: false,
+        hard: false
+      });
+    });
+
+    it.each(["checkoutBranch", "checkoutAndPullBranch", "moveBranch"] as const)(
+      "%s offers to switch to that worktree, and asks the host for it by path",
+      (command) => {
+        receive({ command, status: LINE, checkedOutElsewhere: { worktreePath: HOLDER } });
+
+        expect(dialogShown()).toBe(true);
+        expect(dialogAction()?.textContent).toBe("<switchToHoldingWorktree>");
+        clickElem(dialogAction()!);
+
+        expect(dialogShown()).toBe(false);
+        expect(sideViewPosts()).toEqual([
+          { command: "sideViewSwitchToHoldingWorktree", path: HOLDER }
+        ]);
+        // The graph is refreshed as a dismissal would refresh it: a switch
+        // the host refuses, or one that focuses another Tab, leaves this
+        // page standing, after an action its watcher was muted for.
+        expect(mock.sentOf("loadBranches")).not.toEqual([]);
+      }
+    );
+
+    it("deleteBranch offers it too, and no force delete", () => {
+      receive({
+        command: "deleteBranch",
+        status: LINE,
+        notFullyMerged: false,
+        checkedOutElsewhere: { worktreePath: HOLDER }
+      });
+
+      expect(dialogAction()?.textContent).toBe("<switchToHoldingWorktree>");
+      clickElem(dialogAction()!);
+      expect(sideViewPosts()).toEqual([
+        { command: "sideViewSwitchToHoldingWorktree", path: HOLDER }
+      ]);
+      expect(mock.sentOf("loadBranches")).not.toEqual([]);
+    });
+
+    it("offers nothing for any other failure, and asks nothing when dismissed", () => {
+      receive({ command: "checkoutBranch", status: LINE, checkedOutElsewhere: null });
+      expect(dialogShown()).toBe(true);
+      expect(dialogAction()).toBeNull();
+      document.getElementById("dialogDismiss")!.dispatchEvent(new MouseEvent("click"));
+
+      receive({
+        command: "deleteBranch",
+        status: LINE,
+        notFullyMerged: false,
+        checkedOutElsewhere: null
+      });
+      expect(dialogShown()).toBe(true);
+      expect(dialogAction()).toBeNull();
+      document.getElementById("dialogDismiss")!.dispatchEvent(new MouseEvent("click"));
+
+      // Nor on a refusal that has one, dismissed rather than taken.
+      receive({
+        command: "moveBranch",
+        status: LINE,
+        checkedOutElsewhere: { worktreePath: HOLDER }
+      });
+      document.getElementById("dialogDismiss")!.dispatchEvent(new MouseEvent("click"));
+
+      expect(sideViewPosts()).toEqual([]);
+    });
+
+    it("offers nothing in a standalone worktree Tab, which switches to no other (#516)", () => {
+      hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees: null, worktreesShown: false }));
+
+      receive({
+        command: "checkoutBranch",
+        status: LINE,
+        checkedOutElsewhere: { worktreePath: HOLDER }
+      });
+
+      expect(dialogShown()).toBe(true);
+      expect(dialogAction()).toBeNull();
+    });
   });
 
   // --- Search Branch and View Reflog (#459) ---------------------------------

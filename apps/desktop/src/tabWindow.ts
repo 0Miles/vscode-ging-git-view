@@ -105,8 +105,13 @@ export type TabWindow<V, P extends TabPageLike> = {
   /** Show `worktree`, a worktree of `repository` (its main worktree's path)
    *  checked by the caller, in a standalone worktree Tab of its own (#516),
    *  opened after the others and focused — or, a Tab showing it already,
-   *  that one, focused: a working tree is in one Tab at a time. */
-  openStandalone(worktree: string, repository: string): Promise<Tab<TabContent<V, P>>>;
+   *  that one, focused: a working tree is in one Tab at a time. In the
+   *  `background` (#510), nothing is focused: the Tab in front stays. */
+  openStandalone(
+    worktree: string,
+    repository: string,
+    options?: { background?: boolean }
+  ): Promise<Tab<TabContent<V, P>>>;
   /** Bring back the Tabs the app was left with, in their order, the one in
    *  front again in front: each on its current worktree, or — that one not
    *  there now — on its repository's main worktree, if that is. */
@@ -226,7 +231,14 @@ export function createTabWindow<V, P extends TabPageLike>(
     // Closed while the user was asked.
     if (!tabs.list().includes(tab)) return false;
     repoSource.addRepo(worktree);
-    content.page.dispose();
+    // A part of the page that failed to let go leaves the Tab on the next
+    // worktree all the same: its watchers stop first (graphInstance.ts), and
+    // a worktree being removed is let go of by this switch (#510).
+    try {
+      content.page.dispose();
+    } catch (e: unknown) {
+      logger.logError(`tabs: disposing of the page on ${content.worktree} failed: ${String(e)}`);
+    }
     content.state.setLastActiveRepo(worktree);
     content.worktree = worktree;
     content.page = deps.graphPage(content.view, worktree, content.state, content.standalone);
@@ -315,31 +327,41 @@ export function createTabWindow<V, P extends TabPageLike>(
       return true;
     });
 
-  const openStandalone = (worktree: string, repository: string) =>
+  const openStandalone = (
+    worktree: string,
+    repository: string,
+    { background = false }: { background?: boolean } = {}
+  ) =>
     inTurn(async () => {
       const shownIn = tabs.list().find((tab) => tab.content.worktree === worktree);
       if (shownIn !== undefined) {
         logger.log(`tabs: ${worktree} is shown in a Tab already, focusing it`);
         if (!shownIn.content.page.graph) await show(shownIn, worktree);
-        if (tabs.focused() === shownIn) changed();
+        if (tabs.focused() === shownIn || background) changed();
         else tabs.focus(shownIn.id);
         return shownIn;
       }
       repoSource.addRepo(worktree);
-      logger.log(`tabs: opening ${worktree} of ${repository} in a Tab of its own`);
-      const { tab } = tabs.open(standaloneKey(worktree), () => {
-        const view = deps.makeView();
-        const state = tabStates.newTab(worktree, repository, { standalone: true });
-        return {
-          view,
-          state,
-          page: deps.graphPage(view, worktree, state, true),
-          worktree,
-          repository,
-          identified: true,
-          standalone: true
-        };
-      });
+      logger.log(
+        `tabs: opening ${worktree} of ${repository} in a Tab of its own${background ? ", behind the others" : ""}`
+      );
+      const { tab } = tabs.open(
+        standaloneKey(worktree),
+        () => {
+          const view = deps.makeView();
+          const state = tabStates.newTab(worktree, repository, { standalone: true });
+          return {
+            view,
+            state,
+            page: deps.graphPage(view, worktree, state, true),
+            worktree,
+            repository,
+            identified: true,
+            standalone: true
+          };
+        },
+        { background }
+      );
       deps.load(tab.content.view, tab.id);
       return tab;
     });

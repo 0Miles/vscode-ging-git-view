@@ -114,6 +114,10 @@ export type SideViewWorktree = {
   /** Another Tab shows it now — a standalone worktree Tab (#516): choosing
    *  it, or opening it in a new Tab, brings that Tab to the front. */
   elsewhere: boolean;
+  /** Why Remove… is greyed out on it (#510) — the main worktree, a locked
+   *  one, one whose Tab waits for an answer — or null when it is offered.
+   *  One offered is still checked by the host. */
+  removeRefused: string | null;
   /** Its folder, what it is, and why it is locked or prunable. */
   tooltip: string;
 };
@@ -163,6 +167,8 @@ export type SideViewStrings = {
   alreadyInThisTab: string;
   locked: string;
   prunable: string;
+  /** The Worktrees view's Remove… (#510). */
+  removeWorktree: string;
   /** The Worktrees view's Add Worktree… (#509). */
   addWorktree: string;
   /** The branch menu's Checkout in New Worktree… (#509), and why it is
@@ -178,6 +184,9 @@ export type SideViewStrings = {
   mainWorktreeNotLocked: string;
   /** The Worktrees view's Prune Worktrees… (#511). */
   pruneWorktrees: string;
+  /** The graph's dialog of a checkout, move or delete git refused while
+   *  another worktree has the branch: its switch to that worktree (#512). */
+  switchToHoldingWorktree: string;
 };
 
 /** Host → page: every view, whole each time. `null` for a view whose read has
@@ -237,15 +246,15 @@ export type SideViewRemoteAction = "fetch" | "editUrl" | "rename" | "remove" | "
 
 /** What the Worktrees view asks of one worktree it lists (#506): switch the
  *  Tab to it, open it in a Tab of its own (#516), show its folder in the
- *  system's file manager, copy its path, lock or unlock it (#511). Later
- *  actions on one listed worktree (#510) join this list; adding one is
- *  `sideViewAddWorktree` (#509), and pruning them `sideViewPruneWorktrees`
- *  (#511), which name no worktree. */
+ *  system's file manager, copy its path, remove it (#510), lock or unlock
+ *  it (#511). Adding one is `sideViewAddWorktree` (#509), and pruning them
+ *  `sideViewPruneWorktrees` (#511), which name no worktree. */
 export type SideViewWorktreeAction =
   | "switch"
   | "openInNewTab"
   | "reveal"
   | "copyPath"
+  | "remove"
   | "lock"
   | "unlock";
 
@@ -290,6 +299,11 @@ export type SideViewRequest =
   /** Prune the worktrees git lists as prunable (#511): the host asks first,
    *  and does nothing while it listed none last. */
   | { command: "sideViewPruneWorktrees" }
+  /** Switch the Tab to the worktree at `path`, which the host reported has a
+   *  branch checked out when git refused a checkout, move or delete of it
+   *  (#512): the graph's dialog of that refusal offered it. The host takes
+   *  it only as a worktree of the repository it lists then. */
+  | { command: "sideViewSwitchToHoldingWorktree"; path: string }
   /** The user left the column `width` wide (#459): the app's, from now on.
    *  `seq` counts the page's resizes, from 1 at each load. */
   | { command: "sideViewResize"; width: number; seq: number };
@@ -362,6 +376,7 @@ const WORKTREE_ACTIONS: readonly string[] = [
   "openInNewTab",
   "reveal",
   "copyPath",
+  "remove",
   "lock",
   "unlock"
 ] satisfies SideViewWorktreeAction[];
@@ -426,6 +441,8 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
       );
     case "sideViewAddWorktree":
       return data.branch === null || typeof data.branch === "string";
+    case "sideViewSwitchToHoldingWorktree":
+      return typeof data.path === "string";
     default:
       return false;
   }

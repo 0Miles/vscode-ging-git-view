@@ -16,6 +16,7 @@
  * both out. The title bar's Prune Worktrees… is greyed out while no row is
  * prunable. */
 
+import { ELLIPSIS } from "@ging/webview/utils/git";
 import { escapeHtml } from "@ging/webview/utils/html";
 import { svgIcons } from "@ging/webview/utils/icons";
 
@@ -34,7 +35,8 @@ const worktreeKey = (path: string) => "worktree:" + path;
  *  tree to show — Reveal in File Explorer — greyed out where git says its
  *  folder is not there — Copy Path, then Lock… and Unlock (#511): the one
  *  that does not apply greyed out, and both on the main worktree, saying
- *  why. */
+ *  why — and Remove… (#510), greyed out saying why where the host refuses
+ *  it. */
 export function worktreeMenu(
   worktree: SideViewWorktree,
   strings: SideViewStateMessage["strings"],
@@ -67,6 +69,13 @@ export function worktreeMenu(
       disabled: worktree.main || !worktree.locked,
       ...(worktree.main ? { tooltip: strings.mainWorktreeNotLocked } : {}),
       onClick: () => run("unlock")
+    },
+    {
+      title: escapeHtml(strings.removeWorktree) + ELLIPSIS,
+      icon: "trash",
+      disabled: worktree.removeRefused !== null,
+      ...(worktree.removeRefused === null ? {} : { tooltip: worktree.removeRefused }),
+      onClick: () => run("remove")
     }
   ];
 }
