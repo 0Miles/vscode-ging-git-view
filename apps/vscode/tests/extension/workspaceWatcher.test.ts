@@ -112,7 +112,8 @@ function makeStubs(initialFolders: string[] = [], debounceDelay = DEBOUNCE_NEVER
     repoManager as unknown as RepoManager,
     config as unknown as Config,
     repoSearch as unknown as RepoSearch,
-    workspace as unknown as Parameters<typeof createRepoWatcher>[3],
+    async () => false,
+    workspace as unknown as Parameters<typeof createRepoWatcher>[4],
     debounceDelay
   );
 
