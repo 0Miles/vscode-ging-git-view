@@ -25,6 +25,7 @@ const FOCUSES: readonly MenuFocus[] = ["graph", "notice", "welcome"];
 function mockCommands(): { [K in keyof AppMenuCommands]-?: Mock<(repo?: string) => void> } {
   return {
     openSettings: vi.fn(),
+    newTab: vi.fn(),
     fetch: vi.fn(),
     fetchRemote: vi.fn(),
     manageRemotes: vi.fn(),
@@ -172,6 +173,14 @@ const ENTRIES: readonly {
     label: "desktop.menu.settings",
     command: "openSettings",
     accelerator: "CmdOrCtrl+,",
+    enabledIn: FOCUSES
+  },
+  // #502's: the strip's + button, whatever is in front.
+  {
+    id: MENU_IDS.newTab,
+    label: "desktop.menu.newTab",
+    command: "newTab",
+    accelerator: "CmdOrCtrl+T",
     enabledIn: FOCUSES
   },
   { id: MENU_IDS.fetch, label: "desktop.menu.fetch", command: "fetch", enabledIn: ["graph"] },
@@ -466,12 +475,17 @@ describe("the application menu", () => {
       entry(template(commands, { focus: "graph" }, platform), MENU_IDS.fileMenu)
         ?.submenu as MenuItemConstructorOptions[];
 
+    // New Tab first, as a browser's File menu has it (#502).
     expect(shape(file(withoutOpening(), "win32"))).toEqual([
+      MENU_IDS.newTab,
+      "separator",
       MENU_IDS.settings,
       "separator",
       "quit"
     ]);
     expect(shape(file(mockCommands(), "win32"))).toEqual([
+      MENU_IDS.newTab,
+      "separator",
       MENU_IDS.openFolder,
       MENU_IDS.openRecent,
       MENU_IDS.cloneRepository,
@@ -482,8 +496,14 @@ describe("the application menu", () => {
       "quit"
     ]);
     // Settings… is in the app menu there.
-    expect(shape(file(withoutOpening(), "darwin"))).toEqual(["close"]);
+    expect(shape(file(withoutOpening(), "darwin"))).toEqual([
+      MENU_IDS.newTab,
+      "separator",
+      "close"
+    ]);
     expect(shape(file(mockCommands(), "darwin"))).toEqual([
+      MENU_IDS.newTab,
+      "separator",
       MENU_IDS.openFolder,
       MENU_IDS.openRecent,
       MENU_IDS.cloneRepository,

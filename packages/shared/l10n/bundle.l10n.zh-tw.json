@@ -515,6 +515,7 @@
   "desktop.settings.cannotWrite": "無法讀取或寫入設定檔。",
   "desktop.settings.cannotParse": "設定檔不是 JSON 物件，因此未做任何更動。請先修正它，再試一次。",
   "desktop.menu.file": "檔案",
+  "desktop.menu.newTab": "新分頁",
   "desktop.menu.settings": "設定...",
   "desktop.prompt.ok": "確定",
   "desktop.menu.repository": "存放庫",

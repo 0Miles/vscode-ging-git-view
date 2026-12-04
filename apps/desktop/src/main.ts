@@ -399,6 +399,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       };
     return {
       openSettings: () => settingsWindow?.open(),
+      newTab: () => openNewTab(),
       fetch: onGraph((c) => c.fetch()),
       fetchRemote: onGraph((c) => c.fetchRemote()),
       manageRemotes: onGraph((c) => c.manageRemotes()),
@@ -513,7 +514,11 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
                     : content.worktree,
               (tab) => tab.content.standalone
             ),
-      strings: { closeTab: l10n.t("desktop.tab.close") }
+      strings: {
+        closeTab: l10n.t("desktop.tab.close"),
+        // The menu's words: the same command (#502).
+        newTab: l10n.t("desktop.menu.newTab")
+      }
     };
     owner.webContents.send(CHANNELS.hostMessage, message);
   };
@@ -564,6 +569,15 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
    *  it: what is found comes back through `refreshWelcomePages`. */
   const checkRecentWhileShown = () => {
     if (focusedTab()?.content.newTab) recent?.check();
+  };
+
+  /** New Tab (#502): the strip's + button, the menu's entry and its
+   *  CmdOrCtrl+T alike. An empty new tab is focused — one there is already,
+   *  rather than another beside it (ruling 502-1), or else one opened after
+   *  the others (`TabWindow.emptyNewTab`). */
+  const openNewTab = () => {
+    if (tabWindow === null || tabWindow.tabs.disposed()) return;
+    tabWindow.emptyNewTab();
   };
 
   /** What `request` names, checked: a repository, a path that is none, or
@@ -647,6 +661,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       case "closeTab":
         // The last one closed, a new tab takes its place (tabs.ts).
         tabWindow?.tabs.close(message.id);
+        break;
+      case "newTab":
+        openNewTab();
         break;
     }
   };
