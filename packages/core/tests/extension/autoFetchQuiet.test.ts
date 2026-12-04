@@ -12,7 +12,15 @@ import { AskpassManager } from "@ging/core/extension/askpass/askpassManager";
 import { createFetchService } from "@ging/core/extension/fetchService";
 import type { Prompts } from "@ging/core/host/ports";
 
-import { fakePorts, git, makeRepo, makeTempDir, rmrf } from "@ging/core/tests/helpers";
+import {
+  fakePorts,
+  git,
+  makeRepo,
+  makeTempDir,
+  rev,
+  rmrf,
+  toRepoPath
+} from "@ging/core/tests/helpers";
 
 // The auto-fetch timer asks nobody (#532): a remote that needs an answer — a
 // key's passphrase, a host key ssh does not know, a password — fails the
@@ -87,6 +95,8 @@ function fakeSsh(prompt: string, refusal: string) {
     [
       "#!/bin/sh",
       `printf '%s\\n' "$@" >> ${quote(args)}`,
+      // git's probe of which ssh this is (`ssh -G <host>`): OpenSSH's.
+      'for a in "$@"; do [ "$a" = -G ] && exit 0; done',
       'for a in "$@"; do',
       `  if [ "$a" = BatchMode=yes ]; then echo ${quote(refusal)} >&2; exit 255; fi`,
       "done",
@@ -100,6 +110,36 @@ function fakeSsh(prompt: string, refusal: string) {
   );
   fs.chmodSync(script, 0o755);
   return { script, args: () => fs.readFileSync(args, "utf8").split("\n").slice(0, -1) };
+}
+
+/** A stand-in for ssh that serves: it runs the command git hands it (its
+ *  last argument, `git-upload-pack '<path>'`) on this machine. It refuses,
+ *  as ssh refuses a key the server does not take, a command that does not
+ *  name `only`, when given. */
+function servingSsh(only?: string) {
+  const dir = makeTempDir("ging-serving-ssh-");
+  onTestFinished(() => rmrf(dir));
+  const script = path.join(dir, "ssh");
+  fs.writeFileSync(
+    script,
+    [
+      "#!/bin/sh",
+      'for a in "$@"; do [ "$a" = -G ] && exit 0; last=$a; done',
+      ...(only === undefined
+        ? []
+        : [
+            `case "$last" in *${only}*) ;; *)`,
+            '  echo "git@example.invalid: Permission denied (publickey)." >&2; exit 255;;',
+            "esac"
+          ]),
+      // The repository on the other end is the one the command names.
+      "unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX",
+      'exec sh -c "$last"',
+      ""
+    ].join("\n")
+  );
+  fs.chmodSync(script, 0o755);
+  return script;
 }
 
 /** A git remote over HTTP that wants a username and password. */
@@ -142,6 +182,8 @@ function setUp(url: string, gitEnv: NodeJS.ProcessEnv = {}) {
 
   const { ports, calls } = fakePorts();
   const logged: string[] = [];
+  /** How many fetches inside the hook have ended. */
+  let settled = 0;
   const service = createFetchService({
     config: {
       fetchAndPrune: () => false,
@@ -157,7 +199,11 @@ function setUp(url: string, gitEnv: NodeJS.ProcessEnv = {}) {
     currentRepo: () => repo,
     repoSource: { getRepos: () => ({ [repo]: { columnWidths: null } }) },
     runRepoMutation: async (_repo, work) => {
-      await work();
+      try {
+        await work();
+      } finally {
+        settled += 1;
+      }
     },
     networkGit: { gitPath: () => "git", gitEnv: { ...askpass.getEnv(), ...gitEnv } }
   });
@@ -171,7 +217,7 @@ function setUp(url: string, gitEnv: NodeJS.ProcessEnv = {}) {
     service.restartAutoFetch();
     vi.advanceTimersByTime(MINUTE);
     service.dispose();
-    await expect.poll(() => logged, { timeout: SETTLE_MS }).toHaveLength(1);
+    await expect.poll(() => settled, { timeout: SETTLE_MS }).toBe(1);
   };
   return { repo, service, asked, logged, said, tick };
 }
@@ -224,6 +270,39 @@ describe.skipIf(process.platform === "win32")("an auto-fetch from a remote that 
     await h.tick();
 
     expect(ssh.args().slice(0, 4)).toEqual(["-i", "/keys/id_env", "-o", "BatchMode=yes"]);
+    expect(h.asked).toEqual([]);
+  }, 40_000);
+
+  // #532 review 1: one GIT_SSH_COMMAND for the whole fetch would reach the
+  // submodules `fetch --all` recurses into, over their own core.sshCommand.
+  it("fetches a submodule with the submodule's own core.sshCommand", async () => {
+    const remotes = makeTempDir("ging-remotes-");
+    onTestFinished(() => rmrf(remotes));
+    const bareSup = path.join(remotes, "sup.git");
+    const bareLib = path.join(remotes, "lib.git");
+    const lib = makeRepo();
+    onTestFinished(() => rmrf(lib));
+    git(["clone", "--bare", lib, bareLib], remotes);
+    git(["init", "--bare", "-b", "main", bareSup], remotes);
+
+    const h = setUp(`ssh://git@example.invalid${toRepoPath(bareSup)}`);
+    git(["-c", "protocol.file.allow=always", "submodule", "add", bareLib, "lib"], h.repo);
+    git(["commit", "-m", "add lib"], h.repo);
+    git(["push", bareSup, "main"], h.repo);
+    // The superproject's key opens only its own remote; the submodule has its own.
+    git(["config", "core.sshCommand", servingSsh("sup.git")], h.repo);
+    git(["config", "fetch.recurseSubmodules", "true"], h.repo);
+    const sub = path.join(h.repo, "lib");
+    git(["remote", "set-url", "origin", `ssh://git@example.invalid${toRepoPath(bareLib)}`], sub);
+    git(["config", "core.sshCommand", servingSsh()], sub);
+    // Something new on the submodule's remote.
+    git(["commit", "--allow-empty", "-m", "new"], lib);
+    git(["push", bareLib, "main"], lib);
+
+    await h.tick();
+
+    expect(h.logged).toEqual([]);
+    expect(rev(sub, "refs/remotes/origin/main")).toBe(rev(lib, "main"));
     expect(h.asked).toEqual([]);
   }, 40_000);
 

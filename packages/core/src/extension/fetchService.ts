@@ -15,7 +15,6 @@ import type { SimpleGit } from "simple-git";
 
 import { fetchFromRemotes, fetchRemote as gitFetchRemote } from "@ging/core/backend/actions/fetch";
 import { type NetworkGit, stoppableNetworkCommands } from "@ging/core/backend/gitRun";
-import { spawnGit } from "@ging/core/backend/gitSpawn";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
 import { withoutAskpass } from "@ging/core/extension/askpass/askpassManager";
 import {
@@ -45,28 +44,17 @@ export type FetchService = ReturnType<typeof createFetchService>;
 
 const FETCH_FAILED = "error.unableToFetch";
 
-/** The ssh command a fetch in `repo` would run with `net`: its env's
- *  GIT_SSH_COMMAND, else the repository's `core.sshCommand`, else `ssh`. The
- *  user's environment has none to give: `gitChildEnv` keeps it from git. */
-async function sshCommandOf(net: NetworkGit, repo: string): Promise<string> {
-  const own = net.gitEnv?.["GIT_SSH_COMMAND"];
-  if (own) return own;
-  const result = await spawnGit({
-    gitPath: net.gitPath(),
-    cwd: repo,
-    args: ["config", "--get", "core.sshCommand"],
-    onCommand: net.onCommand,
-    gitEnv: net.gitEnv,
-    signal: net.signal
-  });
-  if (result.kind !== "ok") {
-    throw result.kind === "error" ? result.error : new Error(`git config: ${result.kind}`);
-  }
-  // 1: not set.
-  if (result.exitCode === 1) return "ssh";
-  if (result.exitCode !== 0) throw new Error(result.stderr.trim() || "git config failed");
-  return result.stdout.toString().trim() || "ssh";
-}
+/** GIT_SSH_COMMAND for a fetch made to ask nobody: the ssh command of the
+ *  repository whose git runs ssh — its `core.sshCommand`, else `ssh` — with
+ *  `-o BatchMode=yes` after its options. Looked up each time ssh runs, not
+ *  once: a `fetch --all` that recurses into a submodule runs ssh from the
+ *  submodule's git, with the submodule's own `core.sshCommand` (#532 review
+ *  1). Git runs this as `sh -c '<it> "$@"'` with the repository's GIT_DIR
+ *  set; `eval` runs the command the way git would have, the shell command it
+ *  is, with ssh's arguments kept whole. */
+const BATCH_SSH_COMMAND =
+  'ging_batch_ssh() { c=$("$GING_GIT" config --get core.sshCommand); [ -n "$c" ] || c=ssh; ' +
+  'eval "$c -o BatchMode=yes \\"\\$@\\""; }; ging_batch_ssh';
 
 /** `net`, its git unable to ask anyone (#532): an auto-fetch runs every few
  *  minutes unattended, so a remote that needs an answer — a key's
@@ -76,9 +64,11 @@ async function sshCommandOf(net: NetworkGit, repo: string): Promise<string> {
  *  and not to the terminal; ssh runs in BatchMode, after the options of the
  *  ssh command the fetch would have run, and with no askpass either. Not
  *  `askpass-empty.sh`: ssh takes its empty answer to some questions as a
- *  yes (#529). */
-async function quietNetworkGit(net: NetworkGit, repo: string): Promise<NetworkGit> {
-  const ssh = await sshCommandOf(net, repo);
+ *  yes (#529). The user's environment has no GIT_SSH_COMMAND to give
+ *  (`gitChildEnv` keeps it from git); one in `net.gitEnv` is what every git
+ *  of the fetch would run, submodules' too, and stays so. */
+function quietNetworkGit(net: NetworkGit): NetworkGit {
+  const own = net.gitEnv?.["GIT_SSH_COMMAND"];
   return {
     ...net,
     gitEnv: {
@@ -88,7 +78,8 @@ async function quietNetworkGit(net: NetworkGit, repo: string): Promise<NetworkGi
       // Git Credential Manager's own windows.
       GCM_INTERACTIVE: "never",
       SSH_ASKPASS_REQUIRE: "never",
-      GIT_SSH_COMMAND: `${ssh} -o BatchMode=yes`
+      GIT_SSH_COMMAND: own ? `${own} -o BatchMode=yes` : BATCH_SSH_COMMAND,
+      GING_GIT: net.gitPath()
     }
   };
 }
@@ -183,14 +174,14 @@ export function createFetchService(deps: FetchServiceDeps) {
           if (repo === null || autoFetchInFlight) return;
           autoFetchInFlight = true;
           deps
-            .runRepoMutation(repo, async () =>
+            .runRepoMutation(repo, () =>
               fetchAll(
                 net === undefined
                   ? gitClientFor(repo)
                   : stoppableNetworkCommands(
                       deps.gitClientFor(repo),
                       () => repo,
-                      await quietNetworkGit(net, repo)
+                      quietNetworkGit(net)
                     )
               )
             )
