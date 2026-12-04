@@ -62,6 +62,30 @@ describe("gitClientFactory (real git)", () => {
       const head = await client.getInstance().raw(["rev-parse", "HEAD"]);
       expect(head.trim()).toMatch(/^[0-9a-f]{40}$/);
     });
+
+    // formatGitError finds git's primary line by its `fatal:` / `error:`
+    // prefix, which a localised git translates (#533). Only the messages are
+    // pinned; the user's other locale categories pass through.
+    it("pins git's messages to English whatever the user's locale", async () => {
+      git(["config", "alias.nggecholocale", '!printf %s "$LC_MESSAGES|$LANGUAGE|$LC_TIME"'], repo);
+      setEnv("LC_TIME", "zh_TW.UTF-8");
+      const client = gitClientFactory(repo, "git");
+      expect(await client.getInstance().raw(["nggecholocale"])).toBe("C|C|zh_TW.UTF-8");
+    });
+
+    // On a git with the zh_TW translation installed this fails untranslated
+    // without the pin; where there is none it passes either way, and the env
+    // test above is what holds.
+    it.each([
+      ["LANG", "zh_TW.UTF-8"],
+      ["LC_ALL", "zh_TW.UTF-8"]
+    ])("keeps git's 'fatal:' prefix under %s=%s", async (key, value) => {
+      setEnv(key, value);
+      const client = gitClientFactory(repo, "git");
+      await expect(
+        client.getInstance().raw(["rev-parse", "--verify", "ngg-no-such-ref^{commit}"])
+      ).rejects.toThrow(/^fatal: /);
+    });
   });
 
   // simple-git 的建構是同步驗證 baseDir 的:`gitInstanceFactory` 呼叫

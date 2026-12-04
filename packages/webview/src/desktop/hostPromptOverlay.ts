@@ -200,7 +200,20 @@ function listRows(
     }
     list.append(row);
   });
+  markFirstShown(list);
   return names;
+}
+
+/** Mark the group heading that is the first of `list` to show, if one is:
+ *  drawn without the rule above it (#535). Not `:first-child`, which counts
+ *  what the filter hid. */
+function markFirstShown(list: HTMLElement): void {
+  const first = Array.from(list.children).find(
+    (child) => child instanceof HTMLElement && !child.hidden
+  );
+  list.querySelectorAll(".hostPromptGroup").forEach((head) => {
+    head.classList.toggle("firstShown", head === first);
+  });
 }
 
 /** A filter box over the rows of a list: typing hides the rows it no longer
@@ -208,6 +221,7 @@ function listRows(
  *  hears which rows still show. */
 function filterOver(
   prompt: Extract<HostPrompt, { kind: "pick" | "pickMany" }>,
+  list: HTMLElement,
   rows: HTMLElement[],
   names: readonly GroupName[],
   onFilter: (visible: number[]) => void
@@ -225,6 +239,7 @@ function filterOver(
     for (const { head, from, to } of names) {
       head.hidden = !visible.some((index) => index >= from && index < to);
     }
+    markFirstShown(list);
     onFilter(visible);
   });
   return filter;
@@ -249,7 +264,7 @@ function drawPick(
   // The row Enter would choose: the first that shows, moved by the arrows.
   let visible = prompt.items.map((_, index) => index);
   let active = -1;
-  const filter = filterOver(prompt, rows, names, (shown) => {
+  const filter = filterOver(prompt, list, rows, names, (shown) => {
     visible = shown;
     activate(shown[0] ?? -1);
   });
@@ -315,7 +330,7 @@ function drawPickMany(
     });
     return row;
   });
-  const filter = filterOver(prompt, rows, listRows(list, prompt.items, rows), () => {});
+  const filter = filterOver(prompt, list, rows, listRows(list, prompt.items, rows), () => {});
   // Every row checked counts, whether the filter shows it or not.
   const checked = () => boxes.flatMap((box, index) => (box.checked ? [index] : []));
   root.append(

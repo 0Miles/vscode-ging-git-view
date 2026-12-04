@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { harnessPage, harnessRepo, hostSays, pageErrors, posted } from "./harness";
 
@@ -16,6 +16,13 @@ function prompt(id: number, asked: Record<string, unknown>) {
 }
 
 const answers = (page: Page) => posted(page, "hostPromptAnswer");
+
+/** The rule and the gap drawn over a group's name, as the browser lays them. */
+const ruleOver = (name: Locator) =>
+  name.evaluate((head) => {
+    const style = globalThis.getComputedStyle(head);
+    return [style.borderTopWidth, style.marginTop];
+  });
 
 /** The id of what holds focus. */
 const focused = (page: Page) => page.evaluate(() => globalThis.document.activeElement?.id ?? null);
@@ -215,12 +222,26 @@ test("a pick list writes each named group's name over its rows, while one of the
   // Not rows: neither is an option, nor answers anything.
   await expect(overlay.locator('[role="option"], li:has(input)')).toHaveCount(4);
 
+  // The first name that shows has no rule nor gap over it (#535).
+  const remote = names.filter({ hasText: "Remote" });
+  const local = names.filter({ hasText: "Local" });
+  await expect(remote).toHaveClass(/firstShown/);
+  await expect(local).not.toHaveClass(/firstShown/);
+  expect(await ruleOver(remote)).toEqual(["0px", "0px"]);
+  expect(await ruleOver(local)).not.toEqual(["0px", "0px"]);
+
   // Each name follows its group: none of Remote's rows match.
   await page.keyboard.type("ma");
   await expect(names.filter({ visible: true })).toHaveText(["Local"]);
-  await page.keyboard.press("Control+A");
+  // Local shows first now, Remote hidden above it: no rule over Local.
+  await expect(local).toHaveClass(/firstShown/);
+  expect(await ruleOver(local)).toEqual(["0px", "0px"]);
+  await page.keyboard.press("ControlOrMeta+A");
   await page.keyboard.type("topic");
   await expect(names.filter({ visible: true })).toHaveText(["Remote", "Local"]);
+  await expect(remote).toHaveClass(/firstShown/);
+  await expect(local).not.toHaveClass(/firstShown/);
+  expect(await ruleOver(local)).not.toEqual(["0px", "0px"]);
 
   await overlay.getByText("origin/topic").click();
   await overlay.getByRole("button", { name: "OK" }).click();

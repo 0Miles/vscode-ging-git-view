@@ -30,7 +30,15 @@ import type {
   SideViewStashFilesMessage,
   SideViewStateMessage
 } from "./protocol";
-import { isMenuKey, keyboardMenuEvent, redrawTree, rowKeyed, rowOf, treeKeys } from "./tree";
+import {
+  isMenuKey,
+  keyboardMenuEvent,
+  redrawTree,
+  rowKeyed,
+  rowOf,
+  treeKeys,
+  treePosition
+} from "./tree";
 
 /** Each action's words and icon, as the graph's own stash menu has them
  *  (`refContextMenu`): the same actions, under the same names. */
@@ -93,14 +101,16 @@ export function createStashView(
   const stashOf = (id: string | undefined) =>
     id === undefined ? undefined : stashes().find((stash) => stash.id === id);
 
-  const stashHtml = (stash: SideViewStash, open: boolean): string => {
+  /** A stash's row, the `index`th of `siblings` stashes. */
+  const stashHtml = (stash: SideViewStash, open: boolean, index: number, siblings: number) => {
     const key = stashKey(stash.id);
-    return `<div class="sideViewRow stash" role="treeitem" aria-level="1" aria-expanded="${open}" tabindex="${key === focusKey ? 0 : -1}" data-key="${escapeHtml(key)}" data-stash="${escapeHtml(stash.id)}" title="${escapeHtml(stash.tooltip)}" style="padding-left:4px"><span class="sideViewTwisty">${svgIcons.chevronDown}</span><span class="sideViewIcon">${svgIcons.stash}</span><span class="sideViewLabel">${escapeHtml(stash.message)}</span><span class="sideViewDescription">${escapeHtml(stash.selector)}</span></div>`;
+    return `<div class="sideViewRow stash" role="treeitem" aria-level="1" ${treePosition(index, siblings)} aria-expanded="${open}" tabindex="${key === focusKey ? 0 : -1}" data-key="${escapeHtml(key)}" data-stash="${escapeHtml(stash.id)}" title="${escapeHtml(stash.tooltip)}" style="padding-left:4px"><span class="sideViewTwisty">${svgIcons.chevronDown}</span><span class="sideViewIcon">${svgIcons.stash}</span><span class="sideViewLabel">${escapeHtml(stash.message)}</span><span class="sideViewDescription">${escapeHtml(stash.selector)}</span></div>`;
   };
 
-  const fileHtml = (id: string, file: SideViewStashFile): string => {
+  /** A file's row, the `index`th of its stash's `siblings` files. */
+  const fileHtml = (id: string, file: SideViewStashFile, index: number, siblings: number) => {
     const key = fileKey(id, file.path);
-    return `<div class="sideViewRow stashFile" role="treeitem" aria-level="2" tabindex="${key === focusKey ? 0 : -1}" data-key="${escapeHtml(key)}" data-stash="${escapeHtml(id)}" data-path="${escapeHtml(file.path)}" title="${escapeHtml(file.tooltip)}" style="padding-left:16px"><span class="sideViewTwisty"></span><span class="sideViewLabel">${escapeHtml(file.name)}</span>${
+    return `<div class="sideViewRow stashFile" role="treeitem" aria-level="2" ${treePosition(index, siblings)} tabindex="${key === focusKey ? 0 : -1}" data-key="${escapeHtml(key)}" data-stash="${escapeHtml(id)}" data-path="${escapeHtml(file.path)}" title="${escapeHtml(file.tooltip)}" style="padding-left:16px"><span class="sideViewTwisty"></span><span class="sideViewLabel">${escapeHtml(file.name)}</span>${
       file.dir === "" ? "" : `<span class="sideViewDescription">${escapeHtml(file.dir)}</span>`
     }<span class="sideViewFileBadge badge${file.badge}">${file.badge}</span></div>`;
   };
@@ -118,14 +128,15 @@ export function createStashView(
     }
     const keys: string[] = [];
     const html: string[] = [];
-    for (const stash of listed) {
+    for (const [index, stash] of listed.entries()) {
       const open = expanded.has(stash.id);
       keys.push(stashKey(stash.id));
-      html.push(stashHtml(stash, open));
+      html.push(stashHtml(stash, open, index, listed.length));
       if (!open) continue;
-      for (const file of files.get(stash.id) ?? []) {
+      const its = files.get(stash.id) ?? [];
+      for (const [at, file] of its.entries()) {
         keys.push(fileKey(stash.id, file.path));
-        html.push(fileHtml(stash.id, file));
+        html.push(fileHtml(stash.id, file, at, its.length));
       }
     }
     if (focusKey === null || !keys.includes(focusKey)) {
