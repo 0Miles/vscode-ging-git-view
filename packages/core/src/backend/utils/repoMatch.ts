@@ -36,6 +36,12 @@ function locationIn(repo: string, filePath: string): RepoLocation | null {
   return { repo, filePath: filePath.slice(root.length + 1) };
 }
 
+/** Resolves a path to its real path, or null if it can't be resolved. */
+export type Realpath = (p: string) => string | null;
+
+/** The current time in milliseconds, injectable for testing. */
+export type Clock = () => number;
+
 /**
  * Resolve a path to the one spelling the OS gives its directory, or null if
  * it can't be resolved. Injectable for testing.
@@ -64,6 +70,39 @@ function defaultRealpath(p: string): string | null {
   }
 }
 
+/** How long a repository path that failed to resolve is taken as unresolvable
+ *  before it is tried again (#522). */
+export const REALPATH_RETRY_MS = 30_000;
+
+/**
+ * `realpath` remembering each path that failed to resolve, for
+ * `REALPATH_RETRY_MS`: until then the path is answered as unresolvable without
+ * asking the disk again. A path that resolved is not remembered.
+ *
+ * Resolving a repository on a network share that is off line blocks the
+ * extension host's thread for about 21 seconds (#522), and both the known
+ * repositories' spelling checks and the locator resolve every known
+ * repository; this keeps an off-line one to one such wait per retry time. It
+ * remembers repository paths only, so it holds one entry per repository that
+ * ever failed.
+ */
+export function rememberingFailures(realpath: Realpath, now: Clock = Date.now): Realpath {
+  const failedAt = new Map<string, number>();
+  return (p) => {
+    const at = failedAt.get(p);
+    if (at !== undefined && now() - at < REALPATH_RETRY_MS) return null;
+    const real = realpath(p);
+    if (real === null) failedAt.set(p, now());
+    else failedAt.delete(p);
+    return real;
+  };
+}
+
+/** The repository resolver the known repositories' spelling checks and the
+ *  shared locator share, so an off-line repository found by one is not tried
+ *  again by the other within the retry time. */
+export const knownRepoRealpath: Realpath = rememberingFailures(defaultRealpath);
+
 /**
  * Map a repository path (e.g. one supplied by the VS Code Source Control View,
  * which may go through a symbolic link) to the matching already-known repo,
@@ -74,7 +113,7 @@ function defaultRealpath(p: string): string | null {
 export function resolveToKnownRepo(
   repoPath: string,
   knownRepoPaths: string[],
-  realpath: (p: string) => string | null = defaultRealpath
+  realpath: Realpath = defaultRealpath
 ): string | null {
   if (knownRepoPaths.includes(repoPath)) return repoPath; // exact match — no resolution needed
   const target = realpath(repoPath);
@@ -94,7 +133,7 @@ export function resolveToKnownRepo(
 export function reposNotYetKnown(
   repoPaths: string[],
   knownRepoPaths: string[],
-  realpath: (p: string) => string | null = defaultRealpath
+  realpath: Realpath = knownRepoRealpath
 ): string[] {
   const known = new Set(knownRepoPaths);
   // Each known repository is resolved once, and only when a path needs it.
@@ -130,8 +169,16 @@ function slashed(p: string): string {
  * exist is resolved through its nearest existing folder, keeping the rest of
  * the path as given.
  */
-function realFilePath(filePath: string, realpath: (p: string) => string | null): string | null {
-  let head = filePath.replace(/\/+$/, "");
+function realFilePath(filePath: string, realpath: Realpath): string | null {
+  // A UNC path may come spelled with backslashes; walk it with "/".
+  let head = (filePath.startsWith("\\\\") ? filePath.replace(/\\/g, "/") : filePath).replace(
+    /\/+$/,
+    ""
+  );
+  // A UNC path is walked no higher than its share: above it is the server
+  // alone, then the root, which Windows resolves to the current drive's (#522).
+  const share = /^\/\/[^/]+(?:\/[^/]+)?/.exec(head);
+  const floor = share === null ? 0 : share[0].length;
   let tail = "";
   for (;;) {
     const real = realpath(head);
@@ -139,11 +186,14 @@ function realFilePath(filePath: string, realpath: (p: string) => string | null):
     const cut = head.lastIndexOf("/");
     // Stop at the root: "" on POSIX, a bare drive ("C:") on Windows, which
     // would resolve to that drive's current folder rather than its root.
-    if (cut <= 0 || /^[A-Za-z]:$/.test(head.slice(0, cut))) return null;
+    if (cut <= 0 || cut < floor || /^[A-Za-z]:$/.test(head.slice(0, cut))) return null;
     tail = head.slice(cut) + tail;
     head = head.slice(0, cut);
   }
 }
+
+/** A located file, and until when the answer holds. */
+type Located = { location: RepoLocation | null; until: number };
 
 /**
  * A `blameLocation` that also matches a file spelled differently from the
@@ -152,60 +202,126 @@ function realFilePath(filePath: string, realpath: (p: string) => string | null):
  * and the file's path inside it as git spells it.
  *
  * A file whose path starts with a known repository is answered from the
- * strings alone, as `blameLocation` does. Only a file that matches none is
- * resolved on disk, and since the cursor moves within one file far more often
- * than it changes files, the answer is remembered until the known repositories
- * change; their real paths are remembered for as long as the locator lives.
+ * strings alone when no other known repository lies inside that one on disk.
+ * When one does (a worktree or clone known only by another spelling, #521),
+ * the file is resolved on disk too, so it goes to the innermost repository. A
+ * file that matches no repository by its string is resolved on disk.
+ *
+ * Since the cursor moves within one file far more often than it changes
+ * files, an answer is remembered until the known repositories change; the
+ * repositories' real paths are remembered for as long as the locator lives.
+ * A repository that fails to resolve is tried again only after
+ * `REALPATH_RETRY_MS` (see `rememberingFailures`; pass `repoRealpath` to share
+ * that memory), and a file found in no repository while some path failed to
+ * resolve is looked up again after that time too: the disk may be back (#522).
  */
 export function createRepoLocator(
-  realpath: (p: string) => string | null = defaultRealpath
+  realpath: Realpath = defaultRealpath,
+  {
+    now = Date.now,
+    repoRealpath = rememberingFailures(realpath, now)
+  }: { now?: Clock; repoRealpath?: Realpath } = {}
 ): RepoLocator {
   const realRepoPaths = new Map<string, string>();
-  const located = new Map<string, RepoLocation | null>();
+  const located = new Map<string, Located>();
   let locatedFor: string | null = null;
 
-  const realRepoPath = (repo: string): string | null => {
-    const cached = realRepoPaths.get(repo);
-    if (cached !== undefined) return cached;
-    const real = realpath(repo);
-    if (real === null) return null; // not remembered: it may exist later
-    const spelled = slashed(real);
-    realRepoPaths.set(repo, spelled);
-    return spelled;
-  };
+  /** Locates one file, noting whether any path failed to resolve meanwhile. */
+  const lookup = (filePath: string, knownRepoPaths: string[], spelledRepo: string | null) => {
+    let failed = false;
 
-  const locateOnDisk = (filePath: string, knownRepoPaths: string[]): RepoLocation | null => {
-    const real = realFilePath(filePath, realpath);
-    if (real === null) return null;
-    // Real root -> the known repository spelled that way first.
-    const repoOfRoot = new Map<string, string>();
-    for (const repo of knownRepoPaths) {
-      const root = realRepoPath(repo);
-      if (root !== null && !repoOfRoot.has(root)) repoOfRoot.set(root, repo);
-    }
-    const root = repoContainingPath(real, [...repoOfRoot.keys()]);
-    const inRoot = root === null ? null : locationIn(root, real);
-    return inRoot === null
-      ? null
-      : { repo: repoOfRoot.get(inRoot.repo)!, filePath: inRoot.filePath };
+    const realRepoPath = (repo: string): string | null => {
+      const cached = realRepoPaths.get(repo);
+      if (cached !== undefined) return cached;
+      const real = repoRealpath(repo);
+      if (real === null) {
+        failed = true; // not remembered here: it may exist later
+        return null;
+      }
+      const spelled = slashed(real);
+      realRepoPaths.set(repo, spelled);
+      return spelled;
+    };
+
+    const realFile = (): string | null => {
+      const real = realFilePath(filePath, realpath);
+      if (real === null) failed = true;
+      return real;
+    };
+
+    /** The file in whichever of `roots` (real root -> known repo) holds it,
+     *  the deepest, or undefined when none does; null for a root itself. */
+    const inRealRoots = (real: string, roots: Map<string, string>) => {
+      const root = repoContainingPath(real, [...roots.keys()]);
+      if (root === null) return undefined;
+      const inRoot = locationIn(root, real);
+      return inRoot === null ? null : { repo: roots.get(root)!, filePath: inRoot.filePath };
+    };
+
+    const onDisk = (): RepoLocation | null => {
+      const real = realFile();
+      if (real === null) return null;
+      // Real root -> the known repository spelled that way first.
+      const repoOfRoot = new Map<string, string>();
+      for (const repo of knownRepoPaths) {
+        const root = realRepoPath(repo);
+        if (root !== null && !repoOfRoot.has(root)) repoOfRoot.set(root, repo);
+      }
+      return inRealRoots(real, repoOfRoot) ?? null;
+    };
+
+    /** Inside `outer`, which the path starts with: the innermost repository
+     *  holding the file on disk, resolving the file only when some known
+     *  repository spelled otherwise lies inside `outer` on disk. */
+    const nestedIn = (outer: string): RepoLocation | null => {
+      const asSpelled = locationIn(outer, filePath);
+      const outerRoot = realRepoPath(outer);
+      if (outerRoot === null) return asSpelled;
+      const outerFolder = outer.replace(/\/$/, "") + "/";
+      const nested = new Map<string, string>();
+      for (const repo of knownRepoPaths) {
+        // One spelled inside `outer` would have matched the path by its string.
+        if (repo === outer || repo.startsWith(outerFolder)) continue;
+        const root = realRepoPath(repo);
+        if (root !== null && root.startsWith(outerRoot + "/") && !nested.has(root)) {
+          nested.set(root, repo);
+        }
+      }
+      if (nested.size === 0) return asSpelled;
+      const real = realFile();
+      if (real === null) return asSpelled;
+      const inNested = inRealRoots(real, nested);
+      return inNested === undefined ? asSpelled : inNested;
+    };
+
+    const location = spelledRepo === null ? onDisk() : nestedIn(spelledRepo);
+    return { location, failed };
   };
 
   return (filePath, knownRepoPaths) => {
     const spelledRepo = repoContainingPath(filePath, knownRepoPaths);
-    if (spelledRepo !== null) return locationIn(spelledRepo, filePath);
+    // Alone, the repository the path starts with has nothing nested in it.
+    if (spelledRepo !== null && knownRepoPaths.length === 1) {
+      return locationIn(spelledRepo, filePath);
+    }
     const knownKey = knownRepoPaths.join("\0");
     if (knownKey !== locatedFor) {
       located.clear();
       locatedFor = knownKey;
     }
     const cached = located.get(filePath);
-    if (cached !== undefined) return cached;
-    const location = locateOnDisk(filePath, knownRepoPaths);
+    if (cached !== undefined && now() < cached.until) return cached.location;
+    const { location, failed } = lookup(filePath, knownRepoPaths, spelledRepo);
+    located.delete(filePath);
     if (located.size >= LOCATED_FILES_KEPT) located.delete(located.keys().next().value as string);
-    located.set(filePath, location);
+    // A miss some failure led to holds only until the failure is retried.
+    const until = failed && location === null ? now() + REALPATH_RETRY_MS : Infinity;
+    located.set(filePath, { location, until });
     return location;
   };
 }
 
 /** The locator inline blame and "open to the repo of the active editor" share. */
-export const locateInKnownRepos: RepoLocator = createRepoLocator();
+export const locateInKnownRepos: RepoLocator = createRepoLocator(defaultRealpath, {
+  repoRealpath: knownRepoRealpath
+});
