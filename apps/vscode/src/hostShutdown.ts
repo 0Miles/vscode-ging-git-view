@@ -10,7 +10,12 @@
  * `activate` and its `deactivate` is `deactivateHost`.
  */
 
-import { createStoppedGits, type NetworkGit } from "@ging/core/backend/gitRun";
+import type { GitClient } from "@ging/core/backend/gitClient";
+import {
+  createStoppedGits,
+  type NetworkGit,
+  stoppableNetworkCommands
+} from "@ging/core/backend/gitRun";
 import {
   createFetchService,
   type FetchService,
@@ -56,25 +61,49 @@ export function createHostShutdown(): HostShutdown {
  * git hands back. The extension's, not a graph panel's: these run for the
  * side views and commands with no graph open, so closing the panel stops none
  * of them.
+ *
+ * `stoppable` puts a git client under the same shutdown: the graph panel's
+ * (#539), whose Fetch button and pushes reach git as its `raw` calls. Its
+ * network commands run in the repository the client is bound to when each
+ * starts, so a panel `setRepo` has moved runs them in the new one.
  */
 export function createShutDownFetching(deps: {
   watcher: () => Pick<Watcher, "mute" | "unmute"> | undefined;
   afterMutation: () => void;
   fetch: Omit<FetchServiceDeps, "runRepoMutation" | "networkGit">;
   networkGit: Omit<NetworkGit, "signal" | "onAborted">;
-}): { runRepoMutation: RunRepoMutation; fetchService: FetchService } {
+}): {
+  runRepoMutation: RunRepoMutation;
+  fetchService: FetchService;
+  stoppable: (client: GitClient) => GitClient;
+} {
   const shutdown = startHostShutdown();
   const runRepoMutation = createRunRepoMutation({
     watcher: deps.watcher,
     afterMutation: deps.afterMutation,
     signal: shutdown.signal
   });
-  const fetchService = createFetchService({
-    ...deps.fetch,
-    runRepoMutation,
-    networkGit: { ...deps.networkGit, signal: shutdown.signal, onAborted: shutdown.onAborted }
+  const networkGit: NetworkGit = {
+    ...deps.networkGit,
+    signal: shutdown.signal,
+    onAborted: shutdown.onAborted
+  };
+  const fetchService = createFetchService({ ...deps.fetch, runRepoMutation, networkGit });
+  const stoppable = (client: GitClient): GitClient => ({
+    ...client,
+    getInstance: () => {
+      const repo = client.getRepo();
+      // Bound to no repository yet: nothing it runs goes to a remote.
+      return repo === null || repo === ""
+        ? client.getInstance()
+        : stoppableNetworkCommands(
+            client.getInstance(),
+            () => client.getRepo() ?? repo,
+            networkGit
+          );
+    }
   });
-  return { runRepoMutation, fetchService };
+  return { runRepoMutation, fetchService, stoppable };
 }
 
 let current: HostShutdown | undefined;

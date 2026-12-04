@@ -57,6 +57,8 @@ export function gitClientFactory(
   // setGitPath ——都會再炸一次。那不是一次失敗,是一個持續產出錯誤結果的損毀狀態。
   return {
     getInstance: (): SimpleGit => git,
+    /** The repository it is bound to now: the last `setRepo` that took. */
+    getRepo: (): string | null => repoPath,
     setRepo(newRepoPath: string) {
       const next = create(newRepoPath, gitPath);
       repoPath = newRepoPath;
