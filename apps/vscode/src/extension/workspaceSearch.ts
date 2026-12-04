@@ -9,6 +9,8 @@ import { RepoManager } from "./repoManager";
 export function createRepoSearch(repoManager: RepoManager, config: Config) {
   let maxDepthOfRepoSearch = config.maxDepthOfRepoSearch();
 
+  /** Add the repos found in `directory`; returns whether any was added, one
+   *  already known under another spelling not counting (#521). */
   async function searchDirectoryForRepos(directory: string, maxDepth: number): Promise<boolean> {
     const found = await searchDirectoryForReposUtil(
       directory,
@@ -16,10 +18,11 @@ export function createRepoSearch(repoManager: RepoManager, config: Config) {
       config.gitPath(),
       Object.keys(repoManager.getRepos())
     );
+    let added = false;
     for (const repo of found) {
-      repoManager.addRepo(repo);
+      if (repoManager.addRepo(repo)) added = true;
     }
-    return found.length > 0;
+    return added;
   }
 
   async function searchWorkspaceForRepos() {

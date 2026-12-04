@@ -10,6 +10,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { AskpassManager } from "@ging/core/extension/askpass/askpassManager";
 import type { Prompts } from "@ging/core/host/ports";
 
+import { gitSh } from "@ging/core/tests/gitSh";
+
 // The host half of GIT_ASKPASS: git's helper posts the prompt it was given to
 // the manager's IPC handle and writes whatever comes back to git. Driven here
 // the way `askpassMain` drives it, with the user's answer from a fake prompt.
@@ -410,10 +412,14 @@ function run(
   });
 }
 
+/** The sh git runs GIT_ASKPASS with (#531): Git for Windows' own `bin/sh.exe`
+ *  on Windows, which its default install keeps off `PATH`; `sh` elsewhere. */
+const shell = gitSh();
+
 /** `sh askpass.sh '<prompt>'`, as git runs GIT_ASKPASS. */
 function runScript(prompt: string, env: NodeJS.ProcessEnv, cwd?: string): Promise<Run> {
   const script = path.join(helperDir, "askpass.sh").split("\\").join("/");
-  return run("sh", [script, prompt], env, cwd);
+  return run(shell.sh!, [script, prompt], env, cwd);
 }
 
 /** Lines a run wrote to stderr. */
@@ -422,6 +428,11 @@ function stderrLines(res: Run): string[] {
 }
 
 describe("askpass helper", () => {
+  // Without git's sh there is nothing to run the script with: skip, saying why.
+  beforeEach((ctx) => {
+    if (shell.missing !== undefined) ctx.skip(`no sh to run askpass.sh with: ${shell.missing}`);
+  });
+
   it("hands git's prompt to askpassMain as one argument, spaces and glob characters untouched", async () => {
     // Files the prompt's `*` and `?.txt` would match, were the shell to expand them.
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ging-askpass-glob-"));

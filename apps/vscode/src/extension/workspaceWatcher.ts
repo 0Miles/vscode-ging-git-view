@@ -13,10 +13,18 @@ type WorkspaceApi = Pick<
   "createFileSystemWatcher" | "onDidChangeWorkspaceFolders" | "workspaceFolders"
 >;
 
+/**
+ * Watches the workspace folders for repositories coming and going.
+ *
+ * `restoreOpenRepos` runs after every removal and adds back the repositories
+ * the built-in git extension still has open, which reports no change for them
+ * (#521); it returns whether it added any. The watcher broadcasts the set.
+ */
 export function createRepoWatcher(
   repoManager: RepoManager,
   config: Config,
   repoSearch: RepoSearch,
+  restoreOpenRepos: () => Promise<boolean>,
   workspace: WorkspaceApi = vscode.workspace,
   debounceDelay = 1000
 ) {
@@ -30,7 +38,11 @@ export function createRepoWatcher(
     debounceDelay
   );
   const changedPaths = debouncedBatch(
-    async (path) => !(await doesPathExist(path)) && repoManager.removeReposWithinFolder(path),
+    async (path) => {
+      if ((await doesPathExist(path)) || !repoManager.removeReposWithinFolder(path)) return false;
+      await restoreOpenRepos();
+      return true;
+    },
     sendRepos,
     debounceDelay
   );
@@ -53,7 +65,13 @@ export function createRepoWatcher(
 
   function onWatcherDelete(uri: vscode.Uri) {
     const path = folderOf(uri);
-    if (path !== null && repoManager.removeReposWithinFolder(path)) repoManager.sendRepos();
+    if (path === null || !repoManager.removeReposWithinFolder(path)) return;
+    repoManager.sendRepos();
+    folderChanges.track(
+      (async () => {
+        if (await restoreOpenRepos()) repoManager.sendRepos();
+      })()
+    );
   }
 
   function startWatchingFolder(path: string) {
@@ -89,7 +107,10 @@ export function createRepoWatcher(
         if (repoManager.removeReposWithinFolder(path)) changes = true;
         stopWatchingFolder(path);
       }
-      if (changes) repoManager.sendRepos();
+      if (changes) {
+        await restoreOpenRepos();
+        repoManager.sendRepos();
+      }
     }
   }
 
@@ -108,9 +129,9 @@ export function createRepoWatcher(
     },
     /**
      * Run any batch still waiting out its debounce now, and settle once every
-     * batch and workspace folder change has finished — including work they
-     * queued while running. Once it resolves, nothing already reported to the
-     * watcher can still reach the repo manager.
+     * batch, workspace folder change and restore after a removal has finished
+     * — including work they queued while running. Once it resolves, nothing
+     * already reported to the watcher can still reach the repo manager.
      *
      * For tests: the batches are timers over real file system checks, so a
      * fixed sleep can only guess they are done, and cannot show that no
