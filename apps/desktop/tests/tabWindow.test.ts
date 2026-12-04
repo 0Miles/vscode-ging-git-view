@@ -733,12 +733,12 @@ describe("new tabs", () => {
   it("leave another Tab in front when the repository opened from a new tab has a Tab already (#502)", async () => {
     let answer!: () => void;
     /** Git held from answering, once set. */
-    const git = { holding: false };
+    const gate = { holding: false };
     const held = new Promise<void>((resolve) => {
       answer = resolve;
     });
     const { folder, session } = setUp(async (target) => {
-      if (git.holding) await held;
+      if (gate.holding) await held;
       return folderIdentity(target);
     });
     const [a, b] = [folder(), folder()];
@@ -747,7 +747,7 @@ describe("new tabs", () => {
     const tabB = await window.openRepo(b);
     const blank = window.tabs.openNew();
 
-    git.holding = true;
+    gate.holding = true;
     const opening = window.openRepo(a, { into: blank.id });
     // The user goes back to b's Tab while git is asked.
     window.tabs.focus(tabB.id);
