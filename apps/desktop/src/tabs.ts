@@ -1,28 +1,32 @@
 /* The desktop host's Tabs (GLOSSARY.md), as a list apart from Electron: which
- * Tabs are open, in what order, which one is focused, and the rule that a
- * repository is open in at most one of them (#393, #506). What a Tab shows —
- * its view, its webview instance, which of its repository's worktrees — is
- * the main process's, handed in as `C`. */
+ * Tabs are open, in what order, which one is focused, the rule that a
+ * repository is open in at most one of them (#393, #506), and that the window
+ * is never without one: a new tab — a Tab on no repository yet, showing the
+ * Welcome page — takes the place of the last one closed (#501). What a Tab
+ * shows — its view, its webview instance, which of its repository's
+ * worktrees — is the main process's, handed in as `C`. */
 
 export type Tab<C> = {
   /** Unique for the life of the process; never reused. */
   readonly id: number;
   /** What tells its repository from any other (tabWindow.ts: its common dir,
-   *  or a path where git could not say). Changed only by `rekey`. */
-  repo: string;
+   *  or a path where git could not say); `null` for a new tab, which is on no
+   *  repository yet. Changed only by `rekey`. */
+  repo: string | null;
   content: C;
 };
 
 export type Tabs<C> = {
   /** In the order the tab strip shows them. */
   list(): readonly Tab<C>[];
-  /** The Tab in front, or null when the Welcome page shows: there is no Tab,
-   *  or it was brought forward over them (`focusWelcome`). */
+  /** The Tab in front — a new tab, or a repository's. Null only while there
+   *  is no Tab at all: before the first opens, and once `disposeAll` ran. */
   focused(): Tab<C> | null;
-  /** The Tab open on `repo`, spelled exactly so, if any. */
+  /** The Tab open on `repo`, spelled exactly so, if any: never a new tab. */
   find(repo: string): Tab<C> | null;
-  /** Tab `id` is on `repo` from now on — unless another Tab already is,
-   *  which would break the rule; false then, and for an id no Tab has. */
+  /** Tab `id` is on `repo` from now on — a new tab becoming that repository's
+   *  where it stands — unless another Tab already is, which would break the
+   *  rule; false then, and for an id no Tab has. */
   rekey(id: number, repo: string): boolean;
   /** Focus the Tab open on `repo`, or else open one after the others, with
    *  what `make` makes, and focus that. `opened` says which. In the
@@ -33,20 +37,15 @@ export type Tabs<C> = {
     make: () => C,
     options?: { background?: boolean }
   ): { tab: Tab<C>; opened: boolean };
+  /** Open a new tab after the others, with what `newTab` makes, and focus
+   *  it. Throws once `disposeAll` has run. */
+  openNew(): Tab<C>;
   /** Bring Tab `id` to the front; an id no Tab has changes nothing. */
   focus(id: number): void;
   /** Close Tab `id` and dispose of what it showed. Closing the focused Tab
-   *  focuses the one to its right, or else to its left. */
+   *  focuses the one to its right, or else to its left; closing the last
+   *  one opens a new tab in its place, focused (#501). */
   close(id: number): void;
-  /** Bring the Welcome page forward over the Tabs (#461): none is focused,
-   *  and the one that was is the one `restoreFocus` goes back to. */
-  focusWelcome(): void;
-  /** What `restoreFocus` would focus while the Welcome page is in front over
-   *  Tabs: the Tab that was in front, or — once it has closed — the one
-   *  `close` would have focused in its place; otherwise null. */
-  returnTo(): Tab<C> | null;
-  /** Leave the Welcome page for `returnTo`, if there is one. */
-  restoreFocus(): void;
   /** Close every Tab without a word to `onChange`: the window is going, and
    *  the list as it stood is what the next session opens. No Tab opens after
    *  it (`open`). */
@@ -56,6 +55,8 @@ export type Tabs<C> = {
 };
 
 type TabsDeps<C> = {
+  /** What a new tab shows, for the Tab `id` it will be. */
+  newTab(id: number): C;
   /** Done with what a Tab showed. */
   dispose(content: C): void;
   /** Told after every change to the list, its order or its focus. */
@@ -67,6 +68,7 @@ type TabsDeps<C> = {
 };
 
 export function createTabs<C>({
+  newTab,
   dispose: disposeContent,
   onChange,
   onDisposeError = () => {}
@@ -79,24 +81,29 @@ export function createTabs<C>({
     }
   };
   let tabs: Tab<C>[] = [];
-  /** The Tab in front, or — while `welcomeInFront` — the one behind it. */
   let focusedId: number | null = null;
-  let welcomeInFront = false;
   let nextId = 0;
   let gone = false;
 
   const find = (repo: string) => tabs.find((tab) => tab.repo === repo) ?? null;
   const byId = (id: number | null) => tabs.find((tab) => tab.id === id) ?? null;
   const focus = (id: number) => {
-    if ((focusedId === id && !welcomeInFront) || !tabs.some((tab) => tab.id === id)) return;
+    if (focusedId === id || !tabs.some((tab) => tab.id === id)) return;
     focusedId = id;
-    welcomeInFront = false;
     onChange();
+  };
+  /** A new tab after the others, focused, with no word to `onChange` yet. */
+  const addNew = (): Tab<C> => {
+    const id = ++nextId;
+    const tab: Tab<C> = { id, repo: null, content: newTab(id) };
+    tabs = [...tabs, tab];
+    focusedId = id;
+    return tab;
   };
 
   return {
     list: () => tabs,
-    focused: () => (welcomeInFront ? null : byId(focusedId)),
+    focused: () => byId(focusedId),
     find,
     rekey(id, repo) {
       const tab = byId(id);
@@ -115,12 +122,15 @@ export function createTabs<C>({
       const tab: Tab<C> = { id: ++nextId, repo, content: make() };
       tabs = [...tabs, tab];
       // Behind the one in front — in front only when there is none.
-      if (!background || focusedId === null) {
-        focusedId = tab.id;
-        welcomeInFront = false;
-      }
+      if (!background || focusedId === null) focusedId = tab.id;
       onChange();
       return { tab, opened: true };
+    },
+    openNew() {
+      if (gone) throw new Error("tabs: the window is gone, no new tab opens");
+      const tab = addNew();
+      onChange();
+      return tab;
     },
     focus,
     close(id) {
@@ -130,23 +140,15 @@ export function createTabs<C>({
       tabs = [...tabs];
       if (focusedId === id) focusedId = (tabs[index] ?? tabs[index - 1] ?? null)?.id ?? null;
       dispose(closed.content);
+      // Never a window with nothing in it: a new tab where the last one was.
+      if (tabs.length === 0 && !gone) addNew();
       onChange();
-    },
-    focusWelcome() {
-      if (welcomeInFront || focusedId === null) return;
-      welcomeInFront = true;
-      onChange();
-    },
-    returnTo: () => (welcomeInFront ? byId(focusedId) : null),
-    restoreFocus() {
-      if (welcomeInFront && focusedId !== null) focus(focusedId);
     },
     disposeAll() {
       gone = true;
       const closing = tabs;
       tabs = [];
       focusedId = null;
-      welcomeInFront = false;
       closing.forEach((tab) => dispose(tab.content));
     },
     disposed: () => gone

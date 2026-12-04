@@ -2,20 +2,23 @@ import { describe, expect, it } from "vitest";
 
 import { createTabs } from "@ging/desktop/tabs";
 
-// The desktop host's Tabs as a list (#393): open, focus and close, and a
-// repository open in at most one Tab (GLOSSARY.md's Tab).
+// The desktop host's Tabs as a list (#393): open, focus and close, a
+// repository open in at most one Tab, and a new tab whenever there would be
+// none (#501; GLOSSARY.md's Tab and New tab).
 
 function setUp() {
   const disposed: string[] = [];
   let changes = 0;
   const tabs = createTabs<string>({
+    newTab: (id) => `new tab ${id}`,
     dispose: (content) => disposed.push(content),
     onChange: () => changes++
   });
   /** Open `repo`, its Tab showing `repo` itself. */
   const open = (repo: string) => tabs.open(repo, () => repo);
   const repos = () => tabs.list().map((tab) => tab.repo);
-  return { tabs, open, repos, disposed, changes: () => changes };
+  const contents = () => tabs.list().map((tab) => tab.content);
+  return { tabs, open, repos, contents, disposed, changes: () => changes };
 }
 
 describe("the desktop host's Tabs", () => {
@@ -86,15 +89,66 @@ describe("the desktop host's Tabs", () => {
     expect(tabs.focused()).toBe(b);
   });
 
-  it("have none focused, and the Welcome page showing, once the last one closes", () => {
-    const { tabs, open, disposed } = setUp();
+  it("open a new tab in the last one's place, focused, once it closes (#501)", () => {
+    const { tabs, open, repos, contents, disposed, changes } = setUp();
     const a = open("/a").tab;
+    const before = changes();
 
     tabs.close(a.id);
 
+    expect(repos()).toEqual([null]);
+    expect(tabs.focused()).toBe(tabs.list()[0]);
+    expect(tabs.focused()!.id).not.toBe(a.id);
+    expect(contents()).toEqual([`new tab ${tabs.focused()!.id}`]);
+    expect(disposed).toEqual(["/a"]);
+    expect(changes()).toBe(before + 1);
+
+    // The only new tab closed: another in its place.
+    const only = tabs.focused()!;
+    tabs.close(only.id);
+    expect(repos()).toEqual([null]);
+    expect(tabs.focused()!.id).not.toBe(only.id);
+    expect(disposed).toEqual(["/a", `new tab ${only.id}`]);
+  });
+
+  it("open new tabs after the others, each its own, focused (#501)", () => {
+    const { tabs, open, repos, contents, changes } = setUp();
+    open("/a");
+    const before = changes();
+
+    const first = tabs.openNew();
+    const second = tabs.openNew();
+
+    expect(repos()).toEqual(["/a", null, null]);
+    expect(contents()).toEqual(["/a", `new tab ${first.id}`, `new tab ${second.id}`]);
+    expect(first.id).not.toBe(second.id);
+    expect(tabs.focused()).toBe(second);
+    expect(changes()).toBe(before + 2);
+    // A new tab is on no repository: never found as one.
+    expect(tabs.find("/a")).toBe(tabs.list()[0]);
+  });
+
+  it("make a new tab a repository's where it stands, unless another Tab holds it (#501)", () => {
+    const { tabs, open, repos } = setUp();
+    open("/a");
+    const blank = tabs.openNew();
+    open("/b");
+
+    expect(tabs.rekey(blank.id, "/a")).toBe(false);
+    expect(tabs.rekey(blank.id, "/c")).toBe(true);
+
+    expect(repos()).toEqual(["/a", "/c", "/b"]);
+    expect(tabs.find("/c")).toBe(blank);
+  });
+
+  it("open no new tab once the window is gone", () => {
+    const { tabs, open } = setUp();
+    open("/a");
+    tabs.disposeAll();
+
+    expect(() => tabs.openNew()).toThrow(/window is gone/);
     expect(tabs.list()).toEqual([]);
     expect(tabs.focused()).toBeNull();
-    expect(disposed).toEqual(["/a"]);
   });
 
   it("let a repository open again once its Tab has closed", () => {
@@ -121,84 +175,11 @@ describe("the desktop host's Tabs", () => {
     expect(tabs.focused()).toBe(a);
   });
 
-  // #461: a clone brings the Welcome page forward over the Tabs.
-  it("bring the Welcome page forward with Tabs open, none of them focused, and go back to the one that was", () => {
-    const { tabs, open, repos, changes } = setUp();
-    const a = open("/a").tab;
-    open("/b");
-    tabs.focus(a.id);
-    const before = changes();
-
-    tabs.focusWelcome();
-
-    expect(tabs.focused()).toBeNull();
-    expect(repos()).toEqual(["/a", "/b"]);
-    expect(tabs.returnTo()).toBe(a);
-    expect(changes()).toBe(before + 1);
-
-    tabs.focusWelcome();
-    expect(changes()).toBe(before + 1);
-
-    tabs.restoreFocus();
-    expect(tabs.focused()).toBe(a);
-    expect(tabs.returnTo()).toBeNull();
-    expect(changes()).toBe(before + 2);
-  });
-
-  it("go back from the Welcome page to the neighbour close would have chosen, once the Tab that was in front has closed", () => {
-    const { tabs, open } = setUp();
-    const [a, b, c] = ["/a", "/b", "/c"].map((repo) => open(repo).tab);
-    tabs.focus(b.id);
-    tabs.focusWelcome();
-
-    tabs.close(b.id);
-    expect(tabs.focused()).toBeNull();
-    expect(tabs.returnTo()).toBe(c);
-    tabs.close(c.id);
-    expect(tabs.returnTo()).toBe(a);
-    tabs.close(a.id);
-    expect(tabs.returnTo()).toBeNull();
-
-    tabs.restoreFocus();
-    expect(tabs.focused()).toBeNull();
-  });
-
-  it("leave the Welcome page for a Tab focused or opened while it was in front", () => {
-    const { tabs, open } = setUp();
-    const a = open("/a").tab;
-    const b = open("/b").tab;
-    tabs.focusWelcome();
-
-    tabs.focus(a.id);
-    expect(tabs.focused()).toBe(a);
-    expect(tabs.returnTo()).toBeNull();
-    // Nothing to go back to: a Tab is in front.
-    tabs.restoreFocus();
-    expect(tabs.focused()).toBe(a);
-
-    tabs.focusWelcome();
-    tabs.open("/b", () => "again");
-    expect(tabs.focused()).toBe(b);
-    tabs.focusWelcome();
-    const c = open("/c").tab;
-    expect(tabs.focused()).toBe(c);
-    expect(tabs.list()).toEqual([a, b, c]);
-  });
-
-  it("change nothing bringing the Welcome page forward with no Tab open", () => {
-    const { tabs, changes } = setUp();
-
-    tabs.focusWelcome();
-    tabs.restoreFocus();
-
-    expect(changes()).toBe(0);
-    expect(tabs.focused()).toBeNull();
-  });
-
   it("dispose of every Tab when the window goes, even after one of them throws", () => {
     const disposed: string[] = [];
     const errors: unknown[] = [];
     const tabs = createTabs<string>({
+      newTab: (id) => `new tab ${id}`,
       dispose: (content) => {
         disposed.push(content);
         if (content === "/a") throw new Error("gone already");

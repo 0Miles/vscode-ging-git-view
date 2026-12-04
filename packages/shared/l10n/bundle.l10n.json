@@ -463,6 +463,7 @@
   "desktop.cannotOpenRepo": "Cannot open {0}: it is not a Git repository.",
   "desktop.cannotOpenTerminal": "Could not open a terminal: {0}",
   "desktop.tab.close": "Close Tab",
+  "desktop.tab.newTab": "New Tab",
   "desktop.tab.worktreeTooltip": "{0}\nA worktree of {1}",
   "desktop.workingTree.title": "Source Control",
   "desktop.workingTree.close": "Close",

@@ -16,10 +16,12 @@ export type Notice = { title: string; detail: string };
 
 /** What a page shows: a graph, or in its place a notice saying why there is
  *  none — `null` when nothing was asked for, which is a page left empty — or
- *  the app's settings (#397), or the window's own page: the tab strip over
- *  the Welcome page, both drawn from what the host sends it (#393). */
+ *  the app's settings (#397), or the window's own page: the tab strip, drawn
+ *  from what the host sends it (#393), or a new tab's: the Welcome page,
+ *  likewise (#501). */
 export type PageContent =
   | { window: true }
+  | { welcome: true }
   | {
       graph: {
         viewState: GitGraphViewState;
@@ -62,9 +64,10 @@ function graphColourStyles(colours: string[]): { variables: string; rules: strin
  *
  * A graph page also carries what the graph boots with: its markup, and the
  * `viewState` and `l10n` globals; a settings page, the `settingsPage` global
- * and the element it is built in. Which kind a page is — graph, notice or
- * settings — is written on `<html>` as `data-ging-page`, and the bundle starts
- * what it shows by it (`desktop/main.ts`).
+ * and the element it is built in. Which kind a page is — graph, notice,
+ * settings, the window's or a new tab's — is written on `<html>` as
+ * `data-ging-page`, and the bundle starts what it shows by it
+ * (`desktop/main.ts`).
  */
 export function buildDesktopPage(theme: Theme, content: PageContent): string {
   const style = themeStyle(theme);
@@ -73,6 +76,7 @@ export function buildDesktopPage(theme: Theme, content: PageContent): string {
   const notice = "notice" in content ? content.notice : null;
   const settings = "settings" in content ? content.settings : null;
   const windowPage = "window" in content;
+  const welcomePage = "welcome" in content;
 
   let scriptSrc = "'self'";
   /** What a graph page's diff viewer loads besides scripts and styles (#404):
@@ -83,7 +87,9 @@ export function buildDesktopPage(theme: Theme, content: PageContent): string {
   let body: string;
   if (windowPage) {
     body = `<body class="${bodyClass}">
-<div id="tabStrip" hidden></div>
+<div id="tabStrip" hidden></div>`;
+  } else if (welcomePage) {
+    body = `<body class="${bodyClass}">
 <main id="welcome"></main>`;
   } else if (settings !== null) {
     scriptSrc = `'self' 'nonce-${settings.nonce}'`;
@@ -115,11 +121,13 @@ ${buildWebviewMarkup(graph.l10n)}
   // The kind stated, not left for the bundle to infer from what is missing.
   const kind = windowPage
     ? "window"
-    : settings !== null
-      ? "settings"
-      : graph !== null
-        ? "graph"
-        : "notice";
+    : welcomePage
+      ? "welcome"
+      : settings !== null
+        ? "settings"
+        : graph !== null
+          ? "graph"
+          : "notice";
   return `<!DOCTYPE html>
 <html lang="en" data-ging-page="${kind}" style="${escapeHtml(style)}">
 <head>

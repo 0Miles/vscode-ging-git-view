@@ -20,12 +20,13 @@
  *
  * With --entry=desktop, --page=settings writes the desktop entry's settings
  * page (#397) instead of a graph, to out/webview-harness/desktop-settings/,
- * and --page=window the desktop window's own page (#393), to
- * out/webview-harness/desktop-window/.
+ * --page=window the desktop window's own page (#393), the tab strip, to
+ * out/webview-harness/desktop-window/, and --page=welcome a new tab's page
+ * (#501), the Welcome page, to out/webview-harness/desktop-welcome/.
  *
  * Usage:
  *   pnpm run compile                                  # for --entry=vscode
- *   node scripts/webview-harness.js [--entry=desktop [--page=settings]]
+ *   node scripts/webview-harness.js [--entry=desktop [--page=settings|window|welcome]]
  *                                                     # writes out/webview-harness/<entry>/
  *   (cd out/webview-harness/vscode && python3 -m http.server 8771)
  *   open http://localhost:8771/                       # or file://, or drive with Playwright
@@ -426,11 +427,10 @@ function buildSettingsHarness() {
 }
 
 /**
- * Writes the desktop window's own page (#393) — the tab strip over the Welcome
- * page — to out/webview-harness/desktop-window/index.html. Its host sends
- * nothing by itself: the E2E plays the host, posting the window's state and
- * prompts to the page, and reads what the page posted off
- * window.harnessRequests.
+ * Writes the desktop window's own page (#393) — the tab strip — to
+ * out/webview-harness/desktop-window/index.html. Its host sends nothing by
+ * itself: the E2E plays the host, posting the window's state to the page, and
+ * reads what the page posted off window.harnessRequests.
  *
  * @returns {string} The page's absolute path.
  */
@@ -457,6 +457,21 @@ function buildWindowHarness() {
 }
 
 /**
+ * Writes a new tab's page (#501) — the Welcome page — to
+ * out/webview-harness/desktop-welcome/index.html. Like the window's page, its
+ * host sends nothing by itself: the E2E plays the host, posting the Welcome
+ * page's state and prompts to the page, and reads what the page posted off
+ * window.harnessRequests.
+ *
+ * @returns {string} The page's absolute path.
+ */
+function buildWelcomeHarness() {
+  const out = path.join(OUT, "desktop-welcome");
+  fs.mkdirSync(out, { recursive: true });
+  return writeHarnessPage("desktop", out, loadDesktopShell(out), { welcome: true }, {});
+}
+
+/**
  * @param {string} value
  * @returns {value is HarnessEntry}
  */
@@ -475,10 +490,13 @@ const pageFlag = args.find((a) => a.startsWith("--page="));
 const pageKind = pageFlag === undefined ? "graph" : pageFlag.slice("--page=".length);
 if (
   pageKind !== "graph" &&
-  !((pageKind === "settings" || pageKind === "window") && entry === "desktop")
+  !(
+    (pageKind === "settings" || pageKind === "window" || pageKind === "welcome") &&
+    entry === "desktop"
+  )
 ) {
   process.stderr.write(
-    `Unknown --page "${pageKind}" for --entry=${entry}; expected graph, or settings or window with --entry=desktop.\n`
+    `Unknown --page "${pageKind}" for --entry=${entry}; expected graph, or settings, window or welcome with --entry=desktop.\n`
   );
   process.exit(1);
 }
@@ -487,5 +505,7 @@ const written =
     ? buildSettingsHarness()
     : pageKind === "window"
       ? buildWindowHarness()
-      : buildWebviewHarness(entry);
+      : pageKind === "welcome"
+        ? buildWelcomeHarness()
+        : buildWebviewHarness(entry);
 process.stdout.write("Wrote " + written + " — open it in a browser, as a file or served.\n");
