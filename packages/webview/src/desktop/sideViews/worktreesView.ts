@@ -12,6 +12,7 @@
  * row by the path the host listed, and the host acts only on one it listed
  * last. */
 
+import { ELLIPSIS } from "@ging/webview/utils/git";
 import { escapeHtml } from "@ging/webview/utils/html";
 import { svgIcons } from "@ging/webview/utils/icons";
 
@@ -28,7 +29,8 @@ const worktreeKey = (path: string) => "worktree:" + path;
 /** A worktree's menu: Open in New Tab (#516) — greyed out on the Tab's own
  *  worktree, saying it is in this Tab already, and where there is no working
  *  tree to show — Reveal in File Explorer — greyed out where git says its
- *  folder is not there — and Copy Path. */
+ *  folder is not there — Copy Path, and Remove… (#510), greyed out saying
+ *  why where the host refuses it. */
 export function worktreeMenu(
   worktree: SideViewWorktree,
   strings: SideViewStateMessage["strings"],
@@ -48,7 +50,14 @@ export function worktreeMenu(
       disabled: worktree.prunable,
       onClick: () => run("reveal")
     },
-    { title: escapeHtml(strings.copyWorktreePath), icon: "copy", onClick: () => run("copyPath") }
+    { title: escapeHtml(strings.copyWorktreePath), icon: "copy", onClick: () => run("copyPath") },
+    {
+      title: escapeHtml(strings.removeWorktree) + ELLIPSIS,
+      icon: "trash",
+      disabled: worktree.removeRefused !== null,
+      ...(worktree.removeRefused === null ? {} : { tooltip: worktree.removeRefused }),
+      onClick: () => run("remove")
+    }
   ];
 }
 

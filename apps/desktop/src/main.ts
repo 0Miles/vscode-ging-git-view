@@ -32,6 +32,7 @@ import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { createRepoInitCommand } from "@ging/core/extension/repoInitCommand";
 import { identifyRepository } from "@ging/core/extension/repoWorktrees";
 import type { WebviewChannel } from "@ging/core/extension/webviewBridge";
+import { createWorktreeRemoval } from "@ging/core/extension/worktreeRemoval";
 import type { ExtensionState } from "@ging/core/extensionState";
 import type { HostLogger } from "@ging/core/host/ports";
 import { EDITOR_ASSETS } from "@ging/desktop/editorAssets";
@@ -101,6 +102,7 @@ import {
 import { launchTerminal, terminalLaunches } from "./terminal";
 import { type Theme, themeFor } from "./theme";
 import { readThemeChoice, writeThemeChoice } from "./themeChoice";
+import { createWorktreeRemover } from "./worktreeRemoval";
 
 /**
  * The page and its files are served from `ging://app/`, not `file://`: a
@@ -878,6 +880,23 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       revealSetting: (key) => settingsWindow?.reveal(key)
     });
 
+    // Removing a worktree (#510): one at a time in the window, asked in the
+    // Tab that asked, its Tabs letting go of the worktree first.
+    const worktreeRemover = createWorktreeRemover<WebContentsView, TabPage>({
+      window: () => tabWindow,
+      removal: createWorktreeRemoval({
+        l10n: host.l10n,
+        gitClientFor: createRepoGitClients({ gitPath: host.gitPath }).gitClientFor,
+        logger
+      }),
+      promptsOf: (tab) => tab.content.page.prompts,
+      asking: (tab) => tab.content.page.asking,
+      refresh: (tab) => tab.content.page.instance?.refresh(),
+      reveal: (folder) => host.os.showItemInFolder(path.normalize(folder)),
+      l10n: host.l10n,
+      logger
+    });
+
     /** A graph on `repo` in `view`, its Current repository kept in `state`;
      *  a standalone worktree Tab's when `standalone` (#516). */
     const graphPage = (
@@ -913,6 +932,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         onAsking: (asking) => {
           page.asking = asking;
           postWindowState();
+          // A worktree whose Tab waits for an answer cannot be removed (#510).
+          for (const tab of tabList()) tab.content.page.instance?.tabsChanged();
         }
       });
       /** Open `worktree` in a standalone worktree Tab of the repository this
@@ -938,6 +959,15 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         standalone,
         openInNewTab,
         shownElsewhere,
+        // Removed from the Tab whose view this is (#510).
+        removeWorktree: async (worktree, main, signal) => {
+          const tab = tabOf(view.webContents);
+          if (tab !== null) await worktreeRemover.remove(tab.id, worktree, main, signal);
+        },
+        worktreeAsking: (worktree) => {
+          const shown = tabWindow?.resolve(worktree) ?? worktree;
+          return tabList().some((tab) => tab.content.worktree === shown && tab.content.page.asking);
+        },
         channel,
         prompts,
         postSideView: post,

@@ -49,3 +49,15 @@ status: accepted
 - **`checkout -b <新分支> <遠端分支>` 不判定。** 它建立新分支,失敗只可能是名字已被占用;那個分支在哪個 worktree checkout 與失敗無關,所以照舊顯示 git 的那一行。`-B` 與 checkout 既有分支才判定。
 - **清理對話框是另一個批次刪除來源(ADR-0017),同樣不提議別的 worktree checkout 中的分支**:候選的豁免和 checked-out 的那個一樣排除它們。
 - **watcher 看 `.git/worktrees/<名稱>/HEAD` 與該目錄的出現、消失**:別的 worktree 切換分支或被移除時只寫那裡,不看就會讓 branch facts 留著已經不成立的「別的 worktree checkout 中」,批次動作照它誤跳過。
+
+## 補記(2026-12-03,#510)
+
+**第四個呼叫端:桌面版的移除 worktree([worktreeRemoval.ts](../../packages/core/src/extension/worktreeRemoval.ts))。`git worktree remove` 跑完之後,讀兩件事:`git worktree list` 還有沒有登記這個 worktree,以及它的資料夾還在不在。結果照「登記 × 資料夾」判定,不讀 git 的輸出,也不只看結束碼。**
+
+- **不在 × 不在:成功,不另外說明。**
+- **不在 × 還在:** git 已經放掉登記,卻刪不掉資料夾(Windows 上有程式的 cwd 在裡面時,exit 255、登記已消失)。說明資料夾無法刪除、可能有程式正在使用,並提供「在檔案總管中顯示」;拆掉的連結不重建——它們會留在一個已經不是 worktree 的資料夾裡。
+- **還在 × 還在:失敗。** 用記下的目標重建拆掉的連結(有重建失敗的才逐條列出),被關掉的獨立分頁在背景重開;存放庫 Tab 不自動切回那個 worktree。
+- **還在 × 不在:** 表格之外的情況,照失敗回報 git 的那一行,不重建連結(沒有資料夾可放),也不重開分頁(沒有東西可顯示)。
+- **讀不到列表時,沿用指令本身的結果**,和本文一致。
+- **什麼時候提議 `--force` 也看狀態,不看措辭。** 沒有連結時先不加 force;失敗之後,仍有登記、資料夾還在,而且 `git status --porcelain --ignore-submodules=none`(git 自己判斷能不能移除時讀的同一件事)不是空的,才問要不要 force。有連結時在拆連結之前就讀這一次,好讓使用者取消時連結和 worktree 都原封不動。
+- **git 跑之前,連結先拆掉,watcher 先停。** 指向資料夾的 junction / symlink 不跟著走、不限深度、不跳過 ignored 地掃出來,逐一拆掉連結本身;開著這個 worktree 的分頁先切回主 worktree 或關掉,graph instance 的 dispose 先停 watcher,其他部分丟出錯誤也不影響。

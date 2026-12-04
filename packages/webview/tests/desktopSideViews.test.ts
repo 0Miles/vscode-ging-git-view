@@ -73,6 +73,7 @@ const STRINGS = Object.fromEntries(
     "alreadyInThisTab",
     "locked",
     "prunable",
+    "removeWorktree",
     "addWorktree",
     "checkoutInNewWorktree",
     "checkoutInNewWorktreeHead",
@@ -100,6 +101,7 @@ const WORKTREES: SideViewWorktree[] = [
     prunable: false,
     switchable: true,
     elsewhere: false,
+    removeRefused: "<main refused>",
     tooltip: "main tooltip"
   },
   {
@@ -112,6 +114,7 @@ const WORKTREES: SideViewWorktree[] = [
     prunable: false,
     switchable: true,
     elsewhere: false,
+    removeRefused: "<locked refused>",
     tooltip: "feature tooltip"
   },
   {
@@ -124,6 +127,7 @@ const WORKTREES: SideViewWorktree[] = [
     prunable: true,
     switchable: false,
     elsewhere: false,
+    removeRefused: null,
     tooltip: "gone tooltip"
   }
 ];
@@ -190,7 +194,9 @@ const branchesAction = (action: string) =>
   document.querySelector<HTMLElement>(`#branchesView .sideViewActions [data-action="${action}"]`);
 
 /** The first item of the menu up now. */
-const openItem = () => document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem")[0];
+/** The open context menu's items. */
+const menuItems = () => document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem");
+const openItem = () => menuItems()[0];
 
 /** The Worktrees view's section (#506). */
 const worktreesSection = () => document.getElementById("worktreesView")!;
@@ -627,7 +633,8 @@ describe("the desktop side views", () => {
     expect(menuItemLabels()).toEqual([
       "<openWorktreeInNewTab>",
       "<revealWorktree>",
-      "<copyWorktreePath>"
+      "<copyWorktreePath>",
+      "<removeWorktree>…"
     ]);
     const reveal = document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem")[1];
     expect(reveal.getAttribute("aria-disabled")).toBe("true");
@@ -659,6 +666,28 @@ describe("the desktop side views", () => {
 
     expect(sideViewPosts()).toEqual([
       { command: "sideViewWorktree", action: "openInNewTab", path: "/wt/feature" }
+    ]);
+  });
+
+  it("offers Remove… last, greyed out saying why where the host refuses it (#510)", () => {
+    /** The menu's Remove… item. */
+    const removeItem = () => Array.from(menuItems()).at(-1)!;
+    rightClick(worktreeRow(DEFAULT_REPO));
+    expect(removeItem().textContent).toBe("<removeWorktree>…");
+    expect(removeItem().getAttribute("aria-disabled")).toBe("true");
+    expect(removeItem().title).toBe("<main refused>");
+    clickElem(removeItem());
+    rightClick(worktreeRow("/wt/feature"));
+    expect(removeItem().getAttribute("aria-disabled")).toBe("true");
+    expect(removeItem().title).toBe("<locked refused>");
+    clickElem(removeItem());
+    rightClick(worktreeRow("/wt/gone"));
+    expect(removeItem().getAttribute("aria-disabled")).toBeNull();
+    expect(removeItem().title).toBe("");
+    clickElem(removeItem());
+
+    expect(sideViewPosts()).toEqual([
+      { command: "sideViewWorktree", action: "remove", path: "/wt/gone" }
     ]);
   });
 
