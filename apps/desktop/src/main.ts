@@ -1,10 +1,12 @@
 /* The desktop host's main process (#291): one window, themed after the system,
  * and a single instance that takes the command lines of later launches (#386).
- * The window's own page is the tab strip and, under it, the Welcome page
- * (#393). Each Tab is a view of its own laid out below the strip, showing a
- * graph on one of its repository's worktrees (#506) through one webview
- * instance with a dispatch of its own over the services instances share
- * (#388). */
+ * The window's own page is the tab strip (#393). Each Tab is a view of its own
+ * laid out below the strip, showing a graph on one of its repository's
+ * worktrees (#506) through one webview instance with a dispatch of its own
+ * over the services instances share (#388) — or, a new tab, the Welcome page
+ * and what it runs of its own: its prompts, Open Folder, Initialize
+ * Repository, the recent list, and the clone it started (#501). The window
+ * always has a Tab: a new tab where there would be none. */
 
 import childProcess from "node:child_process";
 import path from "node:path";
@@ -58,9 +60,14 @@ import {
   type SideViewMessage
 } from "@ging/webview/desktop/sideViews/protocol";
 import {
+  isWelcomeRequest,
+  type WelcomeContent,
+  type WelcomeRequest,
+  type WelcomeStateMessage
+} from "@ging/webview/desktop/welcome/protocol";
+import {
   isWindowRequest,
   TAB_STRIP_HEIGHT,
-  type WelcomeContent,
   type WindowStateMessage
 } from "@ging/webview/desktop/window/protocol";
 import { getWebviewLocalizedStrings } from "@ging/webview/webviewL10n";
@@ -147,18 +154,42 @@ function currentTheme(): Theme {
   return themeFor(nativeTheme.shouldUseDarkColors ? "dark" : "light", process.platform);
 }
 
-/** What a Tab's view shows: a graph, or a notice in its place. Its page is
- *  built anew at each load of the view. */
+/** What a Tab's page may post on the webview's channel. */
+type PageMessage = RequestMessage | HostPromptReply | SideViewRequest | WelcomeRequest;
+
+/** A new tab's own (#501): what its Welcome page says, and what it runs. */
+type WelcomeTab = {
+  /** Say on it why a launch opened nothing. */
+  setNotice(notice: Notice): void;
+  /** Show it anew: the recent list, or a name in it, changed. */
+  refresh(): void;
+  /** Clone Repository, asked and shown in it. */
+  cloning: RepoCloning;
+  /** Open Folder, Initialize Repository and the recent list's entries, the
+   *  repository opened in its place. */
+  opening: RepoOpening;
+};
+
+/** What a Tab's view shows: a graph, a notice in its place, or a new tab's
+ *  Welcome page (#501). Its page is built anew at each load of the view. */
 type TabPage = TabPageLike & {
   page: () => PageContent;
   /** The webview instance answering it, when it is a graph. */
   instance: GraphInstance | null;
-  /** The instance's prompts, asked in its page. */
+  /** Its prompts, asked in its page: a graph's instance's, a new tab's own. */
   prompts: DesktopPrompts | null;
-  /** Hand the instance a message its page posted. */
-  deliver: (message: RequestMessage | HostPromptReply | SideViewRequest) => void;
+  /** The menu's commands that need no graph, as they run here: asked in its
+   *  page. None on a notice, which has no listener to ask on. */
+  commands: AppCommands | null;
+  /** Hand it a message its page posted. */
+  deliver: (message: PageMessage) => void;
+  /** Its page started loading, the first time or again (a reload): until it
+   *  says it listens, nothing is sent into it. */
+  pageLoading: () => void;
   /** A prompt of its is waiting for an answer. */
   asking: boolean;
+  /** A new tab's own, `null` on any other Tab. */
+  welcome: WelcomeTab | null;
 };
 
 /** Report what a launch asked for, and what it asked to open, if anything. */
@@ -271,8 +302,8 @@ function channelTo(contents: WebContents, logger: HostLogger) {
   return { channel, deliver, post };
 }
 
-/** What a path that opens no repository shows: on the Welcome page, or in a
- *  Tab in place of its graph. */
+/** What a path that opens no repository shows: on a new tab's Welcome page,
+ *  or in a Tab in place of its graph. */
 function cannotOpenNotice({ l10n }: Pick<SharedServices, "l10n">, repo: string): Notice {
   return {
     title: l10n.t("error.unableToLoadGitGraph"),
@@ -301,27 +332,21 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   let statisticsWindow: StatisticsWindow | null = null;
   /** The window's Tabs (tabWindow.ts), once the window is there. */
   let tabWindow: TabWindow<WebContentsView, TabPage> | null = null;
-  /** Why the Welcome page shows no repository: a launch named a path that is
-   *  none. Said only while no Tab is open, and forgotten once one is. */
-  let welcomeNotice: Notice | null = null;
   /** The window's page has said it listens, since it last started loading. */
   let windowListening = false;
-  /** Asked on the Welcome page, when there is no Tab to ask in: #394's and
-   *  #396's commands ask here. */
-  let welcomePrompts: DesktopPrompts | null = null;
-  /** The menu's commands that need no graph, as the Welcome page runs them. */
-  let welcomeCommands: AppCommands | null = null;
+  /** Version Information as the menu runs it on a Tab with a notice, which
+   *  has no page to ask on: it asks in a system dialog alone. */
+  let windowCommands: AppCommands | null = null;
   /** The Tab whose view last had the keyboard handed to it. */
   let keyboardTab: number | null = null;
   /** The recently opened list, in the order it was opened in (#394). */
   let recent: RecentRepos | null = null;
-  /** Open Folder, Initialize Repository and the recent list's entries (#394),
-   *  once the window is there to ask in. */
-  let repoOpening: RepoOpening | null = null;
-  /** Clone Repository (#395), asked and shown on the Welcome page. */
-  let repoCloning: RepoCloning | null = null;
-  /** Settles once a clone cancelled as the window went has ended. */
-  let cloneEnded: Promise<void> = Promise.resolve();
+  /** The menu's Open Folder and Open Recent (#394), once the window is there
+   *  to ask in: a new tab's own are its (`WelcomeTab.opening`). */
+  let menuOpening: RepoOpening | null = null;
+  /** Settles once every clone cancelled as its new tab closed, or as the
+   *  window went, has ended (#395, #501). */
+  let clonesEnded: Promise<unknown> = Promise.resolve();
 
   const tabList = () => tabWindow?.tabs.list() ?? [];
   const focusedTab = () => tabWindow?.tabs.focused() ?? null;
@@ -330,6 +355,13 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     tabList().find((tab) => tab.content.view.webContents === contents) ?? null;
   /** The webview instance of the focused Tab: the menu's commands run there. */
   const focusedInstance = () => focusedTab()?.content.page.instance ?? null;
+  /** The focused Tab's id when it is a new tab with nothing under way in it:
+   *  what a repository opened from the menu or by a launch takes the place
+   *  of (#501). */
+  const emptyFocusedNewTab = (): number | undefined => {
+    const tab = focusedTab();
+    return tab !== null && tab.content.newTab && !tab.content.page.busy() ? tab.id : undefined;
+  };
   /** The window, while it is there to draw in. */
   const liveWindow = () => (win !== null && !win.isDestroyed() ? win : null);
 
@@ -337,9 +369,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
    *  clicked, not when the menu was built, and never from the window a click
    *  hands it — `MenuItem.click()` hands none (#396). The app has one window
    *  with Tabs (#393), so whichever window has the keyboard — a settings or
-   *  statistics window included — the target is that window's focused Tab, or
-   *  with no Tab its Welcome page. The template enables only what has a
-   *  target; one that is gone by the click does nothing. */
+   *  statistics window included — the target is that window's focused Tab, a
+   *  new tab's Welcome page included (#501). The template enables only what
+   *  has a target; one that is gone by the click does nothing. */
   const menuCommands: AppMenuCommands = (() => {
     /** `run` on the focused Tab's instance, if there is one. */
     const onGraph =
@@ -348,21 +380,22 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         const commands = focusedInstance()?.commands;
         if (commands) void run(commands);
       };
-    /** `run` where it can ask: the focused Tab's instance, or — with no Tab —
-     *  the Welcome page. A Tab with a notice has neither. */
+    /** `run` where it can ask: the focused Tab's instance, or a new tab's
+     *  Welcome page. A Tab with a notice has neither. */
     const asking =
       (run: (commands: AppCommands) => unknown): (() => void) =>
       () => {
-        const focused = focusedTab();
-        const commands =
-          focused === null ? welcomeCommands : focused.content.page.instance?.commands;
+        const commands = focusedTab()?.content.page.commands;
         if (commands) void run(commands);
       };
-    /** `run`, unless a clone is asked for or running (#395). */
-    const unlessCloning =
-      (run: () => void): (() => void) =>
+    /** `run` in an empty new tab, brought forward (#501): the one in front,
+     *  or one open already, or one opened for it. */
+    const inEmptyNewTab =
+      (run: (welcome: WelcomeTab) => unknown): (() => void) =>
       () => {
-        if (!repoCloning?.busy()) run();
+        if (tabWindow === null || tabWindow.tabs.disposed()) return;
+        const welcome = tabWindow.emptyNewTab().content.page.welcome;
+        if (welcome) void run(welcome);
       };
     return {
       openSettings: () => settingsWindow?.open(),
@@ -374,9 +407,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       showStatistics: () => {
         const tab = focusedTab();
         const commands = tab?.content.page.instance?.commands;
-        if (!tab || !commands) return;
+        if (!tab || tab.content.newTab || !commands) return;
+        const { worktree } = tab.content;
         void commands.statistics().then((figures) => {
-          if (figures !== undefined) statisticsWindow?.show(figures, tab.content.worktree);
+          if (figures !== undefined) statisticsWindow?.show(figures, worktree);
         });
       },
       openTerminal: onGraph((c) => c.openTerminal()),
@@ -391,43 +425,35 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         shared.sideViewLayout.setShown(!shared.sideViewLayout.get().shown);
         syncMenu();
       },
-      // In a system dialog, so it needs no page: the Welcome page's will do
-      // behind a notice too.
       hideApp: () => app.hide(),
+      // In a system dialog, so it needs no page: the window's will do behind
+      // a notice.
       versionInfo: () => {
-        const commands = focusedInstance()?.commands ?? welcomeCommands;
+        const commands = focusedTab()?.content.page.commands ?? windowCommands;
         void commands?.versionInfo();
       },
       // #394's: the folder is asked in the system's own dialog, so these need
-      // no page, Tab or no Tab.
-      // Not while a clone is under way (the template disables them): a Tab
-      // would cover its progress and the credentials it may ask for.
-      openFolder: unlessCloning(() => void repoOpening?.openFolder()),
-      openRecent: (repo) => {
-        if (!repoCloning?.busy()) {
-          void repoOpening?.openRecent(repo).finally(checkRecentWhileShown);
-        }
-      },
-      initRepository: unlessCloning(() => void repoOpening?.initRepo()),
-      // Asked and shown on the Welcome page, brought forward over the Tabs
-      // for it (#461).
-      cloneRepository: () => void cloneRepo()
+      // no page; what they open takes the place of an empty new tab in front.
+      openFolder: () => void menuOpening?.openFolder(),
+      openRecent: (repo) => void menuOpening?.openRecent(repo).finally(checkRecentWhileShown),
+      // In an empty new tab, which asks and shows them (#501, replacing
+      // #461's Welcome page brought forward over the Tabs).
+      initRepository: inEmptyNewTab((welcome) => welcome.opening.initRepo()),
+      cloneRepository: inEmptyNewTab((welcome) => welcome.cloning.clone())
     };
   })();
 
   /** The application menu, built anew for what the window shows now: which
    *  entries are enabled is the template's to say (appMenu.ts). Not before the
    *  shared services, whose language it speaks. */
-  /** Whether the menu as last built took a clone to be busy. */
-  let menuShowsCloning = false;
   const syncMenu = () => {
     if (shared === null) return;
-    menuShowsCloning = repoCloning?.busy() ?? false;
+    const focused = focusedTab();
     const template = appMenuTemplate(shared.l10n, menuCommands, process.platform, {
-      focus: menuFocus(focusedTab()?.content.page ?? null),
+      // A new tab's Welcome page, as `null` (#501).
+      focus: menuFocus(focused === null || focused.content.newTab ? null : focused.content.page),
       // Open Recent's entries: the Welcome page's list, as it stands.
       recentRepos: recent?.list().map((entry) => entry.path) ?? [],
-      cloning: menuShowsCloning,
       sideViewsShown: shared.sideViewLayout.get().shown
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -452,17 +478,16 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     };
   };
 
-  /** Tell the window's page the Tabs and what the Welcome page says, once it
-   *  listens and for as long as it is there. A Tab is marked as asking only
-   *  behind another: the one in front shows its prompt itself. */
+  /** Tell the window's page the Tabs, once it listens and for as long as it
+   *  is there. A Tab is marked as asking only behind another: the one in
+   *  front shows its prompt itself. */
   const postWindowState = () => {
     const owner = liveWindow();
     if (!windowListening || owner === null || owner.webContents.isDestroyed()) return;
     if (shared === null) return;
     const repos = shared.repoSource.getRepos();
     const { l10n } = shared;
-    // No Tab, or none in front of it (#461).
-    const welcomeShown = focusedTab() === null;
+    const newTab = l10n.t("desktop.tab.newTab");
     const message: WindowStateMessage = {
       command: "windowState",
       tabs:
@@ -472,31 +497,32 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
               tabWindow.tabs,
               // Its current worktree's: what its graph shows (#506). A
               // standalone worktree Tab's is its folder's name, and its
-              // tooltip names its repository too (#516).
-              (tab) =>
-                (!tab.content.standalone && repos[tab.content.worktree]?.customName) ||
-                path.basename(tab.content.worktree),
+              // tooltip names its repository too (#516). A new tab says
+              // what it is (#501).
+              ({ content }) =>
+                content.newTab
+                  ? newTab
+                  : (!content.standalone && repos[content.worktree]?.customName) ||
+                    path.basename(content.worktree),
               (tab) => tab.content.page.asking,
-              (tab) =>
-                tab.content.standalone
-                  ? l10n.t(
-                      "desktop.tab.worktreeTooltip",
-                      tab.content.worktree,
-                      tab.content.repository
-                    )
-                  : tab.content.worktree,
+              ({ content }) =>
+                content.newTab
+                  ? newTab
+                  : content.standalone
+                    ? l10n.t("desktop.tab.worktreeTooltip", content.worktree, content.repository)
+                    : content.worktree,
               (tab) => tab.content.standalone
             ),
-      notice: welcomeShown ? welcomeNotice : null,
-      // Only while it shows. What it says of each folder is what was last
-      // found (`RecentRepos.check`), never looked at here.
-      welcome: welcomeShown ? welcomeContent() : null,
-      // Drawn on the Welcome page, and as an entry of the strip's that brings
-      // it forward again while a Tab is in front (#461).
-      clone: repoCloning?.panel() ?? null,
-      strings: { closeTab: shared.l10n.t("desktop.tab.close") }
+      strings: { closeTab: l10n.t("desktop.tab.close") }
     };
     owner.webContents.send(CHANNELS.hostMessage, message);
+  };
+
+  /** Show every new tab's Welcome page anew: the recent list changed. What it
+   *  says of each folder is what was last found (`RecentRepos.check`), never
+   *  looked at here. */
+  const refreshWelcomePages = () => {
+    for (const tab of tabList()) tab.content.page.welcome?.refresh();
   };
 
   /** Put the Tabs' views where `layoutTabViews` says, and the keyboard in the
@@ -519,9 +545,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       if (inWindow && !shown.includes(view)) owner.contentView.addChildView(view);
     }
     // The keyboard goes where the user's eyes do: to the Tab brought forward,
-    // or to the Welcome page brought forward over the Tabs (#461).
+    // a new tab's Welcome page included (#501).
     if (focused !== null && focused.id !== keyboardTab) focused.content.view.webContents.focus();
-    if (focused === null && keyboardTab !== null) owner.webContents.focus();
     keyboardTab = focused?.id ?? null;
   };
 
@@ -535,24 +560,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     for (const tab of tabList()) tab.content.page.instance?.tabsChanged();
   };
 
-  /** Look at the recent list's folders again, while the Welcome page shows
-   *  it: what is found comes back through `postWindowState`. */
+  /** Look at the recent list's folders again, while a new tab in front shows
+   *  it: what is found comes back through `refreshWelcomePages`. */
   const checkRecentWhileShown = () => {
-    if (focusedTab() === null) recent?.check();
-  };
-
-  /** Clone Repository (#395) whatever is in front (#461): the Welcome page,
-   *  where it is asked and shown, comes forward over the Tabs. A clone that
-   *  opened nothing — cancelled, failed, or never asked for — goes back to
-   *  the Tab that was in front, unless one has been brought forward since. */
-  const cloneRepo = async () => {
-    if (repoCloning === null || repoCloning.busy()) return;
-    tabWindow?.tabs.focusWelcome();
-    try {
-      await repoCloning.clone();
-    } finally {
-      tabWindow?.tabs.restoreFocus();
-    }
+    if (focusedTab()?.content.newTab) recent?.check();
   };
 
   /** What `request` names, checked: a repository, a path that is none, or
@@ -560,10 +571,11 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   const check = (request: LaunchRequest): Promise<RepoToOpen | null> =>
     request.repo === null ? Promise.resolve(null) : repoToOpen(request.repo, desktopGitPath());
 
-  /** Open what a launch named: its repository in a Tab (#393), or a notice
-   *  that it is none. The notice is the Welcome page's only while no Tab is
-   *  open: a later launch naming a bad path must not take the place of a
-   *  graph someone is using, so there it is said in a box over it. */
+  /** Open what a launch named: its repository in a Tab (#393) — an empty new
+   *  tab's in front, where it stands (#501) — or a notice that it is none.
+   *  The notice is said on an empty new tab in front: a later launch naming a
+   *  bad path must not take the place of a graph someone is using, nor of a
+   *  clone under way, so there it is said in a box over it. */
   const open = (target: RepoToOpen | null) => {
     const owner = liveWindow();
     if (shared === null || owner === null || tabWindow === null || target === null) return;
@@ -571,9 +583,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     if ("unusable" in target) {
       logger.log(`launch: cannot open ${target.unusable}, not a Git repository`);
       const notice = cannotOpenNotice(host, target.unusable);
-      if (tabList().length === 0) {
-        welcomeNotice = notice;
-        postWindowState();
+      const front = emptyFocusedNewTab();
+      const welcome = tabList().find((tab) => tab.id === front)?.content.page.welcome;
+      if (welcome) {
+        welcome.setNotice(notice);
       } else {
         void dialogsFor(owner).showMessageBox({
           type: "error",
@@ -584,41 +597,19 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       return;
     }
     logger.log(`launch: opening ${tabWindow.resolve(target.repo)}`);
-    openInTab(target.repo);
-  };
-
-  /** What later launches named while a clone was asked for or running
-   *  (#395), in the order they came: opened once it is done. */
-  let launchesWaiting: (RepoToOpen | null)[] = [];
-  /** `open` what a later launch named — unless a clone is under way: its
-   *  prompts and progress are on the Welcome page, which a Tab would cover,
-   *  leaving git waiting on a credential nobody can see. */
-  const openOrWait = (target: RepoToOpen | null) => {
-    if (target === null) return;
-    if (repoCloning?.busy()) {
-      logger.log("launch: a clone is under way, opening what was named once it is done");
-      launchesWaiting.push(target);
-      return;
-    }
-    open(target);
-  };
-  /** The clone is done: open what launches named meanwhile. */
-  const openWaitingLaunches = () => {
-    const waiting = launchesWaiting;
-    launchesWaiting = [];
-    waiting.forEach(open);
+    openInTab(target.repo, emptyFocusedNewTab());
   };
 
   /** Show `repo`, a working tree as git spells it, in the Tab of its
-   *  repository — focused, switched to it — or in a Tab of its own (#506),
-   *  and put its repository first in the recent list: the main worktree's
-   *  path, not a linked worktree's. Named on a command line or chosen in the
-   *  app alike (GLOSSARY.md's Known repository). */
-  const openInTab = (repo: string) => {
+   *  repository — focused, switched to it — or in a Tab of its own (#506):
+   *  new tab `into`'s, where it stands, while it is one (#501). Its
+   *  repository goes first in the recent list: the main worktree's path, not
+   *  a linked worktree's. Named on a command line or chosen in the app alike
+   *  (GLOSSARY.md's Known repository). */
+  const openInTab = (repo: string, into?: number) => {
     const window = tabWindow;
     if (window === null) return;
-    welcomeNotice = null;
-    window.openRepo(window.resolve(repo)).then(
+    window.openRepo(window.resolve(repo), { into }).then(
       (tab) => {
         recent?.opened(tab.content.repository);
         // Open Recent's order changed after the Tabs' did, which rebuilt the menu.
@@ -639,13 +630,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     recent?.forget(repo);
   };
 
-  /** What the window's own page posted: the strip's requests, and the replies
-   *  to the Welcome page's prompts. */
+  /** What the window's own page posted: the strip's requests. */
   const fromWindowPage = (message: unknown) => {
-    if (isHostPromptReply(message)) {
-      welcomePrompts?.receive(message);
-      return;
-    }
     if (!isWindowRequest(message)) {
       logger.log(`window: "${String((message as { command?: unknown })?.command)}" is not its`);
       return;
@@ -654,36 +640,13 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       case "windowReady":
         windowListening = true;
         postWindowState();
-        checkRecentWhileShown();
         break;
       case "focusTab":
         tabWindow?.tabs.focus(message.id);
         break;
       case "closeTab":
+        // The last one closed, a new tab takes its place (tabs.ts).
         tabWindow?.tabs.close(message.id);
-        break;
-      case "openFolder":
-        void repoOpening?.openFolder();
-        break;
-      case "initRepo":
-        void repoOpening?.initRepo();
-        break;
-      case "cloneRepo":
-        void cloneRepo();
-        break;
-      case "showClone":
-        // The strip's entry for the clone running (#461).
-        if (repoCloning?.panel()) tabWindow?.tabs.focusWelcome();
-        break;
-      case "cancelClone":
-        repoCloning?.cancel();
-        break;
-      case "openRecent":
-        // Whether it opened or not, the list looks at its folders again.
-        void repoOpening?.openRecent(message.path).finally(checkRecentWhileShown);
-        break;
-      case "forgetRecent":
-        forgetRecent(message.path);
         break;
     }
   };
@@ -694,10 +657,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   const disposeWindow = () => {
     windowListening = false;
     win = null;
+    // A new tab's clone is sent a kill with it, and what it made removed:
+    // quitting waits for it (`clonesEnded`).
     tabWindow?.tabs.disposeAll();
-    // Its git is sent a kill, and what it made removed: quitting waits for it.
-    cloneEnded = repoCloning?.dispose() ?? cloneEnded;
-    welcomePrompts?.dispose();
     recent?.dispose();
   };
 
@@ -712,8 +674,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       logger.log("launch: a later launch forwarded nothing readable");
     } else {
       logLaunch(request, logger);
-      // In a Tab of its own, or the one it is open in, brought forward.
-      void check(request).then(openOrWait);
+      // In a Tab of its own, or the one it is open in, brought forward. A
+      // clone under way is in a new tab of its own, which this covers
+      // nothing of (#501).
+      void check(request).then(open);
     }
     const owner = liveWindow();
     if (owner !== null) {
@@ -736,20 +700,20 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
 
   app.on("window-all-closed", () => app.quit());
   // The log and the state file are written out before the process goes, and
-  // a clone cancelled has removed what it made (#395): quitting waits once for
-  // all three, then goes on.
+  // every clone cancelled has removed what it made (#395): quitting waits once
+  // for all three, then goes on.
   let logClosed = false;
   app.on("will-quit", (event) => {
     if (logClosed) return;
     event.preventDefault();
     disposeWindow();
-    void cloneEnded
+    void clonesEnded
       .then(async () => {
         // The gits the Tabs' disposal stopped, gone with all they started
         // (#450): on Windows each kill is a `taskkill` of its own, which the
         // app exiting at once cuts short, leaving git on the network.
         await shared?.stoppingGits.ended(QUIT_WAITS_FOR_GIT_MS);
-        // After the clone: its askpass route is the shared server's.
+        // After the clones: their askpass routes are the shared server's.
         shared?.dispose();
         // The Tabs as they stand, the recent list's order: the next session's.
         await shared?.storage.flush();
@@ -855,30 +819,37 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     // recent list is the known set (#394).
     host.repoSource.onDidChangeRepos(() => {
       postWindowState();
+      refreshWelcomePages();
       syncMenu();
       checkRecentWhileShown();
     });
 
     const owner = createWindow();
-    // The window's own page — the Tab strip, the Welcome page — stays put as
-    // every page of the app does.
+    // The window's own page — the Tab strip — stays put as every page of the
+    // app does.
     keepPageInPlace(owner.webContents, linksOut);
     win = owner;
-    const welcomeAsker = createDesktopPrompts({
-      dialogs: dialogsFor(owner),
-      l10n: host.l10n,
-      logger,
-      page: { post: sendTo(owner.webContents) }
-    });
-    welcomePrompts = welcomeAsker;
-    const welcomeGitClients = createRepoGitClients({ gitPath: host.gitPath });
-    welcomeCommands = createAppCommands(host, {
-      prompts: welcomeAsker,
-      // No repository: Set Git User Details offers every repository alone.
-      currentRepo: () => null,
-      gitClientFor: welcomeGitClients.gitClientFor,
-      revealSetting: (key) => settingsWindow?.reveal(key)
-    });
+    /** Prompts whose questions nobody sees: the window's page listens for
+     *  none. What runs with them asks only in system dialogs. */
+    const dialogsOnly = () =>
+      createDesktopPrompts({
+        dialogs: dialogsFor(owner),
+        l10n: host.l10n,
+        logger,
+        page: { post: sendTo(owner.webContents) }
+      });
+    /** The commands that need no graph, asked in the page whose `prompts`
+     *  these are, with no repository: Set Git User Details offers every
+     *  repository alone. */
+    const commandsWithoutRepo = (prompts: DesktopPrompts) =>
+      createAppCommands(host, {
+        prompts,
+        currentRepo: () => null,
+        gitClientFor: createRepoGitClients({ gitPath: host.gitPath }).gitClientFor,
+        revealSetting: (key) => settingsWindow?.reveal(key)
+      });
+    // Only Version Information, which asks in a system dialog, runs here.
+    windowCommands = commandsWithoutRepo(dialogsOnly());
 
     // Removing a worktree (#510): one at a time in the window, asked in the
     // Tab that asked, its Tabs letting go of the worktree first.
@@ -941,7 +912,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       const openInNewTab = async (worktree: string): Promise<void> => {
         const tab = tabOf(view.webContents);
         const window = tabWindow;
-        if (tab === null || window === null) return;
+        if (tab === null || tab.content.newTab || window === null) return;
         await window
           .openStandalone(window.resolve(worktree), tab.content.repository)
           .catch((e: unknown) =>
@@ -1008,12 +979,15 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         }),
         instance,
         prompts,
+        commands: instance.commands,
         // The page's replies to the prompts, and its side views' requests
         // (#399), are not the graph's requests: the dispatch never sees them
-        // (ADR-0031).
+        // (ADR-0031). Nor is what only a new tab's page asks (#501).
         deliver: (message) => {
           if (isHostPromptReply(message)) prompts.receive(message);
-          else if (isSideViewRequest(message)) {
+          else if (isWelcomeRequest(message)) {
+            logger.log(`webview: "${message.command}" reached a page with a graph`);
+          } else if (isSideViewRequest(message)) {
             // As `deliver` does for the graph's: what throws has no one else
             // to tell.
             instance
@@ -1023,12 +997,160 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
               );
           } else deliver(message);
         },
+        pageLoading: () => {
+          // The graph it brings has yet to pick its repository.
+          instance.pageLoading();
+          prompts.pageLoading();
+        },
         asking: false,
+        welcome: null,
         // A git out on the network, or a prompt of its waiting (#506).
         busy: () => instance.busy() || page.asking,
         dispose: () => {
           try {
             instance.dispose();
+          } finally {
+            prompts.dispose();
+          }
+        }
+      };
+      return page;
+    };
+
+    /** A new tab's page in `view` (#501): the Welcome page, with what it runs
+     *  of its own — its questions, the menu's commands that need no
+     *  repository, Open Folder, Initialize Repository, the recent list, and
+     *  Clone Repository, whose progress and credentials are asked here
+     *  whichever Tab is in front, the strip marking this one asking (#461).
+     *  What is opened from it takes this new tab's place. */
+    const welcomePage = (view: WebContentsView): TabPage => {
+      const send = sendTo(view.webContents);
+      /** The page has said it listens, since it last started loading. */
+      let listening = false;
+      /** Why it shows no repository: a launch named a path that is none. */
+      let notice: Notice | null = null;
+      const prompts = createDesktopPrompts({
+        dialogs: dialogsFor(owner),
+        l10n: host.l10n,
+        logger,
+        page: { post: send },
+        onAsking: (asking) => {
+          page.asking = asking;
+          postWindowState();
+        }
+      });
+      const gitClients = createRepoGitClients({ gitPath: host.gitPath });
+      /** Open `repo` in this new tab's place — or, open in a Tab already,
+       *  focus that one and close this (tabWindow.ts). */
+      const openHere = (repo: string) => openInTab(repo, tabOf(view.webContents)?.id);
+      // A failed `git init` is said in a box over the window
+      // (`Prompts.showError` is a system dialog either way).
+      const repoInit = createRepoInitCommand({
+        prompts,
+        l10n: host.l10n,
+        gitClientFor: gitClients.gitClientFor
+      });
+      const opening = createRepoOpening({
+        dialogs: dialogsFor(owner),
+        l10n: host.l10n,
+        logger,
+        check: (folder) => repoToOpen(folder, desktopGitPath()),
+        initRepo: (folder) => repoInit.initRepo(folder),
+        openRepo: openHere,
+        resolve: (repo) => tabWindow?.resolve(repo) ?? repo
+      });
+      /** Show what it says now, once it listens. */
+      const show = () => {
+        const welcome = welcomeContent();
+        if (!listening || welcome === null) return;
+        const message: WelcomeStateMessage = {
+          command: "welcomeState",
+          notice,
+          welcome,
+          clone: cloning.panel()
+        };
+        send(message);
+      };
+      const cloning = createRepoCloning({
+        prompts,
+        dialogs: dialogsFor(owner),
+        l10n: host.l10n,
+        logger,
+        // A failed clone is said in a box over the window, as a failed init is.
+        command: createRepoCloneCommand({
+          prompts,
+          l10n: host.l10n,
+          gitPath: desktopGitPath
+        }),
+        // The credentials its git asks for, and ssh's choices (a host key to
+        // trust), are asked here too.
+        askpassRoute: () =>
+          host.askpass.route({
+            input: (options) => prompts.input(options),
+            choose: (message, options) => prompts.choose(message, options)
+          }),
+        openRepo: openHere,
+        onChange: show
+      });
+      const fromPage = (message: WelcomeRequest) => {
+        switch (message.command) {
+          case "welcomeReady":
+            listening = true;
+            show();
+            checkRecentWhileShown();
+            break;
+          case "openFolder":
+            void opening.openFolder();
+            break;
+          case "initRepo":
+            void opening.initRepo();
+            break;
+          case "cloneRepo":
+            void cloning.clone();
+            break;
+          case "cancelClone":
+            cloning.cancel();
+            break;
+          case "openRecent":
+            // Whether it opened or not, the list looks at its folders again.
+            void opening.openRecent(message.path).finally(checkRecentWhileShown);
+            break;
+          case "forgetRecent":
+            forgetRecent(message.path);
+            break;
+        }
+      };
+      const page: TabPage = {
+        graph: false,
+        page: () => ({ welcome: true }),
+        instance: null,
+        prompts,
+        commands: commandsWithoutRepo(prompts),
+        deliver: (message) => {
+          if (isHostPromptReply(message)) prompts.receive(message);
+          else if (isWelcomeRequest(message)) fromPage(message);
+          else logger.log(`webview: "${String(message?.command)}" reached a new tab's page`);
+        },
+        pageLoading: () => {
+          listening = false;
+          prompts.pageLoading();
+        },
+        asking: false,
+        welcome: {
+          setNotice: (said) => {
+            notice = said;
+            show();
+          },
+          refresh: show,
+          cloning,
+          opening
+        },
+        // A clone asked for or running, or a question of its waiting.
+        busy: () => cloning.busy() || page.asking,
+        dispose: () => {
+          try {
+            // Its git is sent a kill, and what it made removed.
+            clonesEnded = Promise.all([clonesEnded, cloning.dispose()]);
           } finally {
             prompts.dispose();
           }
@@ -1063,14 +1185,12 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         const view = new WebContentsView({ webPreferences: WEB_PREFERENCES });
         view.setBackgroundColor(currentTheme().background);
         keepPageInPlace(view.webContents, linksOut);
-        // The page starting to load, the first time or again (a reload): the
-        // graph it brings has yet to pick its repository. Tied to the load,
-        // not to building the HTML, which a second fetch of it would repeat.
+        // The page starting to load, the first time or again (a reload).
+        // Tied to the load, not to building the HTML, which a second fetch
+        // of it would repeat.
         view.webContents.on("did-start-navigation", (details) => {
           if (!details.isMainFrame || details.isSameDocument) return;
-          const loading = tabOf(view.webContents)?.content.page;
-          loading?.instance?.pageLoading();
-          loading?.prompts?.pageLoading();
+          tabOf(view.webContents)?.content.page.pageLoading();
         });
         return view;
       },
@@ -1084,13 +1204,17 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
           page: () => ({ notice }),
           instance: null,
           prompts: null,
+          commands: null,
           deliver: (message) =>
             logger.log(`webview: "${String(message?.command)}" reached a page with no graph`),
+          pageLoading: () => {},
           asking: false,
+          welcome: null,
           busy: () => false,
           dispose: () => {}
         };
       },
+      welcomePage,
       load: (view, id) =>
         void view.webContents.loadURL(`${PAGE_URL}${TAB_PATH.slice(1)}?${TAB_ID_PARAM}=${id}`),
       disposeView: (view) => {
@@ -1111,61 +1235,29 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       repositoryOf: async (folder) =>
         (await identifyRepository(folder, desktopGitPath()))?.main ?? null,
       // A folder found otherwise than the list said, or the list otherwise
-      // ordered: the Welcome page and Open Recent's menu say so.
+      // ordered: every new tab's Welcome page and Open Recent's menu say so.
       onChange: () => {
-        postWindowState();
+        refreshWelcomePages();
         syncMenu();
       }
     });
-    // Asked in the window it opens in; a failed `git init` is said in a box
-    // over it (`Prompts.showError` is a system dialog either way).
-    const repoInit = createRepoInitCommand({
-      prompts: welcomeAsker,
+    // The menu's Open Folder and Open Recent: what they open takes the place
+    // of an empty new tab in front (#501). Open Folder on a folder in no
+    // repository offers to make one there: a failed `git init` is said in a
+    // box over the window (`Prompts.showError` is a system dialog either way).
+    const menuInit = createRepoInitCommand({
+      prompts: dialogsOnly(),
       l10n: host.l10n,
-      gitClientFor: welcomeGitClients.gitClientFor
+      gitClientFor: createRepoGitClients({ gitPath: host.gitPath }).gitClientFor
     });
-    repoOpening = createRepoOpening({
+    menuOpening = createRepoOpening({
       dialogs: dialogsFor(owner),
       l10n: host.l10n,
       logger,
       check: (folder) => repoToOpen(folder, desktopGitPath()),
-      initRepo: (folder) => repoInit.initRepo(folder),
-      openRepo: openInTab,
+      initRepo: (folder) => menuInit.initRepo(folder),
+      openRepo: (repo) => openInTab(repo, emptyFocusedNewTab()),
       resolve: (repo) => tabWindow?.resolve(repo) ?? repo
-    });
-    repoCloning = createRepoCloning({
-      prompts: welcomeAsker,
-      dialogs: dialogsFor(owner),
-      l10n: host.l10n,
-      logger,
-      // A failed clone is said in a box over the window, as a failed init is.
-      command: createRepoCloneCommand({
-        prompts: welcomeAsker,
-        l10n: host.l10n,
-        gitPath: desktopGitPath
-      }),
-      // The credentials its git asks for, and ssh's choices (a host key to
-      // trust), are asked on the Welcome page, brought forward for them should
-      // a Tab be in front (#461).
-      askpassRoute: () =>
-        host.askpass.route({
-          input: (options) => {
-            tabWindow?.tabs.focusWelcome();
-            return welcomeAsker.input(options);
-          },
-          choose: (message, options) => {
-            tabWindow?.tabs.focusWelcome();
-            return welcomeAsker.choose(message, options);
-          }
-        }),
-      openRepo: openInTab,
-      onChange: () => {
-        postWindowState();
-        // The menu shows only whether a clone is busy, not its progress: built
-        // anew when that flips, not on each progress line.
-        if ((repoCloning?.busy() ?? false) !== menuShowsCloning) syncMenu();
-        if (!repoCloning?.busy()) openWaitingLaunches();
-      }
     });
 
     // The window's page starting to load, the first time or again (a reload):
@@ -1173,7 +1265,6 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     owner.webContents.on("did-start-navigation", (details) => {
       if (!details.isMainFrame || details.isSameDocument) return;
       windowListening = false;
-      welcomePrompts?.pageLoading();
     });
     // The Tabs' views take the window's size: they are not the window's page,
     // which the window sizes itself.
@@ -1184,7 +1275,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     void owner.loadURL(PAGE_URL);
     // What a launch names is opened once the Tabs are back: its repository
     // may be one of theirs, and a path that is none is said in a box over
-    // them rather than on the Welcome page they cover.
+    // them. With none back, an empty new tab is in front: the repository
+    // takes its place, or the notice is said on it (#501).
     await tabWindow
       .restore()
       .catch((e: unknown) => logger.logError(`tabs: restoring failed: ${String(e)}`));

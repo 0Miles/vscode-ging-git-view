@@ -11,9 +11,10 @@ export const ROOT = path.resolve(__dirname, "../..");
 export const ENTRIES = ["vscode", "desktop"] as const;
 export type Entry = (typeof ENTRIES)[number];
 
-/** The desktop entry's own pages besides the graph: its settings page (#397)
- *  and the window's page (#393), each in out/webview-harness/desktop-<page>/. */
-export const DESKTOP_PAGES = ["settings", "window"] as const;
+/** The desktop entry's own pages besides the graph: its settings page (#397),
+ *  the window's page (#393) and a new tab's page (#501), each in
+ *  out/webview-harness/desktop-<page>/. */
+export const DESKTOP_PAGES = ["settings", "window", "welcome"] as const;
 export type DesktopPage = (typeof DESKTOP_PAGES)[number];
 
 const run = promisify(execFile);

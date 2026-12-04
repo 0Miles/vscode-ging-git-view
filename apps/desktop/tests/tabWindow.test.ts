@@ -50,6 +50,9 @@ function fakePage(graph: boolean, shows: string, standalone = false): FakePage {
   return page;
 }
 
+/** What a new tab's page shows (#501). */
+const WELCOME = "the Welcome page";
+
 /** A plain folder as a repository of its own: the identity git would give a
  *  repository with no linked worktree, keyed by the folder's real path. */
 const folderIdentity = async (folder: string): Promise<TabRepoIdentity | null> => ({
@@ -105,6 +108,7 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
       },
       graphPage: (_view, repo, _state, standalone) => fakePage(true, repo, standalone),
       noticePage: (persisted) => fakePage(false, persisted),
+      welcomePage: () => fakePage(false, WELCOME),
       load: (view, id) => view.loads.push(id),
       disposeView: (view) => {
         view.disposed = true;
@@ -113,9 +117,9 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
     });
     const shown = () =>
       window.tabs.list().map((tab) => {
-        const one: { repo: string; page: string; focused: boolean; standalone?: true } = {
+        const one: { repo: string | null; page: string; focused: boolean; standalone?: true } = {
           repo: tab.content.worktree,
-          page: tab.content.page.graph ? "graph" : "notice",
+          page: tab.content.newTab ? "new tab" : tab.content.page.graph ? "graph" : "notice",
           focused: tab === window.tabs.focused()
         };
         if (tab.content.standalone) one.standalone = true;
@@ -487,7 +491,7 @@ describe("a repository's Tab and its worktrees", () => {
     const second = session();
     await second.window.restore();
     expect(second.shown()).toEqual([{ repo: linked, page: "notice", focused: true }]);
-    expect(second.window.tabs.list()[0].content.state.getPersistedRepoPath()).toBe(linked);
+    expect(second.window.tabs.list()[0].content.state?.getPersistedRepoPath()).toBe(linked);
     await second.storage.flush();
     second.window.tabs.disposeAll();
 
@@ -617,53 +621,118 @@ describe("a standalone worktree Tab", () => {
   });
 });
 
-describe("the Welcome page brought forward over the Tabs", () => {
-  it("takes every Tab's view out of the window and marks none focused on the strip", async () => {
+// #501: the Welcome page is a new tab's, in a view of its own, and the window
+// is never without a Tab.
+describe("new tabs", () => {
+  it("open one, its Welcome page loaded in its own view, when there is nothing to bring back", async () => {
+    const { session } = setUp();
+    const { window, shown, views } = session();
+
+    await window.restore();
+
+    expect(shown()).toEqual([{ repo: null, page: "new tab", focused: true }]);
+    const [tab] = window.tabs.list();
+    expect(tab.repo).toBeNull();
+    expect(tab.content.page.shows).toBe(WELCOME);
+    expect(views.map((view) => view.loads)).toEqual([[tab.id]]);
+  });
+
+  it("give each new tab a view and a Welcome page of its own", async () => {
+    const { session } = setUp();
+    const { window, views } = session();
+    await window.restore();
+
+    const second = window.tabs.openNew();
+
+    const [first] = window.tabs.list();
+    expect(views).toHaveLength(2);
+    expect(first.content.view).not.toBe(second.content.view);
+    expect(first.content.page).not.toBe(second.content.page);
+    expect(views.map((view) => view.loads)).toEqual([[first.id], [second.id]]);
+    expect(window.tabs.focused()).toBe(second);
+  });
+
+  it("make a new tab the Tab of the repository opened from it, where it stands", async () => {
     const { folder, session } = setUp();
     const [a, b] = [folder(), folder()];
-    const { window } = session();
-    for (const repo of [a, b]) await window.openRepo(repo); // eslint-disable-line no-await-in-loop -- in order: the order is what is shown
+    const { window, shown } = session();
+    await window.openRepo(a);
+    const blank = window.tabs.openNew();
+    await window.openRepo(folder());
+    const welcome = blank.content.page;
+    const view = blank.content.view;
 
-    window.tabs.focusWelcome();
+    const tab = await window.openRepo(b, { into: blank.id });
 
-    const list = window.tabs.list();
-    expect(
-      layoutTabViews(list, window.tabs.focused(), [800, 600], 35).map(({ inWindow }) => inWindow)
-    ).toEqual([false, false]);
-    expect(
-      tabStripEntries(
-        window.tabs,
-        (tab) => path.basename(tab.content.worktree),
-        () => false,
-        (tab) => tab.content.worktree
-      )
-    ).toEqual([
-      {
-        id: list[0].id,
-        title: path.basename(a),
-        tooltip: a,
-        focused: false,
-        asking: false,
-        standalone: false
-      },
-      {
-        id: list[1].id,
-        title: path.basename(b),
-        tooltip: b,
-        focused: false,
-        asking: false,
-        standalone: false
-      }
+    expect(tab.id).toBe(blank.id);
+    expect(tab.repo).toBe(fs.realpathSync.native(b));
+    expect(tab.content.view).toBe(view);
+    expect(welcome.disposed).toBe(true);
+    expect(tab.content.page).toMatchObject({ graph: true, shows: b });
+    expect(view.loads).toEqual([tab.id, tab.id]);
+    expect(shown()).toEqual([
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: true },
+      { repo: expect.any(String), page: "graph", focused: false }
+    ]);
+    expect(window.tabs.find(fs.realpathSync.native(b))).toBe(tab);
+  });
+
+  it("focus the Tab a repository opened from a new tab is open in already, and close the new tab", async () => {
+    const { folder, session } = setUp();
+    const [a, b] = [folder(), folder()];
+    const { window, shown, views } = session();
+    const tabA = await window.openRepo(a);
+    await window.openRepo(b);
+    const blank = window.tabs.openNew();
+    const welcome = blank.content.page;
+
+    expect(await window.openRepo(a, { into: blank.id })).toBe(tabA);
+
+    expect(shown()).toEqual([
+      { repo: a, page: "graph", focused: true },
+      { repo: b, page: "graph", focused: false }
+    ]);
+    expect(welcome.disposed).toBe(true);
+    expect(views[2].disposed).toBe(true);
+  });
+
+  it("open a repository in a Tab of its own when the new tab it was asked from has closed", async () => {
+    const { folder, session } = setUp();
+    const [a, b] = [folder(), folder()];
+    const { window, shown } = session();
+    await window.openRepo(a);
+    const blank = window.tabs.openNew();
+    window.tabs.close(blank.id);
+
+    const tab = await window.openRepo(b, { into: blank.id });
+
+    expect(tab.id).not.toBe(blank.id);
+    expect(shown()).toEqual([
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: true }
     ]);
   });
 
-  it("leaves the Tabs to the next session as they were, the one behind it in front", async () => {
+  it("open one in place of the last Tab closed", async () => {
     const { folder, session } = setUp();
-    const [a, b, c] = [folder(), folder(), folder()];
+    const { window, shown } = session();
+    const tab = await window.openRepo(folder());
+
+    window.tabs.close(tab.id);
+
+    expect(shown()).toEqual([{ repo: null, page: "new tab", focused: true }]);
+    expect(window.tabs.list()[0].content.page.shows).toBe(WELCOME);
+  });
+
+  it("are left out of what the next session brings back", async () => {
+    const { folder, session } = setUp();
+    const [a, b] = [folder(), folder()];
     const first = session();
-    for (const repo of [a, b, c]) await first.window.openRepo(repo); // eslint-disable-line no-await-in-loop -- in order: the order is what is kept
-    first.window.tabs.focus(first.tabOn(b)!.id);
-    first.window.tabs.focusWelcome();
+    await first.window.openRepo(a);
+    first.window.tabs.openNew();
+    await first.window.openRepo(b);
+    first.window.tabs.openNew();
     await first.storage.flush();
 
     const second = session();
@@ -671,9 +740,29 @@ describe("the Welcome page brought forward over the Tabs", () => {
 
     expect(second.shown()).toEqual([
       { repo: a, page: "graph", focused: false },
-      { repo: b, page: "graph", focused: true },
-      { repo: c, page: "graph", focused: false }
+      { repo: b, page: "graph", focused: true }
     ]);
+  });
+
+  it("hand out an empty one: the focused one, else the first idle one, else one opened", async () => {
+    const { folder, session } = setUp();
+    const { window } = session();
+    const repoTab = await window.openRepo(folder());
+    const blank = window.tabs.openNew();
+
+    expect(window.emptyNewTab()).toBe(blank);
+
+    // In front of a repository's Tab: the idle new tab comes forward.
+    window.tabs.focus(repoTab.id);
+    expect(window.emptyNewTab()).toBe(blank);
+    expect(window.tabs.focused()).toBe(blank);
+
+    // A clone under way in it: another, opened after the others.
+    blank.content.page.working = true;
+    const opened = window.emptyNewTab();
+    expect(opened).not.toBe(blank);
+    expect(window.tabs.list().map((tab) => tab.id)).toEqual([repoTab.id, blank.id, opened.id]);
+    expect(window.tabs.focused()).toBe(opened);
   });
 });
 
@@ -693,6 +782,42 @@ describe("tabStripEntries", () => {
     expect(entries.map(({ title, focused, asking }) => ({ title, focused, asking }))).toEqual([
       { title: `name of ${a}`, focused: false, asking: true },
       { title: `name of ${b}`, focused: true, asking: false }
+    ]);
+  });
+
+  it("tells a new tab apart, and marks it asking behind another (#501)", async () => {
+    const { folder, session } = setUp();
+    const { window } = session();
+    const repoTab = await window.openRepo(folder());
+    const blank = window.tabs.openNew();
+    window.tabs.focus(repoTab.id);
+
+    const entries = tabStripEntries(
+      window.tabs,
+      (tab) => (tab.content.newTab ? "New Tab" : "repo"),
+      (tab) => tab === blank,
+      (tab) => (tab.content.newTab ? "New Tab" : "repo")
+    );
+
+    expect(entries).toEqual([
+      {
+        id: repoTab.id,
+        title: "repo",
+        tooltip: "repo",
+        focused: true,
+        asking: false,
+        standalone: false,
+        newTab: false
+      },
+      {
+        id: blank.id,
+        title: "New Tab",
+        tooltip: "New Tab",
+        focused: false,
+        asking: true,
+        standalone: false,
+        newTab: true
+      }
     ]);
   });
 });

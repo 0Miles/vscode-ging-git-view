@@ -8,7 +8,7 @@ import { type ElectronApplication, expect, test } from "@playwright/test";
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, ELECTRON, launchApp } from "./launch";
 import { answerMessageBoxes, messageBoxes } from "./mainProcess";
-import { focusedTabPage, windowPage } from "./tabPages";
+import { focusedNewTabPage, focusedTabPage } from "./tabPages";
 
 /** A line the webview's failure report leaves in the log (`formatWebviewError`),
  *  or a message the page posted that reached no graph. */
@@ -94,8 +94,8 @@ test("the graph draws the fixture repository opened with --repo", async () => {
 
 test("an invalid --repo shows why, and hands the webview nothing", async () => {
   const missing = path.join(scratch, "not-a-repo");
-  // No Tab opened: the Welcome page says why.
-  const page = await windowPage(await launch("--repo", missing));
+  // No Tab opened: the new tab's Welcome page says why (#501).
+  const page = await focusedNewTabPage(await launch("--repo", missing));
 
   // The notice heads the page, over what it offers (#394).
   await expect(page.locator(".welcomeBody > h2")).toHaveText("Unable to load GING");
@@ -113,7 +113,7 @@ test("an invalid --repo shows why, and hands the webview nothing", async () => {
 test("a folder that is not a repository shows why too", async () => {
   const folder = path.join(scratch, "plain-folder");
   mkdirSync(folder);
-  const page = await windowPage(await launch("--repo", folder));
+  const page = await focusedNewTabPage(await launch("--repo", folder));
 
   await expect(page.locator(".welcomeBody > p")).toHaveText(
     `Cannot open ${folder}: it is not a Git repository.`

@@ -32,7 +32,7 @@ test.afterEach(async () => {
 });
 
 test("the desktop window opens on the desktop entry, themed after the system", async () => {
-  // No repository named: the window's own page, the Welcome page in it.
+  // No repository named: the window's own page, a new tab below it (#501).
   const page = await windowPage(app);
 
   await expect(page.locator("html")).toHaveAttribute("data-ging-entry", "ging-desktop-entry");

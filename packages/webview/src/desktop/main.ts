@@ -3,10 +3,10 @@
  * desktop host's own messages come in through here and nowhere else
  * (ADR-0031). Today: the graph view with its Branches and Remotes side views
  * (#399), the marker, the host prompt overlay (#390), the settings page
- * (#397), the window's own page — the tab strip and the Welcome page (#393) —
- * the working tree panel (#403), the diff viewer (#404), which shows a
- * file read-only too (#405) with its blame (#409), the file history
- * panel (#408), and every page's scrollbars (#500).
+ * (#397), the window's own page — the tab strip (#393) — and a new tab's
+ * Welcome page (#501), the working tree panel (#403), the diff viewer (#404),
+ * which shows a file read-only too (#405) with its blame (#409), the file
+ * history panel (#408), and every page's scrollbars (#500).
  *
  * Importing it only marks the page; `startDesktopEntry` starts what the page
  * shows. The app calls it, handing in what the webview may not import itself:
@@ -29,6 +29,7 @@ import type { SettingsPageState } from "./settings/protocol";
 import { startSettingsPage } from "./settings/settingsPage";
 import { isSideViewLayout, type SideViewLayout } from "./sideViews/protocol";
 import { startSideViews } from "./sideViews/sideViews";
+import { startWelcomePage } from "./welcome/welcomePage";
 import { startWindowPage } from "./window/windowPage";
 import type { WorkingTreeShowDiffRequest } from "./workingTree/protocol";
 import { startWorkingTreePanel } from "./workingTree/workingTreePanel";
@@ -111,7 +112,8 @@ export type DesktopEntryDeps = {
 /**
  * Start what the page shows. The desktop host states which kind of page it
  * served (#388): a graph, the settings (#397), the window's own page (#393),
- * or a notice in place of a graph, which has nothing to start. Once per page.
+ * a new tab's Welcome page (#501), or a notice in place of a graph, which has
+ * nothing to start. Once per page.
  */
 export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
   // Every page's scrollbars, as VS Code would have drawn them (#500).
@@ -159,13 +161,18 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
     }
     case "window": {
       const strip = document.getElementById("tabStrip");
+      if (strip === null) reportMissing("window page without its tab strip");
+      else startWindowPage(strip);
+      break;
+    }
+    case "welcome": {
       const welcome = document.getElementById("welcome");
-      if (strip === null || welcome === null) {
-        reportMissing("window page without its tab strip or Welcome page");
+      if (welcome === null) {
+        reportMissing("new tab's page without its Welcome page");
       } else {
-        startWindowPage(strip, welcome);
-        // The Welcome page's prompts: the host asks there when no Tab is open
-        // to ask in (#396). Any open Tab's view covers it, so only then.
+        startWelcomePage(welcome);
+        // A new tab's questions (#501): Clone Repository's, the credentials
+        // its git asks for, and the menu's that ask with no repository.
         listenForHostPrompts();
       }
       break;

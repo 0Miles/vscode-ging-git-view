@@ -13,7 +13,7 @@ import path from "node:path";
 import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
 import type { StateStore } from "@ging/core/host/ports";
 import type { DesktopRepoSource } from "@ging/desktop/ports/repoSource";
-import type { RecentRepoEntry } from "@ging/webview/desktop/window/protocol";
+import type { RecentRepoEntry } from "@ging/webview/desktop/welcome/protocol";
 
 /** Its key in the workspace tier, beside core's known repositories: the
  *  repositories, the one opened last first (#506). */

@@ -13,7 +13,7 @@ import type { CloneProgress } from "@ging/core/backend/actions/clone";
 import type { RepoCloneCommand } from "@ging/core/extension/repoCloneCommand";
 import type { HostLogger, L10n, Prompts } from "@ging/core/host/ports";
 import type { NativeDialogs } from "@ging/desktop/ports/prompts";
-import type { ClonePanel } from "@ging/webview/desktop/window/protocol";
+import type { ClonePanel } from "@ging/webview/desktop/welcome/protocol";
 
 import { pickFolder } from "./repoOpening";
 

@@ -8,7 +8,7 @@ import { type ElectronApplication, expect, test } from "@playwright/test";
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
 import { clickMenu } from "./mainProcess";
-import { focusedTabPage, windowPage } from "./tabPages";
+import { focusedNewTabPage, focusedTabPage } from "./tabPages";
 
 // A question of core's command services, asked through the desktop `Prompts`
 // (#390): the application menu runs `fetchRemote` in the main process, its
@@ -110,8 +110,8 @@ test("a pick of core's fetchRemote is asked in the page, and fetches the remote 
 
 test("the menu's graph entries are not offered on a page with no graph", async () => {
   const electronApp = await launch("--repo", path.join(scratch, "not-a-repo"));
-  const page = await windowPage(electronApp);
-  // The notice, over what the Welcome page offers (#394).
+  const page = await focusedNewTabPage(electronApp);
+  // The notice, over what the new tab's Welcome page offers (#394, #501).
   await expect(page.locator(".welcomeBody > p")).toContainText("not a Git repository");
 
   expect(await menuEntry(electronApp, FETCH_REMOTE)).toMatchObject({ enabled: false });

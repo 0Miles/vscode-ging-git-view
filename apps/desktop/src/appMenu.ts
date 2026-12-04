@@ -3,8 +3,8 @@
  * labels, ids, accelerators and when each entry is enabled (ADR-0032). It is
  * the desktop host's entry to core's command services (#396; there is no
  * command palette), whose questions come up in the host prompt overlay
- * (#390): on the focused Tab's page, or on the Welcome page when there is no
- * Tab. */
+ * (#390): on the focused Tab's page — a new tab's Welcome page among them
+ * (#501). */
 
 import type { MenuItemConstructorOptions } from "electron";
 
@@ -55,8 +55,8 @@ export function openRecentId(repo: string): string {
 /**
  * What the entries do. None is handed the window the click came from — a
  * click from `MenuItem.click()` hands none — so each finds its target when it
- * runs: the focused Tab's graph, or the Welcome page where it may ask without
- * one (main.ts).
+ * runs: the focused Tab's graph, or a new tab's Welcome page where it may ask
+ * without one (main.ts).
  */
 export type AppMenuCommands = {
   /** Open the settings window, or bring it forward (#397). */
@@ -74,7 +74,7 @@ export type AppMenuCommands = {
   blameFile(): void;
   /** The system's terminal, in the repository (`Opener.openTerminal`). */
   openTerminal(): void;
-  // The app's: asked on the focused Tab's page, or the Welcome page.
+  // The app's: asked on the focused Tab's page, a new tab's included.
   setGitUserDetails(): void;
   managePullRequestProviders(): void;
   /** Answered in a system dialog, so on any page or none. */
@@ -94,8 +94,8 @@ export type AppMenuCommands = {
 
 /** What the window shows in front, as far as the menu depends on it: the
  *  focused Tab's graph; a Tab with a notice in place of one, which has no
- *  instance to run a command and no listener to ask on; or, with no Tab, the
- *  Welcome page. */
+ *  instance to run a command and no listener to ask on; or a new tab's
+ *  Welcome page (#501). */
 export type MenuFocus = "graph" | "notice" | "welcome";
 
 /** What the entries depend on. The main process builds the menu anew
@@ -104,13 +104,12 @@ export type AppMenuState = {
   focus: MenuFocus;
   /** Open Recent's entries, most recent first (#394). */
   recentRepos?: readonly string[];
-  /** A clone is being asked for or running (#395): there is one at a time. */
-  cloning?: boolean;
   /** The side views' column is shown (#459); it is unless said otherwise. */
   sideViewsShown?: boolean;
 };
 
-/** `focus` for a focused Tab that shows a graph or not, or for no Tab. */
+/** `focus` for a focused Tab that shows a graph or not, or — `null` — for a
+ *  new tab, which shows the Welcome page (#501). */
 export function menuFocus(focused: { graph: boolean } | null): MenuFocus {
   if (focused === null) return "welcome";
   return focused.graph ? "graph" : "notice";
@@ -136,11 +135,10 @@ export const GRAPH_SHORTCUT_KEYS = ["F", "R", "H", "S"] as const;
  * - Set Git User Details and Manage Pull Request Providers ask, and need a
  *   page that listens: a graph's or the Welcome page's, not a notice's.
  * - Settings… and Version Information always.
- * - Clone Repository… whatever is in front, but not while a clone is under
- *   way: one at a time. Its progress and credential prompts are drawn on the
- *   Welcome page (#395), which is brought forward over a Tab for it (#461).
- *   #394's entries, which open a Tab, likewise not while a clone is under
- *   way; otherwise always.
+ * - Clone Repository… and #394's entries always, whatever is in front: a
+ *   clone runs in a new tab of its own (#501), its progress and credential
+ *   prompts there, and opening a repository covers nothing of it. Open
+ *   Recent only with a repository to list.
  *
  * Settings… is in the app menu on macOS, as the platform has it, and in the
  * File menu elsewhere.
@@ -149,7 +147,7 @@ export function appMenuTemplate(
   l10n: L10n,
   commands: AppMenuCommands,
   platform: NodeJS.Platform,
-  { focus, recentRepos = [], cloning = false, sideViewsShown = true }: AppMenuState
+  { focus, recentRepos = [], sideViewsShown = true }: AppMenuState
 ): MenuItemConstructorOptions[] {
   const mac = platform === "darwin";
   const hasGraph = focus === "graph";
@@ -180,8 +178,7 @@ export function appMenuTemplate(
     ...(openFolder
       ? [
           item(MENU_IDS.openFolder, "desktop.menu.openFolder", openFolder, {
-            accelerator: "CmdOrCtrl+O",
-            enabled: !cloning
+            accelerator: "CmdOrCtrl+O"
           })
         ]
       : []),
@@ -190,7 +187,7 @@ export function appMenuTemplate(
           {
             id: MENU_IDS.openRecent,
             label: label(l10n.t("desktop.menu.openRecent")),
-            enabled: recentRepos.length > 0 && !cloning,
+            enabled: recentRepos.length > 0,
             submenu: recentRepos.map((repo) => ({
               id: openRecentId(repo),
               label: label(repo),
@@ -200,18 +197,10 @@ export function appMenuTemplate(
         ]
       : []),
     ...(cloneRepository
-      ? [
-          item(MENU_IDS.cloneRepository, "desktop.menu.cloneRepository", cloneRepository, {
-            enabled: !cloning
-          })
-        ]
+      ? [item(MENU_IDS.cloneRepository, "desktop.menu.cloneRepository", cloneRepository)]
       : []),
     ...(initRepository
-      ? [
-          item(MENU_IDS.initRepository, "desktop.menu.initRepository", initRepository, {
-            enabled: !cloning
-          })
-        ]
+      ? [item(MENU_IDS.initRepository, "desktop.menu.initRepository", initRepository)]
       : [])
   ];
   // A separator between each group there is.
