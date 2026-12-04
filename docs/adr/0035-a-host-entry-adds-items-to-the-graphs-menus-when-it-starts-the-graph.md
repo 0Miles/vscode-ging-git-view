@@ -4,6 +4,8 @@ status: accepted
 
 # 宿主的 webview 入口在啟動圖形時，把自己的項目交給圖形的右鍵選單
 
+_取代 ADR-0033 #509 補記中「宿主拿分支名稱去比對自己最後一次讀到的 branches,只接受列出來的」的那一部分(見本文最後一段):宿主對照的是讀到的全部分支，不只是樹上列出的，拒絕之前還會再讀一次。那條補記的其他部分仍然成立。_
+
 圖形的分支與 commit 右鍵選單在兩個宿主共用的 `gitGraphView.ts` / `refContextMenu.ts` 裡。[#513](https://github.com/0Miles/vscode-ging-git-view/issues/513) 要在桌面版的這兩個選單各加一項 worktree 的入口 —— 分支的「Checkout in New Worktree…」(與 Branches 側檢視 #509 的同名項目一樣)、commit 的「從這個 commit 建立 Worktree…」—— 而 worktree 只有桌面版有(#503 的維護者決定)。ADR-0031 不允許共用程式碼用 runtime 的宿主旗標分辨自己在哪個宿主，所以要一個接縫：桌面入口把項目交進共用選單,VS Code 入口什麼都不交，它的選單一項不差。
 
 **接縫是 `startGitGraphView(contributions)` 的參數 `GraphMenuContributions`**([gitGraphView.ts](../../packages/webview/src/gitGraphView.ts)):
@@ -20,6 +22,8 @@ status: accepted
 - 字與「這個 Tab 能不能加 worktree」跟著側檢視的 `sideViewState` 來(`SideViewStrings.createWorktreeFromCommit` 是新加的,l10n 鍵 `desktop.graph.createWorktreeFromCommit`)。state 還沒到時選單沒有這兩項，而不是出現沒有字的項目 —— 與 ADR-0031 #408 補記的檔案歷史項目同一個做法;standalone worktree Tab(#516)沒有 Worktrees 檢視，也沒有這兩項。它們是桌面宿主自己的項目，不在 action catalogue 裡,`contextMenuActionsVisibility` 藏不掉(ADR-0033 補記)。
 
 **宿主收 `sideViewAddWorktree` 的分支時，對照的是最近一次讀到的全部分支，不再只是側檢視樹上的葉子。** 側檢視的切換(Show Inactive / Show Merged)會把分支從樹上拿掉，圖形卻照樣畫得出它們;只對照樹，圖形選單點下去就會安靜地什麼都不做。現在的判斷是：分支在最近一次的 branch facts 裡、不是 HEAD、沒有被別的 worktree checkout —— 對樹上的葉子結論一樣，對被切換藏起來的分支也成立。
+
+**不合這個判斷時，宿主先重讀一次分支(hard),再判斷一次，仍不合才拒絕。** 側檢視與圖形各讀各的分支：圖形工具列的 Refresh 只更新圖形，監看又可能漏掉變更(#514 的 linked worktree Tab、repoWatchPaths 的緩衝時段)。這時圖形選單上的分支可能比側檢視最近一次讀到的新，只對照舊的 branch facts,點下去同樣會安靜地什麼都不做。頁面不會送出停用的項目，所以被拒的請求本來就少，多讀一次的代價只落在這種時候。
 
 ## 考慮過但否決的方案
 

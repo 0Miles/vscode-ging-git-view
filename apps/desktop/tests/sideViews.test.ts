@@ -1215,6 +1215,28 @@ describe("the desktop Worktrees view's host half", () => {
       expect(switched).toEqual([]);
     });
 
+    it("reads the branches again before refusing one it has not read: the graph's Refresh may have (#513)", async () => {
+      const { views, settled, switched, addAsked, reads } = setUp(
+        {},
+        { worktrees: listed(), adds: added }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await settled();
+      // Made after the side views last read the branches, as only the
+      // graph's own Refresh saw.
+      reads.mockImplementation(async () => {
+        const now = facts();
+        return { ...now, branches: [...now.branches, "fresh"] };
+      });
+      reads.mockClear();
+
+      await views.receive({ command: "sideViewAddWorktree", branch: "fresh" });
+
+      expect(reads.mock.calls).toEqual([[REPO, { hard: true }]]);
+      expect(addAsked).toEqual(["fresh"]);
+      expect(switched).toEqual([ADDED]);
+    });
+
     it("adds one on a branch the tree's toggles hide: the graph's menu names it too (#513)", async () => {
       const { views, sent, settled, switched, addAsked } = setUp(
         { showInactiveBranches: false },

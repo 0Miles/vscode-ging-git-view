@@ -294,10 +294,11 @@ export type SideViewRequest =
    *  worktree it listed last: any other path is nothing it does. */
   | { command: "sideViewWorktree"; action: SideViewWorktreeAction; path: string }
   /** Add a worktree (#509): on `branch`, a branch as the Branches view lists
-   *  it (the branch menu's Checkout in New Worktree…), or — null — one the
-   *  host asks for (the Worktrees view's Add Worktree…). The host takes
-   *  `branch` only as a branch it listed last, neither HEAD nor checked out
-   *  by another worktree. */
+   *  it (the Branches view's or the graph's branch menu's Checkout in New
+   *  Worktree…, #513), or — null — one the host asks for (the Worktrees
+   *  view's Add Worktree…). The host takes `branch` only as a branch it read
+   *  — whether or not the tree's toggles show it, and read once more before
+   *  refusing one — neither HEAD nor checked out by another worktree. */
   | { command: "sideViewAddWorktree"; branch: string | null }
   /** Add a worktree on a new branch made at `commit`, a full hash (#513):
    *  the graph's commit menu's item. The host asks the new branch's name,

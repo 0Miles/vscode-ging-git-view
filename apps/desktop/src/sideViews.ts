@@ -702,8 +702,13 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   /** Add a worktree on `branch` (#509), one {@link addableOn}, or on one
    *  asked for; then switch the Tab to it. */
   const addWorktree = async (branch: string | null): Promise<void> => {
-    // A page is not to be taken at its word.
-    if (branch !== null && !addableOn(branch)) return;
+    // A page is not to be taken at its word. Nor is the branches read last:
+    // the graph's own Refresh reads the branches anew without them, so one it
+    // names may be newer than they are (#513). Read once more before refusing.
+    if (branch !== null && !addableOn(branch)) {
+      await readBranches(true);
+      if (!addableOn(branch)) return;
+    }
     await addThenSwitch((view) => view.add(branch));
   };
 
