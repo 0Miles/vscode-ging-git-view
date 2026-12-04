@@ -1,8 +1,10 @@
-import type { BrowserWindow, WebContents } from "electron";
+import type { WebContents } from "electron";
 import { describe, expect, it } from "vitest";
 
 import { CHANNELS } from "@ging/desktop/channels";
 import { createSettingsWindow } from "@ging/desktop/settingsWindow";
+
+import { fakeWindow } from "./fakeWindow";
 
 // The settings window (#397) as Show Setting reaches it (#398): a window of
 // its own at the setting's row, or — when one is open already — that window
@@ -12,36 +14,6 @@ import { createSettingsWindow } from "@ging/desktop/settingsWindow";
 
 const URL = "ging://app/settings";
 const KEY = "ging-git-view.pullRequests.providers";
-
-/** A window that records what it was asked to do. */
-function fakeWindow(minimized = false) {
-  const did: unknown[][] = [];
-  const onClosed: (() => void)[] = [];
-  const window = {
-    isMinimized: () => minimized,
-    restore: () => did.push(["restore"]),
-    focus: () => did.push(["focus"]),
-    loadURL: async (url: string) => {
-      did.push(["loadURL", url]);
-    },
-    on: (event: string, listener: () => void) => {
-      if (event === "closed") onClosed.push(listener);
-      return window;
-    },
-    webContents: {
-      setWindowOpenHandler: () => {},
-      on: () => {},
-      isDestroyed: () => false,
-      send: (channel: string, message: unknown) => did.push(["send", channel, message])
-    }
-  };
-  return {
-    window: window as unknown as BrowserWindow,
-    did,
-    /** The user closes it. */
-    close: () => onClosed.forEach((listener) => listener())
-  };
-}
 
 function setUp(minimized?: boolean) {
   const windows: ReturnType<typeof fakeWindow>[] = [];

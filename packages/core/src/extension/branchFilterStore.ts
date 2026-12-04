@@ -1,4 +1,5 @@
 import { type BranchFilterChange, branchFilterEquals } from "@ging/core/extension/branchFilter";
+import { createListeners } from "@ging/core/extension/listeners";
 
 /**
  * The single source of truth for each repo's branch filter, owned by
@@ -8,8 +9,10 @@ import { type BranchFilterChange, branchFilterEquals } from "@ging/core/extensio
  * filter survives the panel being closed and reopened.
  *
  * Its listeners are told the way VS Code's `EventEmitter` told them, which is
- * what it used before it moved here (#385): synchronously, each in turn, and a
- * listener that throws neither stops the rest nor makes `set` throw — its
+ * what it used before it moved here (#385), as `createListeners` tells them:
+ * synchronously, each in turn — one subscribing mid-delivery hears the next
+ * change, not this one; one letting go hears nothing more, this one included —
+ * and a listener that throws neither stops the rest nor makes `set` throw — its
  * error is rethrown on its own, after `set` has returned, for the host's
  * uncaught-error handling to report. Two differences, neither of which any
  * caller relies on today: a listener that changes a filter while being told of
@@ -20,29 +23,17 @@ import { type BranchFilterChange, branchFilterEquals } from "@ging/core/extensio
  */
 export function createBranchFilterStore() {
   const filters = new Map<string, string[]>();
-  /** `null` once disposed. */
-  let listeners: Set<(change: BranchFilterChange) => void> | null = new Set();
-
-  const fire = (change: BranchFilterChange) => {
-    // As VS Code's emitter does: a listener subscribing mid-delivery hears the
-    // next change, not this one; one letting go hears nothing more, this one
-    // included.
-    for (const listener of Array.from(listeners ?? [])) {
-      if (!listeners?.has(listener)) continue;
-      try {
-        listener(change);
-      } catch (err) {
-        setTimeout(() => {
-          throw err;
-        });
-      }
+  const listeners = createListeners<BranchFilterChange>({
+    onError: (err) => {
+      setTimeout(() => {
+        throw err;
+      });
     }
-  };
+  });
 
   return {
     onDidChangeFilter(listener: (change: BranchFilterChange) => void): { dispose(): void } {
-      listeners?.add(listener);
-      return { dispose: () => listeners?.delete(listener) };
+      return listeners.add(listener);
     },
 
     /** Whether a filter has ever been recorded for `repo`. */
@@ -60,14 +51,12 @@ export function createBranchFilterStore() {
       if (prev !== undefined && branchFilterEquals(prev, branches)) return false;
       const next = [...branches];
       filters.set(repo, next);
-      if (!opts?.silent) fire({ repo, branches: [...next] });
+      if (!opts?.silent) listeners.fire({ repo, branches: [...next] });
       return true;
     },
 
     /** Stop telling listeners anything. The filters stay readable. */
-    dispose: () => {
-      listeners = null;
-    }
+    dispose: () => listeners.dispose()
   };
 }
 
