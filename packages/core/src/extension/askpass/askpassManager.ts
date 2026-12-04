@@ -254,6 +254,27 @@ export class AskpassManager {
   }
 }
 
+/** What `getEnv` and a route's env point at GING's helper with.
+ *  ELECTRON_RUN_AS_NODE is not among them: the sequence editor's env sets it
+ *  too. */
+const ASKPASS_KEYS = [
+  "GIT_ASKPASS",
+  "SSH_ASKPASS",
+  "SSH_ASKPASS_REQUIRE",
+  "NEO_GIT_GRAPH_ASKPASS_NODE",
+  "NEO_GIT_GRAPH_ASKPASS_MAIN",
+  "NEO_GIT_GRAPH_ASKPASS_HANDLE",
+  "NEO_GIT_GRAPH_ASKPASS_TOKEN"
+] as const;
+
+/** `env` without GING's askpass: a git run with it is not routed to any
+ *  `Prompts` of GING's. */
+export function withoutAskpass(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const rest = { ...env };
+  for (const key of ASKPASS_KEYS) delete rest[key];
+  return rest;
+}
+
 /** The user has an SSH_ASKPASS of their own that ssh would use. */
 function hasOwnSshAskpass(env: NodeJS.ProcessEnv): boolean {
   return !!env["SSH_ASKPASS"] && (!!env["DISPLAY"] || !!env["WAYLAND_DISPLAY"]);

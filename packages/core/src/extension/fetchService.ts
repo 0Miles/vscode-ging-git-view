@@ -7,13 +7,17 @@
  * wraps them, and the two must not nest.
  *
  * The timer is Node's `setInterval`, not a host port. Restarting it when its
- * settings change is the host's business.
+ * settings change is the host's business. Its fetches ask nobody (#532): see
+ * `quietNetworkGit`.
  */
 
 import type { SimpleGit } from "simple-git";
 
 import { fetchFromRemotes, fetchRemote as gitFetchRemote } from "@ging/core/backend/actions/fetch";
 import { type NetworkGit, stoppableNetworkCommands } from "@ging/core/backend/gitRun";
+import { spawnGit } from "@ging/core/backend/gitSpawn";
+import { formatGitError } from "@ging/core/backend/utils/gitError";
+import { withoutAskpass } from "@ging/core/extension/askpass/askpassManager";
 import {
   type CommandKitDeps,
   createMutatingCommandKit,
@@ -31,14 +35,63 @@ export type FetchServiceDeps = CommandKitDeps &
     /** How the commands' and the timer's fetches spawn git, and the signal
      *  that stops them (#450): once it aborts, a fetch running is sent a kill
      *  aimed at everything it started (best-effort, ADR-0028), none starts
-     *  again, and the timer is stopped. Without it they run on
-     *  `gitClientFor`'s client, which nothing stops. */
+     *  again, and the timer is stopped. The timer's run with its `gitEnv`
+     *  made unable to ask (#532). Without it they run on `gitClientFor`'s
+     *  client, which nothing stops and whose env is the client's own. */
     networkGit?: NetworkGit;
   };
 
 export type FetchService = ReturnType<typeof createFetchService>;
 
 const FETCH_FAILED = "error.unableToFetch";
+
+/** The ssh command a fetch in `repo` would run with `net`: its env's
+ *  GIT_SSH_COMMAND, else the repository's `core.sshCommand`, else `ssh`. The
+ *  user's environment has none to give: `gitChildEnv` keeps it from git. */
+async function sshCommandOf(net: NetworkGit, repo: string): Promise<string> {
+  const own = net.gitEnv?.["GIT_SSH_COMMAND"];
+  if (own) return own;
+  const result = await spawnGit({
+    gitPath: net.gitPath(),
+    cwd: repo,
+    args: ["config", "--get", "core.sshCommand"],
+    onCommand: net.onCommand,
+    gitEnv: net.gitEnv,
+    signal: net.signal
+  });
+  if (result.kind !== "ok") {
+    throw result.kind === "error" ? result.error : new Error(`git config: ${result.kind}`);
+  }
+  // 1: not set.
+  if (result.exitCode === 1) return "ssh";
+  if (result.exitCode !== 0) throw new Error(result.stderr.trim() || "git config failed");
+  return result.stdout.toString().trim() || "ssh";
+}
+
+/** `net`, its git unable to ask anyone (#532): an auto-fetch runs every few
+ *  minutes unattended, so a remote that needs an answer — a key's
+ *  passphrase, an unknown host key, a password — fails it, to be told only
+ *  in the log; the user's own Fetch still asks. Git's prompts go to no
+ *  askpass (an empty GIT_ASKPASS is taken over core.askPass and SSH_ASKPASS)
+ *  and not to the terminal; ssh runs in BatchMode, after the options of the
+ *  ssh command the fetch would have run, and with no askpass either. Not
+ *  `askpass-empty.sh`: ssh takes its empty answer to some questions as a
+ *  yes (#529). */
+async function quietNetworkGit(net: NetworkGit, repo: string): Promise<NetworkGit> {
+  const ssh = await sshCommandOf(net, repo);
+  return {
+    ...net,
+    gitEnv: {
+      ...withoutAskpass(net.gitEnv ?? {}),
+      GIT_ASKPASS: "",
+      GIT_TERMINAL_PROMPT: "0",
+      // Git Credential Manager's own windows.
+      GCM_INTERACTIVE: "never",
+      SSH_ASKPASS_REQUIRE: "never",
+      GIT_SSH_COMMAND: `${ssh} -o BatchMode=yes`
+    }
+  };
+}
 
 export function createFetchService(deps: FetchServiceDeps) {
   const { config, prompts, l10n } = deps;
@@ -118,7 +171,8 @@ export function createFetchService(deps: FetchServiceDeps) {
 
     /** Re-arm the auto-fetch timer from the settings as they are now: off, or
      *  every remote of the current repository each 1–60 minutes. Silent — no
-     *  repository, offline, or no remotes must not nag every few minutes. */
+     *  repository, offline, no remotes, or a remote that would ask must not
+     *  nag every few minutes. */
     restartAutoFetch(): void {
       stopAutoFetch();
       if (aborted() || !config.autoFetchEnabled()) return;
@@ -129,9 +183,20 @@ export function createFetchService(deps: FetchServiceDeps) {
           if (repo === null || autoFetchInFlight) return;
           autoFetchInFlight = true;
           deps
-            .runRepoMutation(repo, () => fetchAll(gitClientFor(repo)))
-            .catch(() => {
-              /* best-effort: stay silent on failure */
+            .runRepoMutation(repo, async () =>
+              fetchAll(
+                net === undefined
+                  ? gitClientFor(repo)
+                  : stoppableNetworkCommands(
+                      deps.gitClientFor(repo),
+                      () => repo,
+                      await quietNetworkGit(net, repo)
+                    )
+              )
+            )
+            .catch((e: unknown) => {
+              // Best-effort: a failure is the log's, never the user's.
+              deps.logger?.log(`Auto-fetch: ${formatGitError(e)}`);
             })
             .finally(() => {
               autoFetchInFlight = false;
