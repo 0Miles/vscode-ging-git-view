@@ -65,12 +65,13 @@ import { createStashView } from "./stashView";
 import { SIDE_VIEW_ROW_HEIGHT, SIDE_VIEW_STYLES } from "./styles";
 import {
   isMenuKey,
-  isTreeKey,
   keyboardMenuEvent,
   redrawTree,
   rowKeyed,
   rowOf,
-  treeKeys
+  treeKeys,
+  treeKeysOver,
+  treePosition
 } from "./tree";
 import { createWorktreesView } from "./worktreesView";
 
@@ -103,9 +104,17 @@ const PAGE_HOST_ACTIONS: Record<HostRefAction, (refs: string[]) => void> = {
     })
 };
 
-/** A row of the Branches tree as drawn: a node, where it sits, and its key —
- *  stable across redraws, so expansion and focus survive them. */
-type BranchRow = { node: BranchTreeNode; key: string; depth: number; parent: string | null };
+/** A row of the Branches tree as drawn: a node, where it sits — its place
+ *  among its siblings too (#535) — and its key, stable across redraws, so
+ *  expansion and focus survive them. */
+type BranchRow = {
+  node: BranchTreeNode;
+  key: string;
+  depth: number;
+  parent: string | null;
+  index: number;
+  siblings: number;
+};
 
 const leafKey = (ref: string) => "leaf:" + ref;
 
@@ -224,17 +233,22 @@ export function startSideViews(
     const from = { x: e.clientX, width: layout.width };
     resizer.setPointerCapture(e.pointerId);
     document.body.classList.add("sideViewResizing");
-    const move = (ev: PointerEvent) => resizeTo(from.width + ev.clientX - from.x);
+    // The drag ends however the pointer goes: let go, cancelled, its capture
+    // taken away with no pointerup, or a move with no button held — what a
+    // release the page never heard looks like (#534).
+    const ends = ["pointerup", "pointercancel", "lostpointercapture"] as const;
+    const move = (ev: PointerEvent) => {
+      if (ev.buttons === 0) end();
+      else resizeTo(from.width + ev.clientX - from.x);
+    };
     const end = () => {
       resizer.removeEventListener("pointermove", move);
-      resizer.removeEventListener("pointerup", end);
-      resizer.removeEventListener("pointercancel", end);
+      for (const type of ends) resizer.removeEventListener(type, end);
       document.body.classList.remove("sideViewResizing");
       if (layout.width !== from.width) resized();
     };
     resizer.addEventListener("pointermove", move);
-    resizer.addEventListener("pointerup", end);
-    resizer.addEventListener("pointercancel", end);
+    for (const type of ends) resizer.addEventListener(type, end);
   });
   resizer.addEventListener("keydown", (e) => {
     const step =
@@ -268,14 +282,14 @@ export function startSideViews(
       scope: string,
       parent: string | null
     ) => {
-      for (const node of nodes) {
+      for (const [index, node] of nodes.entries()) {
         const key =
           node.type === "leaf"
             ? leafKey(node.branch)
             : node.type === "group"
               ? "group:" + node.kind
               : scope + "folder:" + node.path;
-        const row = { node, key, depth, parent };
+        const row = { node, key, depth, parent, index, siblings: nodes.length };
         rows.push(row);
         if (node.type !== "leaf" && isExpanded(row)) {
           // Folders of the Remote and Local groups may share a path.
@@ -287,10 +301,13 @@ export function startSideViews(
     return rows;
   };
 
-  const rowHtml = (row: BranchRow, tabStop: boolean): string => {
+  /** The row at `at` of `branchRows`, drawn. Its id is its place in the
+   *  rows, which the tree's `aria-activedescendant` names (#535): a key may
+   *  hold anything, and the rows are drawn anew whenever their order moves. */
+  const rowHtml = (row: BranchRow, at: number): string => {
     const { node } = row;
     const pad = `style="padding-left:${4 + row.depth * 12}px"`;
-    const common = `role="treeitem" tabindex="${tabStop ? 0 : -1}" aria-level="${row.depth + 1}" data-key="${escapeHtml(row.key)}" ${pad}`;
+    const common = `role="treeitem" id="${branchRowId(at)}" tabindex="${row.key === focusKey ? 0 : -1}" aria-level="${row.depth + 1}" ${treePosition(row.index, row.siblings)} data-key="${escapeHtml(row.key)}" ${pad}`;
     if (node.type !== "leaf") {
       const open = isExpanded(row);
       const label =
@@ -360,37 +377,48 @@ export function startSideViews(
    * were there. Not again for a window already drawn, unless `force`d: what
    * the rows say has changed.
    *
-   * The keyboard stays where it was: on the row it was on, or — that row
-   * scrolled out of the window — on the tree itself, which then holds the
-   * tab stop, and whose keys still act on that row (`branchKeys`).
+   * The tab stop is on `focusKey`'s row, drawn or not: on the row, or —
+   * that row out of the window — on the tree itself, whose keys still act on
+   * that row (`treeKeysOver`). The tree names the row while it is drawn
+   * (`aria-activedescendant`, #535), for when the tree itself has the
+   * keyboard. Drawn anew, the keyboard stays where it was: on the row it was
+   * on, or the tree.
    */
   const drawBranchWindow = (force: boolean) => {
     if (state === null || branchRows.length === 0 || focusKey === null) return;
     const [first, end] = branchWindow();
-    if (
-      !force &&
-      drawnBranches !== null &&
-      drawnBranches[0] === first &&
-      drawnBranches[1] === end
-    ) {
+    if (force || drawnBranches === null || drawnBranches[0] !== first || drawnBranches[1] !== end) {
+      drawnBranches = [first, end];
+      const hadFocus = branchesBody.contains(document.activeElement);
+      branchesBody.innerHTML = `<div class="sideViewRows" style="height:${
+        branchRows.length * SIDE_VIEW_ROW_HEIGHT
+      }px;padding-top:${first * SIDE_VIEW_ROW_HEIGHT}px">${branchRows
+        .slice(first, end)
+        .map((row, n) => rowHtml(row, first + n))
+        .join("")}</div>`;
+      const row = placeBranchTabStop();
+      if (hadFocus) (row ?? branchesBody).focus({ preventScroll: true });
       return;
     }
-    drawnBranches = [first, end];
-    const at = branchRows.findIndex((r) => r.key === focusKey);
-    const focusDrawn = at >= first && at < end;
-    const hadFocus = branchesBody.contains(document.activeElement);
-    branchesBody.innerHTML = `<div class="sideViewRows" style="height:${
-      branchRows.length * SIDE_VIEW_ROW_HEIGHT
-    }px;padding-top:${first * SIDE_VIEW_ROW_HEIGHT}px">${branchRows
-      .slice(first, end)
-      .map((row) => rowHtml(row, row.key === focusKey))
-      .join("")}</div>`;
-    branchesBody.tabIndex = focusDrawn ? -1 : 0;
-    if (hadFocus) {
-      (focusDrawn ? rowKeyed(branchesBody, focusKey)! : branchesBody).focus({
-        preventScroll: true
-      });
+    placeBranchTabStop();
+  };
+
+  /** Put the tab stop on `focusKey`'s row where it is drawn, the tree's
+   *  otherwise, and have the tree name the row; answers the row, drawn. */
+  const placeBranchTabStop = (): HTMLElement | null => {
+    const row = rowKeyed(branchesBody, focusKey);
+    branchesBody.querySelectorAll<HTMLElement>('.sideViewRow[tabindex="0"]').forEach((stop) => {
+      if (stop !== row) stop.tabIndex = -1;
+    });
+    if (row === null) {
+      branchesBody.tabIndex = 0;
+      branchesBody.removeAttribute("aria-activedescendant");
+      return null;
     }
+    row.tabIndex = 0;
+    branchesBody.tabIndex = -1;
+    branchesBody.setAttribute("aria-activedescendant", row.id);
+    return row;
   };
 
   const renderBranches = () => {
@@ -401,6 +429,7 @@ export function startSideViews(
     if (strings === undefined || branchRows.length === 0) {
       // No row to hold the tab stop, and none for the tree to stand in for.
       branchesBody.removeAttribute("tabindex");
+      branchesBody.removeAttribute("aria-activedescendant");
       branchesBody.innerHTML =
         strings === undefined || branches === null
           ? ""
@@ -426,7 +455,9 @@ export function startSideViews(
       branchesBody.scrollTop = Math.max(0, top + SIDE_VIEW_ROW_HEIGHT - height);
     }
     focusKey = branchRows[index].key;
-    drawBranchWindow(true);
+    // Drawn anew only where the scroll moved the window: otherwise the tab
+    // stop and the keyboard move, and every row stays as it is (#534).
+    drawBranchWindow(false);
     const row = rowKeyed(branchesBody, focusKey);
     row?.focus({ preventScroll: true });
     return row;
@@ -457,13 +488,13 @@ export function startSideViews(
     redrawTree(
       remotesBody,
       remotes
-        .map((remote) => {
+        .map((remote, index) => {
           const key = "remote:" + remote.name;
           const tooltip =
             remote.pushUrl !== remote.fetchUrl
               ? `${remote.name}\nfetch: ${remote.fetchUrl}\npush: ${remote.pushUrl}`
               : `${remote.name}\n${remote.fetchUrl}`;
-          return `<div class="sideViewRow remote" role="treeitem" aria-level="1" tabindex="${key === remoteFocus ? 0 : -1}" data-key="${escapeHtml(key)}" data-remote="${escapeHtml(remote.name)}" title="${escapeHtml(tooltip)}" style="padding-left:8px"><span class="sideViewLabel">${escapeHtml(remote.name)}</span><span class="sideViewDescription">${escapeHtml(remote.fetchUrl)}</span></div>`;
+          return `<div class="sideViewRow remote" role="treeitem" aria-level="1" ${treePosition(index, remotes.length)} tabindex="${key === remoteFocus ? 0 : -1}" data-key="${escapeHtml(key)}" data-remote="${escapeHtml(remote.name)}" title="${escapeHtml(tooltip)}" style="padding-left:8px"><span class="sideViewLabel">${escapeHtml(remote.name)}</span><span class="sideViewDescription">${escapeHtml(remote.fetchUrl)}</span></div>`;
         })
         .join(""),
       remoteFocus
@@ -722,7 +753,10 @@ export function startSideViews(
     e.preventDefault();
     // Not on to the document, whose listener closes the menu just raised.
     e.stopPropagation();
+    // The keyboard's row from now on: its tab stop, and the row the tree
+    // names (#535), drawn where it is.
     focusKey = row.dataset.key!;
+    placeBranchTabStop();
     openBranchMenu(e, row);
   });
   remotesBody.addEventListener("click", (e) => {
@@ -774,31 +808,22 @@ export function startSideViews(
     return true;
   };
 
-  // The Branches tree's keys, on the tree (`treeKeys`' own, but over every row
-  // of the tree, drawn or not, #459): Up, Down, Home and End move the keyboard
-  // to a row, scrolled to and drawn first; every other key acts on the row
-  // the keyboard is on, even one scrolled out of the window since.
-  branchesBody.addEventListener("keydown", (e) => {
-    if (!isTreeKey(e) || state === null) return;
-    const key = rowOf(document.activeElement)?.dataset.key ?? focusKey;
-    if (!branchesBody.contains(document.activeElement)) return;
-    const at = branchRows.findIndex((r) => r.key === key);
-    if (at === -1) return;
-    const moves: Record<string, number> = {
-      ArrowUp: at - 1,
-      ArrowDown: at + 1,
-      Home: 0,
-      End: branchRows.length - 1
-    };
-    const next = Object.hasOwn(moves, e.key) ? moves[e.key] : null;
-    if (next === null) {
-      const row = focusBranchRow(at);
-      if (row === null || !onBranchRow(row, e)) return;
-    } else if (next >= 0 && next < branchRows.length) {
-      focusBranchRow(next);
+  // The Branches tree's keys, over every row of the tree, drawn or not
+  // (#459): a move puts the keyboard on a row, scrolled to and drawn first;
+  // every other key acts on the row the keyboard is on, even one scrolled
+  // out of the window since.
+  treeKeysOver(branchesBody, {
+    current: () => {
+      if (state === null || !branchesBody.contains(document.activeElement)) return -1;
+      const key = rowOf(document.activeElement)?.dataset.key ?? focusKey;
+      return branchRows.findIndex((r) => r.key === key);
+    },
+    count: () => branchRows.length,
+    focus: (index) => void focusBranchRow(index),
+    onRow: (index, e) => {
+      const row = focusBranchRow(index);
+      return row !== null && onBranchRow(row, e);
     }
-    e.preventDefault();
-    e.stopPropagation();
   });
   treeKeys(
     remotesBody,
@@ -913,6 +938,9 @@ export function startSideViews(
   });
   post({ command: "sideViewReady" });
 }
+
+/** The id of the Branches tree's row at `at` of its rows (#535). */
+const branchRowId = (at: number) => `sideViewBranchRow${at}`;
 
 function sectionHtml(id: string, open: boolean): string {
   return `<section class="sideView${open ? " open" : ""}" id="${id}"><div class="sideViewHeader"><button type="button" class="sideViewTitle" aria-expanded="${open}">${svgIcons.chevronDown}<span class="sideViewTitleText"></span></button><span class="sideViewActions"></span></div><div class="sideViewBody" role="tree"${

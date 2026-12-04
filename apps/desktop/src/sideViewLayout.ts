@@ -4,6 +4,7 @@
  * Tab and the next launch open with it. Neither is a repository's — a width
  * per repository is nothing anyone would miss. */
 
+import { createListeners } from "@ging/core/extension/listeners";
 import type { StateStore } from "@ging/core/host/ports";
 import {
   clampSideViewWidth,
@@ -26,7 +27,7 @@ export type SideViewLayoutStore = {
 };
 
 export function createSideViewLayoutStore(store: StateStore): SideViewLayoutStore {
-  const listeners = new Set<(layout: SideViewLayout) => void>();
+  const listeners = createListeners<SideViewLayout>();
 
   const get = (): SideViewLayout => {
     const width = store.get<unknown>(WIDTH_KEY, undefined);
@@ -42,21 +43,25 @@ export function createSideViewLayoutStore(store: StateStore): SideViewLayoutStor
     };
   };
 
-  const write = (key: string, value: unknown) => {
+  /** Keep `field` of the layout as `value` under `key`: not written when the
+   *  layout has it already (#534), as a step past the column's bound asks. */
+  const write = <F extends keyof SideViewLayout>(
+    key: string,
+    field: F,
+    value: SideViewLayout[F]
+  ) => {
     const before = get();
+    if (before[field] === value) return;
     void store.update(key, value);
     const after = get();
     if (after.width === before.width && after.shown === before.shown) return;
-    for (const listener of listeners) listener(after);
+    listeners.fire(after);
   };
 
   return {
     get,
-    setWidth: (width) => write(WIDTH_KEY, clampSideViewWidth(width)),
-    setShown: (shown) => write(SHOWN_KEY, shown),
-    onDidChange: (listener) => {
-      listeners.add(listener);
-      return { dispose: () => void listeners.delete(listener) };
-    }
+    setWidth: (width) => write(WIDTH_KEY, "width", clampSideViewWidth(width)),
+    setShown: (shown) => write(SHOWN_KEY, "shown", shown),
+    onDidChange: (listener) => listeners.add(listener)
   };
 }

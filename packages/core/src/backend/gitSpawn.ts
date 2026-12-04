@@ -91,7 +91,8 @@ function inheritedGitEnv(): NodeJS.ProcessEnv {
 }
 
 /** The environment every git child gets: the sanitised parent environment, a
- *  no-op editor, then `gitEnv` (e.g. the GIT_ASKPASS handles) layered on top. */
+ *  no-op editor, English messages, then `gitEnv` (e.g. the GIT_ASKPASS handles)
+ *  layered on top. */
 export function gitChildEnv(gitEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   // Start from the (sanitised) parent environment so the child keeps
   // HOME/PATH/etc., then layer our own variables on top.
@@ -119,6 +120,14 @@ export function gitChildEnv(gitEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   // `git diff` against the working tree refreshes the index regardless; see
   // NO_INDEX_REFRESH.
   childEnv["GIT_OPTIONAL_LOCKS"] = "0";
+  // git translates its messages, `fatal:` / `error:` prefixes included, and
+  // formatGitError finds the line to show by those prefixes (#533). Pin only
+  // the message language: LC_MESSAGES=C takes effect when the user has no
+  // LC_ALL; when they do, gettext reads LANGUAGE instead, and `C` has no
+  // catalogue, so git falls back to English. LC_ALL is left alone, so dates,
+  // character handling and every other locale category stay the user's.
+  childEnv["LC_MESSAGES"] = "C";
+  childEnv["LANGUAGE"] = "C";
   if (gitEnv !== undefined) {
     for (const [key, value] of Object.entries(gitEnv)) {
       if (value !== undefined) childEnv[key] = value;

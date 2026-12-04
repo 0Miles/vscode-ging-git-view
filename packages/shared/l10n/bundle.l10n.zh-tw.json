@@ -672,6 +672,7 @@
   "desktop.sideView.checkoutInNewWorktree": "在新 Worktree 中 Checkout…",
   "desktop.sideView.checkoutInNewWorktree.head": "這個 branch 已經在這裡 checked out。",
   "desktop.sideView.checkoutInNewWorktree.elsewhere": "這個 branch 已在另一個 worktree checked out：",
+  "desktop.graph.createWorktreeFromCommit": "從這個 commit 建立 Worktree…",
   "desktop.sideView.lockWorktree": "鎖定…",
   "desktop.sideView.unlockWorktree": "解除鎖定",
   "desktop.sideView.pruneWorktrees": "清除 Worktree…",

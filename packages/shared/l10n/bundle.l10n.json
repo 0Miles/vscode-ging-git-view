@@ -672,6 +672,7 @@
   "desktop.sideView.checkoutInNewWorktree": "Checkout in New Worktree…",
   "desktop.sideView.checkoutInNewWorktree.head": "This branch is checked out here already.",
   "desktop.sideView.checkoutInNewWorktree.elsewhere": "This branch is checked out in another worktree:",
+  "desktop.graph.createWorktreeFromCommit": "Create Worktree from This Commit…",
   "desktop.sideView.lockWorktree": "Lock…",
   "desktop.sideView.unlockWorktree": "Unlock",
   "desktop.sideView.pruneWorktrees": "Prune Worktrees…",

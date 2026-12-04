@@ -3200,6 +3200,10 @@ class GitGraphView {
               );
             }
           },
+          // What the host's webview entry adds beside Create Branch… (ADR-0035):
+          // the desktop entry's worktree from this commit (#513); none from the
+          // VS Code entry, whose menu is as it always was.
+          ...(menuContributions?.commit?.(hash) ?? []),
           null,
           {
             visible: cmv.checkout,
@@ -3749,6 +3753,27 @@ class GitGraphView {
         viewIssue: () => sendMessage({ command: "openExternalUrl", url: issueUrl! }),
         copyName: (type) => sendMessage({ command: "copyToClipboard", type, data: refName })
       };
+      // The branch as the host's webview entry is told it (ADR-0035): its
+      // canonical ref — `kind` carried the identity the prefix spells — and
+      // the facts the host read. Not the symbolic "<remote>/HEAD": no branch.
+      const hostTarget: GraphBranchMenuTarget | null =
+        target.kind === "branch"
+          ? {
+              ref: refName,
+              isRemote: false,
+              isHead: target.isHead,
+              otherWorktreePath: Object.hasOwn(this.checkedOutElsewhere, refName)
+                ? this.checkedOutElsewhere[refName]
+                : null
+            }
+          : target.kind === "remoteBranch" && splitDisplayRemoteRef(refName) !== null
+            ? {
+                ref: REMOTE_PREFIX + refName,
+                isRemote: true,
+                isHead: false,
+                otherWorktreePath: null
+              }
+            : null;
       showContextMenu(
         e,
         menuFor(target, {
@@ -3757,6 +3782,7 @@ class GitGraphView {
           isCleanupCandidate: this.cleanupCandidateRefs.has(refName),
           issueUrl,
           rebaseReplaysRange: ontoRange !== null,
+          hostItems: hostTarget === null ? [] : (menuContributions?.branch?.(hostTarget) ?? []),
           actions
         }),
         sourceElem
@@ -11215,6 +11241,11 @@ let cdvFileMenuItems: ((file: CdvFileMenuTarget) => ContextMenuElement[]) | unde
  *  (`GraphInPage.offerHoldingWorktreeSwitch`). */
 let holdingWorktreeSwitch: HoldingWorktreeSwitch | undefined;
 
+/** What the host's webview entry added to the graph's branch and commit menus
+ *  when it started the graph (`startGitGraphView`, ADR-0035); none from the
+ *  VS Code entry. */
+let menuContributions: GraphMenuContributions | undefined;
+
 /**
  * Build the graph view into the page and start listening — what loading the
  * VS Code entry did before this module could be imported (ADR-0031). Once per
@@ -11227,9 +11258,15 @@ let holdingWorktreeSwitch: HoldingWorktreeSwitch | undefined;
  * is the order the statements ran in at load before, and some of it matters:
  * the error reporter is armed before anything that can throw, and the view
  * exists before the first message or key can reach it.
+ *
+ * `contributions` are the items the entry adds to the graph's branch and
+ * commit menus, fixed for the page's life (ADR-0035): the desktop entry's
+ * worktree items (#513). The VS Code entry passes none, and its menus are the
+ * graph's own alone.
  */
-export function startGitGraphView(): GraphInPage {
+export function startGitGraphView(contributions: GraphMenuContributions = {}): GraphInPage {
   errorReporter.watchGlobals(window);
+  menuContributions = contributions;
 
   contextMenu = document.getElementById("contextMenu")!;
   dialog = document.getElementById("dialog")!;
@@ -11264,6 +11301,32 @@ export function startGitGraphView(): GraphInPage {
     }
   };
 }
+
+/** A branch whose graph menu is open, as a host's webview entry is told it
+ *  (`GraphMenuContributions.branch`). */
+export type GraphBranchMenuTarget = {
+  /** Its canonical ref (`remotes/origin/x` for a remote branch). */
+  ref: string;
+  isRemote: boolean;
+  /** Checked out here. */
+  isHead: boolean;
+  /** The other worktree that has it checked out, as the host read it (#508),
+   *  or null; always null for a remote branch. */
+  otherWorktreePath: string | null;
+};
+
+/**
+ * What a host's webview entry adds to the graph's own context menus, handed
+ * to `startGitGraphView` (ADR-0035). Each is asked as its menu opens and
+ * answers the items to add, possibly none: a branch's go beside its checkout,
+ * a commit's beside Create Branch…. Titles go into the menu unescaped, as the
+ * graph's own do, so they are escaped by whoever writes them.
+ */
+export type GraphMenuContributions = {
+  branch?(target: GraphBranchMenuTarget): ContextMenuElement[];
+  /** `hash` is the commit's full hash. */
+  commit?(hash: string): ContextMenuElement[];
+};
 
 /** A switch to the worktree that has a branch checked out, offered in the
  *  dialog of a checkout, move or delete git refused for it (#512). */

@@ -41,9 +41,12 @@ function makeStubs(initialRepoPaths: string[] = [], maxDepth = 2, gitPath = "git
 
   const repoManager = {
     getRepos: () => ({ ...repos }),
+    // Like the real one: true when it adds the path, false for one already there.
     addRepo: (path: string) => {
+      if (path in repos) return false;
       repos[path] = { columnWidths: null };
       added.push(path);
+      return true;
     },
     sendRepos: () => {
       sendCount++;

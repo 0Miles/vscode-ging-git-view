@@ -48,6 +48,13 @@ export async function attemptOnEachRemote(
   if (failures.length > 1) throw new LabelledGitErrors(failures);
 }
 
+/** Lines git itself writes around a remote's failure, never ssh's reason for
+ *  it: hints and warnings, clone's banner, and `fetch --all`'s progress — the
+ *  `Fetching <remote>` header, the `From <url>` / `To <url>` heading and a ref
+ *  update (` * [new branch] x -> origin/x`, `   abc..def  main -> origin/main`),
+ *  which belong to the remote fetched just before the failing one (#533). */
+const GIT_OWN_LINE = /^(?:hint|warning|fatal|error):|^(?:Cloning into|Fetching|From|To) |\s->\s/i;
+
 /** Turn a noisy git / simple-git error into a concise, human-readable message.
  *
  *  simple-git concatenates the failed command's stdout and stderr into
@@ -56,7 +63,13 @@ export async function attemptOnEachRemote(
  *  hints, decorative separators). Rather than surface the whole dump, we pick
  *  the most informative line, preferring — in order — a remote-provided reason
  *  (push hooks, branch protection), a push/fetch rejection reason, then git's
- *  own `fatal:` / `error:` line. Falls back to the first meaningful line. */
+ *  own `fatal:` / `error:` line. Falls back to the first meaningful line.
+ *
+ *  The result is always one line (one per failure for {@link LabelledGitErrors}):
+ *  `status` crosses the bridge as it, and the batch dialog joins one per ref
+ *  (#533). Several remote reasons, or ssh's reason in front of git's catch-all,
+ *  are joined with a space. That `fatal:` / `error:` stay English is
+ *  `gitChildEnv`'s doing (`LC_MESSAGES=C`, `LANGUAGE=C`). */
 export function formatGitError(error: unknown): string {
   if (error instanceof LabelledGitErrors) {
     return error.failures.map((f) => f.label + ": " + formatGitError(f.error)).join("\n");
@@ -74,7 +87,7 @@ export function formatGitError(error: unknown): string {
     .filter((line) => line.startsWith("remote:"))
     .map((line) => line.slice("remote:".length).trim())
     .filter((line) => line.length > 0 && !/^[=\-*!_.\s]+$/.test(line));
-  if (remote.length > 0) return remote.join("\n");
+  if (remote.length > 0) return remote.join(" ");
 
   // 2. A push/fetch rejection carries its reason in parentheses, e.g.
   //    "! [rejected] main -> main (non-fast-forward)".
@@ -93,11 +106,11 @@ export function formatGitError(error: unknown): string {
     if (
       fatal !== "Could not read from remote repository." ||
       before === undefined ||
-      /^(hint|warning):|^Cloning into /i.test(before)
+      GIT_OWN_LINE.test(before)
     ) {
       return fatal;
     }
-    return before + "\n" + fatal;
+    return before + " " + fatal;
   }
 
   // 4. Nothing recognisable — surface the first non-empty line.

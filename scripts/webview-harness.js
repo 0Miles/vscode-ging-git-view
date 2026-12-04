@@ -6,8 +6,9 @@
  * The GING webview is plain HTML/CSS/JS, but jsdom (used by the unit
  * tests) does no layout, so CSS / positioning / SVG changes can't be verified
  * there. This script builds a self-contained page that loads a *real* webview
- * bundle with mock VS Code theme variables, a mock
- * `viewState`/`l10n`/`acquireVsCodeApi`, and sample commit data, so it can be
+ * bundle in the page the desktop host writes (buildDesktopPage, in its dark
+ * theme, with the English strings both hosts hand the page as markup and as
+ * `l10n`), a mock `acquireVsCodeApi`, and sample commit data, so it can be
  * opened in a real browser (manually, or via Playwright) to inspect computed
  * styles and take screenshots.
  *
@@ -64,43 +65,20 @@ const ENTRIES = ["vscode", "desktop"];
  * @typedef {Omit<Extract<ResponseMessage, { command: C }>, "command" | "hard" | "token">} HostAnswer
  */
 
-// Stub VS Code theme variables the webview CSS reads (a dark-theme-ish palette).
-const THEME_VARS = {
-  "--vscode-descriptionForeground": "#9d9d9d",
-  "--vscode-editor-background": "#1e1e1e",
-  "--vscode-editor-font-family": "monospace",
-  "--vscode-editor-foreground": "#d4d4d4",
-  "--vscode-editorWidget-background": "#252526",
-  "--vscode-errorForeground": "#f48771",
-  "--vscode-gitDecoration-addedResourceForeground": "#81b88b",
-  "--vscode-gitDecoration-deletedResourceForeground": "#c74e39",
-  "--vscode-gitDecoration-modifiedResourceForeground": "#e2c08d",
-  "--vscode-gitDecoration-untrackedResourceForeground": "#73c991",
-  "--vscode-input-background": "#3c3c3c",
-  "--vscode-input-foreground": "#cccccc",
-  "--vscode-dropdown-background": "#3c3c3c",
-  "--vscode-dropdown-foreground": "#f0f0f0",
-  "--vscode-dropdown-border": "#3c3c3c",
-  "--vscode-checkbox-background": "#3c3c3c",
-  "--vscode-checkbox-foreground": "#f0f0f0",
-  "--vscode-checkbox-border": "#6b6b6b",
-  "--vscode-checkbox-selectBackground": "#0e639c",
-  "--vscode-button-background": "#0e639c",
-  "--vscode-button-foreground": "#ffffff",
-  "--vscode-menu-background": "#252526",
-  "--vscode-menu-foreground": "#cccccc",
-  "--vscode-menu-selectionBackground": "#094771",
-  "--vscode-menu-selectionForeground": "#ffffff",
-  "--vscode-menu-separatorBackground": "#454545",
-  "--vscode-scrollbar-shadow": "#000000",
-  "--vscode-selection-background": "#264f78",
-  "--vscode-widget-shadow": "#000000"
-};
+/**
+ * The script the harness puts before the bundle on every page, in the place
+ * the desktop preload holds in the app: it hands the page its host
+ * (`acquireVsCodeApi`) and the harness's own globals. A file of its own rather
+ * than an inline script, so the page's Content-Security-Policy, as
+ * buildDesktopPage writes it, lets it run unchanged.
+ */
+const HOST_SCRIPT = "harnessHost.js";
 
-/** THEME_VARS as the declarations every harness page puts on `:root`. */
-const ROOT_VARS = Object.entries(THEME_VARS)
-  .map(([k, v]) => `${k}:${v};`)
-  .join("");
+/**
+ * The nonce the harness's pages are built with: a static page has nothing to
+ * keep from guessing it.
+ */
+const HARNESS_NONCE = "harness";
 
 /** @type {GitCommitNode[]} */
 const SAMPLE_COMMITS = [
@@ -177,25 +155,27 @@ function loadViewStateFixture(out) {
 }
 
 /**
- * The graph page's markup as both hosts send it: buildWebviewMarkup, the one
- * source of everything inside <body> before the bootstrap scripts (#442), in
- * the English the webview suites use. Bundled and called rather than copied,
- * as the viewState fixture is, so the page the E2E drives cannot drift from
- * the real one.
+ * The desktop host's page shell and theme, and the English the webview suites
+ * use: buildDesktopPage writes every harness page, its theme from themeFor,
+ * and a graph page's markup (buildWebviewMarkup, #442) and `l10n` from the
+ * same English strings, as the hosts hand one bundle to both. Bundled and
+ * called rather than copied, as the viewState fixture is, so the pages the E2E
+ * drives cannot drift from the real one (#525).
  *
  * @param {string} out
- * @returns {string}
+ * @returns {typeof import("../apps/desktop/src/page") & typeof import("../apps/desktop/src/theme") & typeof import("../packages/webview/tests/englishStrings")}
  */
-function loadGraphMarkup(out) {
-  const outfile = path.join(out, "graphMarkup.cjs");
+function loadDesktopShell(out) {
+  const outfile = path.join(out, "desktopShell.cjs");
   esbuild.buildSync({
     stdin: {
       contents: [
-        'export { buildWebviewMarkup } from "./src/webviewMarkup";',
-        'export { englishStrings } from "./tests/englishStrings";'
+        'export { buildDesktopPage, PAGE_ASSETS } from "./src/page";',
+        'export { themeFor } from "./src/theme";',
+        'export { englishStrings } from "@ging/webview/tests/englishStrings";'
       ].join("\n"),
-      resolveDir: WEBVIEW,
-      sourcefile: "graphMarkup.ts",
+      resolveDir: DESKTOP,
+      sourcefile: "desktopShell.ts",
       loader: "ts"
     },
     bundle: true,
@@ -204,9 +184,7 @@ function loadGraphMarkup(out) {
     outfile,
     logLevel: "silent"
   });
-  /** @type {typeof import("../packages/webview/src/webviewMarkup") & typeof import("../packages/webview/tests/englishStrings")} */
-  const markup = require(outfile);
-  return markup.buildWebviewMarkup(markup.englishStrings());
+  return require(outfile);
 }
 
 /**
@@ -243,21 +221,22 @@ function shippedPalette() {
 }
 
 /**
- * Puts the entry's bundle at `out/webview.js` and its stylesheet at
- * `out/main.css`.
+ * Puts the entry's bundle and stylesheet in `out` under the names `assets`
+ * gives them, the ones buildDesktopPage's page loads.
  *
  * @param {HarnessEntry} entry
  * @param {string} out
+ * @param {{ stylesheet: string, script: string }} assets
  */
-function placeEntryBundle(entry, out) {
+function placeEntryBundle(entry, out, assets) {
   if (entry === "vscode") {
     // Both come out of the extension's compile: the bundle and the stylesheet it serves.
     const bundle = path.join(APP, "out", "web.min.js");
     if (!fs.existsSync(bundle)) {
       throw new Error(bundle + " is missing; run `pnpm run compile` first.");
     }
-    fs.copyFileSync(bundle, path.join(out, "webview.js"));
-    fs.copyFileSync(path.join(APP, "media", "main.css"), path.join(out, "main.css"));
+    fs.copyFileSync(bundle, path.join(out, assets.script));
+    fs.copyFileSync(path.join(APP, "media", "main.css"), path.join(out, assets.stylesheet));
   } else {
     // The desktop entry as the app starts it (apps/desktop/src/web/page.ts),
     // with the options apps/vscode/esbuild.js builds the VS Code entry with.
@@ -268,11 +247,54 @@ function placeEntryBundle(entry, out) {
       bundle: true,
       format: "iife",
       target: "es6",
-      outfile: path.join(out, "webview.js"),
+      outfile: path.join(out, assets.script),
       logLevel: "silent"
     });
-    fs.copyFileSync(path.join(WEBVIEW, "media", "main.css"), path.join(out, "main.css"));
+    fs.copyFileSync(path.join(WEBVIEW, "media", "main.css"), path.join(out, assets.stylesheet));
   }
+}
+
+/**
+ * Writes one harness page to `out`/index.html: the page buildDesktopPage
+ * writes for `content` in the desktop host's dark theme, with HOST_SCRIPT
+ * before its bundle — the one line the harness adds. HOST_SCRIPT runs
+ * `globals`, then hands the page a host that keeps every message the page
+ * posts on window.harnessRequests and runs `onPost` on it.
+ *
+ * The VS Code entry gets the same shell: the one its host writes needs VS Code
+ * to run, and this one puts the theme where VS Code does, on `<html>` with the
+ * kind's class on `<body>`; the VS Code entry does not read `data-ging-page`.
+ *
+ * @param {HarnessEntry} entry
+ * @param {string} out The page's folder, made by the caller.
+ * @param {ReturnType<typeof loadDesktopShell>} shell
+ * @param {import("../apps/desktop/src/page").PageContent} content
+ * @param {{ globals?: string, onPost?: string }} host
+ * @returns {string} The page's absolute path.
+ */
+function writeHarnessPage(entry, out, shell, content, { globals = "", onPost = "" }) {
+  const page = shell.buildDesktopPage(shell.themeFor("dark", process.platform), content);
+  const bundleTag = `<script src="${shell.PAGE_ASSETS.script}"></script>`;
+  if (page.split(bundleTag).length !== 2) {
+    throw new Error("buildDesktopPage's page no longer loads its bundle once as " + bundleTag);
+  }
+  const html = page.replace(bundleTag, `<script src="${HOST_SCRIPT}"></script>\n${bundleTag}`);
+  const host = `${globals}
+window.harnessRequests = [];
+window.acquireVsCodeApi = () => ({
+  postMessage(msg) {
+    window.harnessRequests.push(msg);${onPost}
+  },
+  getState() { return null; },
+  setState() {}
+});
+`;
+
+  placeEntryBundle(entry, out, shell.PAGE_ASSETS);
+  fs.writeFileSync(path.join(out, HOST_SCRIPT), host);
+  const index = path.join(out, "index.html");
+  fs.writeFileSync(index, html);
+  return index;
 }
 
 /**
@@ -296,69 +318,37 @@ function buildWebviewHarness(entry) {
     loadMoreAutomatically: false
   });
 
-  // Mirror buildWebviewHtml: per-column graph colour variables on <body>, plus
-  // the [data-color] → --git-graph-color mapping the graph SVG relies on.
-  let colorVars = "",
-    colorParams = "";
-  for (let i = 0; i < viewState.graphColours.length; i++) {
-    colorVars += "--git-graph-color" + i + ":" + viewState.graphColours[i] + "; ";
-    colorParams += '[data-color="' + i + '"]{--git-graph-color:var(--git-graph-color' + i + ");} ";
+  const shell = loadDesktopShell(out);
+  return writeHarnessPage(
+    entry,
+    out,
+    shell,
+    { graph: { viewState, l10n: shell.englishStrings(), nonce: HARNESS_NONCE } },
+    {
+      globals: `// HOST_ANSWERS in scripts/webview-harness.js says how these are answered.
+// Every request is kept on window.harnessRequests for drivers to read.
+const HOST_ANSWERS = ${JSON.stringify(HOST_ANSWERS)};
+// Guard against silently-dropped answers (issues #14, #235): the whole point
+// of this harness is to render commit rows, so an empty table is a failure.
+window.addEventListener("load", () => {
+  if (document.querySelectorAll("#commitTable tr.commit").length === 0) {
+    console.error(
+      "webview-harness: no tr.commit rows rendered; the webview requested: " +
+      (window.harnessRequests.map((m) => m.command).join(", ") || "nothing") +
+      ". The answers are probably out of sync with ResponseMessage in packages/shared/src/types.ts"
+    );
   }
-
-  // `data-ging-page`: the desktop entry starts the graph only on a page its
-  // host says is one (#388); the VS Code entry does not read it.
-  const html = `<!DOCTYPE html>
-<html lang="en" data-ging-page="graph">
-<head>
-<meta charset="UTF-8">
-<link rel="stylesheet" type="text/css" href="./main.css">
-<style>:root{${ROOT_VARS}} html,body{height:100%;} ${colorParams}</style>
-</head>
-<body style="${colorVars}">
-  ${loadGraphMarkup(out)}
-  <script>
-    window.l10n = new Proxy({}, { get: (_, p) => (typeof p === "string" ? p : "") });
-    window.viewState = ${JSON.stringify(viewState)};
-    // HOST_ANSWERS in scripts/webview-harness.js says how these are answered.
-    // Every request is kept on window.harnessRequests for drivers to read.
-    const HOST_ANSWERS = ${JSON.stringify(HOST_ANSWERS)};
-    window.harnessRequests = [];
-    window.acquireVsCodeApi = () => ({
-      postMessage(msg) {
-        window.harnessRequests.push(msg);
-        const answer = HOST_ANSWERS[msg.command];
-        if (answer === undefined) return;
-        const data = { command: msg.command, ...answer };
-        if ("token" in msg) Object.assign(data, { hard: msg.hard, token: msg.token });
-        // Asynchronous, as from the real host, but a microtask so the answers
-        // have landed before the page's load event.
-        queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data })));
-      },
-      getState() { return null; },
-      setState() {}
-    });
-  </script>
-  <script src="./webview.js"></script>
-  <script>
-    // Guard against silently-dropped answers (issues #14, #235): the whole point
-    // of this harness is to render commit rows, so an empty table is a failure.
-    window.addEventListener("load", () => {
-      if (document.querySelectorAll("#commitTable tr.commit").length === 0) {
-        console.error(
-          "webview-harness: no tr.commit rows rendered; the webview requested: " +
-          (window.harnessRequests.map((m) => m.command).join(", ") || "nothing") +
-          ". The answers are probably out of sync with ResponseMessage in packages/shared/src/types.ts"
-        );
-      }
-    });
-  </script>
-</body>
-</html>`;
-
-  placeEntryBundle(entry, out);
-  const index = path.join(out, "index.html");
-  fs.writeFileSync(index, html);
-  return index;
+});`,
+      onPost: `
+    const answer = HOST_ANSWERS[msg.command];
+    if (answer === undefined) return;
+    const data = { command: msg.command, ...answer };
+    if ("token" in msg) Object.assign(data, { hard: msg.hard, token: msg.token });
+    // Asynchronous, as from the real host, but a microtask so the answers
+    // have landed before the page's load event.
+    queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data })));`
+    }
+  );
 }
 
 /**
@@ -413,47 +403,6 @@ function loadSettingsPageState(out) {
 }
 
 /**
- * Writes one of the desktop entry's own pages to
- * out/webview-harness/desktop-<page>/index.html: `body`'s markup, then
- * `globals`, then a host that keeps every message the page posts on
- * window.harnessRequests and runs `onPost` on it, then the desktop entry.
- *
- * @param {string} out The page's folder, made by the caller.
- * @param {"settings" | "window" | "welcome"} page
- * @param {{ body: string, globals?: string, onPost?: string }} parts
- * @returns {string} The page's absolute path.
- */
-function writeDesktopPage(out, page, { body, globals = "", onPost = "" }) {
-  const html = `<!DOCTYPE html>
-<html lang="en" data-ging-page="${page}">
-<head>
-<meta charset="UTF-8">
-<link rel="stylesheet" type="text/css" href="./main.css">
-<style>:root{${ROOT_VARS}} body{background-color:var(--vscode-editor-background);color:var(--vscode-editor-foreground);}</style>
-</head>
-<body class="vscode-dark">
-  ${body}
-  <script>${globals}
-    window.harnessRequests = [];
-    window.acquireVsCodeApi = () => ({
-      postMessage(msg) {
-        window.harnessRequests.push(msg);${onPost}
-      },
-      getState() { return null; },
-      setState() {}
-    });
-  </script>
-  <script src="./webview.js"></script>
-</body>
-</html>`;
-
-  placeEntryBundle("desktop", out);
-  const index = path.join(out, "index.html");
-  fs.writeFileSync(index, html);
-  return index;
-}
-
-/**
  * Writes the desktop entry's settings page (#397) to
  * out/webview-harness/desktop-settings/index.html. The host's half answers each
  * `updateSetting` as saved, and keeps every message on window.harnessRequests.
@@ -463,15 +412,18 @@ function writeDesktopPage(out, page, { body, globals = "", onPost = "" }) {
 function buildSettingsHarness() {
   const out = path.join(OUT, "desktop-settings");
   fs.mkdirSync(out, { recursive: true });
-  return writeDesktopPage(out, "settings", {
-    body: '<main id="settings"></main>',
-    globals: `
-    window.settingsPage = ${JSON.stringify(loadSettingsPageState(out))};`,
-    onPost: `
-        if (msg.command !== "updateSetting") return;
-        const data = { command: "settingUpdated", key: msg.key, value: msg.value, error: null };
-        queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data })));`
-  });
+  return writeHarnessPage(
+    "desktop",
+    out,
+    loadDesktopShell(out),
+    { settings: { state: loadSettingsPageState(out), nonce: HARNESS_NONCE } },
+    {
+      onPost: `
+    if (msg.command !== "updateSetting") return;
+    const data = { command: "settingUpdated", key: msg.key, value: msg.value, error: null };
+    queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data })));`
+    }
+  );
 }
 
 /**
@@ -493,11 +445,15 @@ function buildWindowHarness() {
     path.join(WEBVIEW, "src", "desktop", "window", "protocol.ts"),
     out
   );
-  return writeDesktopPage(out, "window", {
-    body: '<div id="tabStrip" hidden></div>',
-    globals: `
-    window.harnessTabStripHeight = ${JSON.stringify(protocol.TAB_STRIP_HEIGHT)};`
-  });
+  return writeHarnessPage(
+    "desktop",
+    out,
+    loadDesktopShell(out),
+    { window: true },
+    {
+      globals: `window.harnessTabStripHeight = ${JSON.stringify(protocol.TAB_STRIP_HEIGHT)};`
+    }
+  );
 }
 
 /**
@@ -512,7 +468,7 @@ function buildWindowHarness() {
 function buildWelcomeHarness() {
   const out = path.join(OUT, "desktop-welcome");
   fs.mkdirSync(out, { recursive: true });
-  return writeDesktopPage(out, "welcome", { body: '<main id="welcome"></main>' });
+  return writeHarnessPage("desktop", out, loadDesktopShell(out), { welcome: true }, {});
 }
 
 /**
