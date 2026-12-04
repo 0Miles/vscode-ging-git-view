@@ -16,7 +16,7 @@
 
 import { resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import { relativeAge } from "@ging/core/extension/branchActivity";
-import type { BranchFacts } from "@ging/core/extension/branchFacts";
+import type { BranchFacts, BranchFactsResult } from "@ging/core/extension/branchFacts";
 import { showAllRepo } from "@ging/core/extension/branchFilter";
 import type { BranchFilterStore } from "@ging/core/extension/branchFilterStore";
 import {
@@ -49,7 +49,7 @@ import type {
 } from "@ging/core/host/ports";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 import { displayRef } from "@ging/shared/backend/utils/branchRef";
-import type { BranchTreeLeaf, BranchTreeNode } from "@ging/shared/backend/utils/branchTree";
+import type { BranchTreeNode } from "@ging/shared/backend/utils/branchTree";
 import type { GitRepoState } from "@ging/shared/types";
 import type {
   SideViewBranches,
@@ -155,6 +155,10 @@ export type SideViewsDeps = {
      *  as git lists it, or null when none was added — dismissed, refused or
      *  failed, which was said. */
     add(branch: string | null): Promise<string | null>;
+    /** Add a worktree on a new branch made at `commit`, a full hash (#513,
+     *  core's `WorktreeCommands.addAtCommit`): its name, start point and
+     *  folder asked. Resolves as `add` does. */
+    addAtCommit(commit: string): Promise<string | null>;
     /** Lock, with a reason asked for, or unlock the linked worktree at
      *  `path`; prune the prunable worktrees, once the user agrees (#511,
      *  core's `WorktreeCommands`). Each resolves to whether it went through,
@@ -216,18 +220,9 @@ const fileRow = ({ name, dir, badge, diff }: StashFile): SideViewStashFile => ({
 /** What came of asking the Tab to switch to a worktree (`switchWorktree`). */
 export type WorktreeSwitch = "switched" | "kept" | "refused";
 
-/** The leaf for `branch` among `nodes`, or null when none is. */
-function leafOf(nodes: readonly BranchTreeNode[], branch: string): BranchTreeLeaf | null {
-  for (const node of nodes) {
-    if (node.type === "leaf") {
-      if (node.branch === branch) return node;
-      continue;
-    }
-    const found = leafOf(node.children, branch);
-    if (found !== null) return found;
-  }
-  return null;
-}
+/** A commit named by its full hash, SHA-1 or SHA-256: all a worktree from a
+ *  commit (#513) is made at. */
+const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** A commit's SHA, as short as a row shows it. */
 const SHORT_SHA = 7;
@@ -258,6 +253,10 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   /** The last filter the page asked for that this has taken (its `seq`). */
   let filterSeq = 0;
   let branches: SideViewBranches | null = null;
+  /** The branches as last read, the ones the toggles hide from the tree
+   *  among them: what an added worktree is checked out on is one of these,
+   *  since the graph's menu names those too (#513). */
+  let branchFacts: BranchFactsResult | null = null;
   let remotes: SideViewRemote[] | null = null;
   /** The stashes as last listed: what the page's requests name by `id`, and
    *  what an action binds to (ADR-0029). */
@@ -339,6 +338,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       checkoutInNewWorktree: t("desktop.sideView.checkoutInNewWorktree"),
       checkoutInNewWorktreeHead: t("desktop.sideView.checkoutInNewWorktree.head"),
       checkoutInNewWorktreeElsewhere: t("desktop.sideView.checkoutInNewWorktree.elsewhere"),
+      createWorktreeFromCommit: t("desktop.graph.createWorktreeFromCommit"),
       lockWorktree: t("desktop.sideView.lockWorktree"),
       unlockWorktree: t("desktop.sideView.unlockWorktree"),
       mainWorktreeNotLocked: t("desktop.worktree.mainNotLocked"),
@@ -515,6 +515,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     try {
       const facts = await deps.branchFacts.facts(repo, { hard });
       if (read !== branchesRead) return;
+      branchFacts = facts;
       const roots = sideViewBranchRoots(
         facts,
         { showInactive: shown.showInactiveBranches, showMerged: shown.showMergedBranches },
@@ -530,6 +531,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       if (read !== branchesRead) return;
       deps.logger.logError(`side views: cannot read the branches of ${repo}: ${String(e)}`);
       branches = null;
+      branchFacts = null;
     }
     send();
   };
@@ -670,26 +672,46 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     await view.openInNewTab(entry.path);
   };
 
-  /** Add a worktree on `branch` — a branch listed last, neither HEAD nor
-   *  checked out by another worktree, as the menu that names it greys those
-   *  out — or on one asked for; then switch the Tab to it, as choosing it in
-   *  the Worktrees view does. One that failed was said, and nothing
+  /** Add a worktree through `add`, then switch the Tab to it, as choosing it
+   *  in the Worktrees view does. One that failed was said, and nothing
    *  switches. */
-  const addWorktree = async (branch: string | null): Promise<void> => {
+  const addThenSwitch = async (
+    add: (view: NonNullable<SideViewsDeps["worktrees"]>) => Promise<string | null>
+  ): Promise<void> => {
     const view = deps.worktrees;
     if (view === null) return;
-    if (branch !== null) {
-      // A page is not to be taken at its word.
-      const leaf = branches === null ? null : leafOf(branches.roots, branch);
-      if (leaf === null || leaf.isHead || leaf.otherWorktreePath !== null) return;
-    }
-    const added = await view.add(branch);
+    const added = await add(view);
     if (added === null) return;
     // Listed now, so the Tab may switch to it.
     void readWorktrees();
     await worktreesLanded();
     const entry = listedWorktree(added);
     if (entry !== null) await switchTo(entry);
+  };
+
+  /** Whether `branch` is one a worktree may be added on as named: a branch
+   *  read last — whether or not the toggles show it in the tree, as the
+   *  graph's menu names it all the same (#513) — neither HEAD nor checked out
+   *  by another worktree, as the menus that name it grey those out. */
+  const addableOn = (branch: string): boolean =>
+    branchFacts !== null &&
+    branchFacts.branches.includes(branch) &&
+    branch !== branchFacts.head &&
+    !Object.hasOwn(branchFacts.checkedOutElsewhere, branch);
+
+  /** Add a worktree on `branch` (#509), one {@link addableOn}, or on one
+   *  asked for; then switch the Tab to it. */
+  const addWorktree = async (branch: string | null): Promise<void> => {
+    // A page is not to be taken at its word.
+    if (branch !== null && !addableOn(branch)) return;
+    await addThenSwitch((view) => view.add(branch));
+  };
+
+  /** Add a worktree on a new branch made at `commit` (#513), a full hash —
+   *  the graph's commit menu names one by it; then switch the Tab to it. */
+  const addWorktreeAtCommit = async (commit: string): Promise<void> => {
+    if (!FULL_HASH.test(commit)) return;
+    await addThenSwitch((view) => view.addAtCommit(commit));
   };
 
   /** Ask git to change the worktrees through `change`, then list them again:
@@ -906,6 +928,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       }
       case "sideViewAddWorktree":
         await addWorktree(message.branch);
+        break;
+      case "sideViewAddWorktreeAtCommit":
+        await addWorktreeAtCommit(message.commit);
         break;
       case "sideViewPruneWorktrees":
         await pruneWorktrees();

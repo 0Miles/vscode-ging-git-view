@@ -641,6 +641,7 @@ export function createGraphInstance(
           remove: (folder, main) => removeWorktree(folder, main, disposed.signal),
           asking: worktreeAsking,
           add: (branch) => worktreeCommands.add(repo, branch),
+          addAtCommit: (commit) => worktreeCommands.addAtCommit(repo, commit),
           lock: (folder) => worktreeCommands.lock(repo, folder),
           unlock: (folder) => worktreeCommands.unlock(repo, folder),
           prune: () => worktreeCommands.prune(repo)
