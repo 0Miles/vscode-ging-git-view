@@ -394,6 +394,11 @@ function runScript(prompt: string, env: NodeJS.ProcessEnv, cwd?: string): Promis
   return run("sh", [script, prompt], env, cwd);
 }
 
+/** Lines a run wrote to stderr. */
+function stderrLines(res: Run): string[] {
+  return res.stderr.split(/\r?\n/).filter((line) => line !== "");
+}
+
 describe("askpass helper", () => {
   it("hands git's prompt to askpassMain as one argument, spaces and glob characters untouched", async () => {
     // Files the prompt's `*` and `?.txt` would match, were the shell to expand them.
@@ -456,6 +461,65 @@ describe("askpass helper", () => {
     expect(res).toMatchObject({ code: 0, stdout: "alice\n" });
     expect(asked).toEqual([
       { placeholder: prompt, prompt: "GING: https://example.com", password: false }
+    ]);
+  });
+
+  it("prints a no the server answered to ssh's shared connection question, exiting 0", async () => {
+    const { choose } = chooser(undefined);
+    start(async () => "", { choose, helpers: helperDir });
+    const res = await runScript("Allow shared connection to github.com? ", manager!.getEnv());
+    expect(res).toMatchObject({ code: 0, stdout: "no\n" });
+  });
+
+  // Fail closed (#529): when the helper gets no answer at all, it exits non-0
+  // with nothing on stdout, so ssh takes the question as a no and git's
+  // credential prompt fails instead of trying an empty one. One stderr line
+  // says why.
+
+  it("exits non-0 with an empty stdout and one stderr line when GING is no longer running", async () => {
+    // A handle nothing listens on: GING has exited and its server with it.
+    const id = Math.random().toString(36).slice(2);
+    const gone =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\ging-askpass-gone-${id}`
+        : path.join(helperDir, `gone-${id}.sock`);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ging-askpass-gone-"));
+    try {
+      const res = await runScript("Allow shared connection to github.com? ", {
+        TMPDIR: tmp.split("\\").join("/"),
+        NEO_GIT_GRAPH_ASKPASS_NODE: process.execPath,
+        NEO_GIT_GRAPH_ASKPASS_MAIN: path.join(helperDir, "askpassMain.js"),
+        NEO_GIT_GRAPH_ASKPASS_HANDLE: gone,
+        NEO_GIT_GRAPH_ASKPASS_TOKEN: undefined
+      });
+      expect(res.code).not.toBe(0);
+      expect(res.stdout).toBe("");
+      expect(stderrLines(res)).toEqual([expect.stringMatching(/GING is not running/)]);
+      // The answer file it never filled is gone too.
+      expect(fs.readdirSync(tmp)).toEqual([]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("exits non-0 with an empty stdout and one stderr line when the server's choose rejects", async () => {
+    const { choose } = chooser("fail");
+    start(async () => "", { choose, helpers: helperDir });
+    const res = await runScript("Allow shared connection to github.com? ", manager!.getEnv());
+    expect(res.code).not.toBe(0);
+    expect(res.stdout).toBe("");
+    expect(stderrLines(res)).toEqual([
+      expect.stringMatching(/GING failed to answer \(status 500\)/)
+    ]);
+  });
+
+  it("exits non-0 with an empty stdout and one stderr line when the server's input rejects", async () => {
+    start(() => Promise.reject(new Error("no UI")), { helpers: helperDir });
+    const res = await runScript("Username for 'https://example.com': ", manager!.getEnv());
+    expect(res.code).not.toBe(0);
+    expect(res.stdout).toBe("");
+    expect(stderrLines(res)).toEqual([
+      expect.stringMatching(/GING failed to answer \(status 500\)/)
     ]);
   });
 });
