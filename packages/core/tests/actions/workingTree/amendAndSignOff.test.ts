@@ -8,15 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { CommitRefusedError, commitChanges } from "@ging/core/backend/actions/workingTree";
 
-import {
-  git,
-  makeRepo,
-  makeTempDir,
-  out,
-  rawOut,
-  rejection,
-  rmrf
-} from "@ging/core/tests/helpers";
+import { git, makeRepo, makeTempDir, out, rawOut, rejection, rmrf } from "@ging/core/tests/helpers";
 
 // Amend and sign-off from the working tree panel (#407), on real git: what an
 // amend takes in, when GING declines one before git runs, and the trailer
@@ -79,10 +71,7 @@ describe("commitChanges with amend", () => {
     expect(out(r, "rev-list", "--count", "HEAD")).toBe("2");
     expect(out(r, "rev-parse", "HEAD~1")).toBe(parent);
     expect(message(r)).toBe("Second, whole");
-    expect(out(r, "show", "--name-only", "--format=", "HEAD").split("\n")).toEqual([
-      "f",
-      "g"
-    ]);
+    expect(out(r, "show", "--name-only", "--format=", "HEAD").split("\n")).toEqual(["f", "g"]);
     expect(out(r, "log", "-1", "--format=%an <%ae> %at")).toBe(author);
     expect(short(r)).toBe("?? left");
   });

@@ -77,7 +77,9 @@ describe("resetFileToRevision", () => {
       await resetFileToRevision(simpleGit(repo), file);
 
       expect(fs.readFileSync(path.join(repo, "sub", "new.txt"), "utf8")).toBe("stashed content\n");
-      expect(rawOut(repo, "status", "--porcelain", "--untracked-files=all")).toBe("?? sub/new.txt\n");
+      expect(rawOut(repo, "status", "--porcelain", "--untracked-files=all")).toBe(
+        "?? sub/new.txt\n"
+      );
     });
 
     it("leaves a file staged under the same name staged as it was", async () => {

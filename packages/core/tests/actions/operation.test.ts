@@ -98,7 +98,9 @@ describe("markResolved (real git)", () => {
     // The untracked b.txt is not staged.
     expect(rawOut(repo, "status", "--porcelain").split("\n")).toContain("?? b.txt");
     // [ab].txt sits at stage 0 with exactly the working tree's content.
-    expect(rawOut(repo, "ls-files", "-s", "--", ":(literal)[ab].txt")).toMatch(/ 0\t\[ab\]\.txt\n$/);
+    expect(rawOut(repo, "ls-files", "-s", "--", ":(literal)[ab].txt")).toMatch(
+      / 0\t\[ab\]\.txt\n$/
+    );
     expect(rawOut(repo, "diff", "--", ":(literal)[ab].txt")).toBe("");
   });
 
