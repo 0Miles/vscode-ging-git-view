@@ -174,6 +174,9 @@ export type SideViewStrings = {
   checkoutInNewWorktree: string;
   checkoutInNewWorktreeHead: string;
   checkoutInNewWorktreeElsewhere: string;
+  /** The graph's dialog of a checkout, move or delete git refused while
+   *  another worktree has the branch: its switch to that worktree (#512). */
+  switchToHoldingWorktree: string;
 };
 
 /** Host → page: every view, whole each time. `null` for a view whose read has
@@ -276,6 +279,11 @@ export type SideViewRequest =
    *  `branch` only as a branch it listed last, neither HEAD nor checked out
    *  by another worktree. */
   | { command: "sideViewAddWorktree"; branch: string | null }
+  /** Switch the Tab to the worktree at `path`, which the host reported has a
+   *  branch checked out when git refused a checkout, move or delete of it
+   *  (#512): the graph's dialog of that refusal offered it. The host takes
+   *  it only as a worktree of the repository it lists then. */
+  | { command: "sideViewSwitchToHoldingWorktree"; path: string }
   /** The user left the column `width` wide (#459): the app's, from now on.
    *  `seq` counts the page's resizes, from 1 at each load. */
   | { command: "sideViewResize"; width: number; seq: number };
@@ -410,6 +418,8 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
       );
     case "sideViewAddWorktree":
       return data.branch === null || typeof data.branch === "string";
+    case "sideViewSwitchToHoldingWorktree":
+      return typeof data.path === "string";
     default:
       return false;
   }

@@ -332,6 +332,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       checkoutInNewWorktree: t("desktop.sideView.checkoutInNewWorktree"),
       checkoutInNewWorktreeHead: t("desktop.sideView.checkoutInNewWorktree.head"),
       checkoutInNewWorktreeElsewhere: t("desktop.sideView.checkoutInNewWorktree.elsewhere"),
+      switchToHoldingWorktree: t("desktop.sideView.switchToHoldingWorktree"),
       // The application menu's words: the same command.
       viewReflog: t("desktop.menu.viewReflog"),
       resize: t("desktop.sideView.resize")
@@ -628,6 +629,23 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     return (await view.switchTo(entry.path)) ? "switched" : "kept";
   };
 
+  /** Switch the Tab to the worktree at `path`, which has a branch checked
+   *  out that git refused to check out, move or delete here (#512): as
+   *  choosing it in the Worktrees view does, once the worktrees are listed
+   *  again — the refusal may be about one added since the view last listed
+   *  them. One no longer among them is said, and nothing switches. */
+  const switchToHolding = async (path: string): Promise<void> => {
+    if (deps.worktrees === null) return;
+    void readWorktrees();
+    await worktreesLanded();
+    const entry = listedWorktree(path);
+    if (entry === null) {
+      void deps.stash.prompts.showError(l10n.t("desktop.worktree.cannotSwitch.notListed", path));
+      return;
+    }
+    await switchTo(entry);
+  };
+
   /** Open `entry` in a Tab of its own (#516) — unless it is the Tab's own,
    *  or is no working tree to show now, which is said. */
   const openInNewTab = async (entry: WorktreeEntry): Promise<void> => {
@@ -841,6 +859,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       }
       case "sideViewAddWorktree":
         await addWorktree(message.branch);
+        break;
+      case "sideViewSwitchToHoldingWorktree":
+        await switchToHolding(message.path);
         break;
       case "sideViewResize":
         resizeSeq = Math.max(resizeSeq, message.seq);

@@ -106,6 +106,9 @@ describe("a checkout, move or delete refused while another worktree has the bran
       // An English literal, not the template: rebuilding the expectation from
       // the string the code uses could never disagree with it.
       expect(text).toContain(`The branch is checked out in another worktree: ${PATH}`);
+      // VS Code's dialog offers no switch to that worktree: the desktop's
+      // alone does (#512).
+      expect(document.getElementById("dialogAction")).toBeNull();
     });
 
     it(`${command} shows any other failure the way it always has`, () => {

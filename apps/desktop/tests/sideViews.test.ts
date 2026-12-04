@@ -367,6 +367,12 @@ function setUp(
   };
 }
 
+/** Asked by the graph's dialog of a checkout, move or delete git refused
+ *  while the worktree at `where` has the branch (#512). */
+const askHoldingSwitch = (where: string) =>
+  ({ command: "sideViewSwitchToHoldingWorktree", path: where }) as const;
+const errorsShown = (asked: unknown[][]) => asked.filter((call) => call[0] === "showError");
+
 const leafRefs = (message: SideViewStateMessage) => Object.keys(message.branches?.rows ?? {});
 
 /** The rows Search Branch last showed, without their values. */
@@ -1108,6 +1114,96 @@ describe("the desktop Worktrees view's host half", () => {
       expect(isSideViewRequest({ command: "sideViewAddWorktree", branch: "old" })).toBe(true);
       expect(isSideViewRequest({ command: "sideViewAddWorktree", branch: 1 })).toBe(false);
       expect(isSideViewRequest({ command: "sideViewAddWorktree" })).toBe(false);
+    });
+  });
+
+  describe("switching to the worktree that has a branch checked out (#512)", () => {
+    it("switches the Tab to it, as choosing it in the Worktrees view does", async () => {
+      const { views, sent, switched, asked } = setUp({}, { worktrees: listed() });
+      await views.receive({ command: "sideViewReady" });
+      await listedState(sent);
+
+      await views.receive(askHoldingSwitch(LINKED));
+
+      expect(switched).toEqual([LINKED]);
+      expect(errorsShown(asked)).toEqual([]);
+    });
+
+    it("lists the worktrees again first: one added since the view last listed them is switched to", async () => {
+      const ADDED = "/repos/alpha-added";
+      const worktrees = listed();
+      const { views, sent, switched } = setUp({}, { worktrees });
+      await views.receive({ command: "sideViewReady" });
+      await listedState(sent);
+      worktrees.push(worktree(ADDED, { branch: "late" }));
+
+      await views.receive(askHoldingSwitch(ADDED));
+
+      expect(switched).toEqual([ADDED]);
+      expect(sent.at(-1)?.worktrees?.map((row) => row.path)).toContain(ADDED);
+    });
+
+    it("says why one whose folder cannot be used now is not switched to, and stays", async () => {
+      const { views, sent, switched, asked } = setUp(
+        {},
+        { worktrees: listed(), unusable: { [GONE]: "prunable", [LINKED]: "missing" } }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await listedState(sent);
+
+      await views.receive(askHoldingSwitch(GONE));
+      await views.receive(askHoldingSwitch(LINKED));
+
+      expect(switched).toEqual([]);
+      expect(errorsShown(asked)).toEqual([
+        ["showError", `desktop.worktree.cannotSwitch.prunable|${GONE}`],
+        ["showError", `desktop.worktree.cannotSwitch.missing|${LINKED}`]
+      ]);
+    });
+
+    it("says one that is no worktree of the repository now is not switched to", async () => {
+      const { views, sent, switched, asked } = setUp({}, { worktrees: listed() });
+      await views.receive({ command: "sideViewReady" });
+      await listedState(sent);
+
+      await views.receive(askHoldingSwitch("/repos/alpha-removed"));
+
+      expect(switched).toEqual([]);
+      expect(errorsShown(asked)).toEqual([
+        ["showError", "desktop.worktree.cannotSwitch.notListed|/repos/alpha-removed"]
+      ]);
+    });
+
+    it("switches nowhere, and says nothing, in a standalone worktree Tab (#516)", async () => {
+      const { views, settled, switched, asked } = setUp(
+        {},
+        { standalone: true, worktrees: listed() }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await settled();
+
+      await views.receive(askHoldingSwitch(LINKED));
+
+      expect(switched).toEqual([]);
+      expect(errorsShown(asked)).toEqual([]);
+    });
+
+    it("words the dialog's button", async () => {
+      const { views, settled } = setUp({}, { worktrees: listed() });
+      await views.receive({ command: "sideViewReady" });
+      const { strings } = await settled();
+
+      expect(strings).toMatchObject({
+        switchToHoldingWorktree: "desktop.sideView.switchToHoldingWorktree"
+      });
+    });
+
+    it("takes the page's ask only well formed", () => {
+      expect(isSideViewRequest(askHoldingSwitch(LINKED))).toBe(true);
+      expect(isSideViewRequest({ command: "sideViewSwitchToHoldingWorktree", path: 1 })).toBe(
+        false
+      );
+      expect(isSideViewRequest({ command: "sideViewSwitchToHoldingWorktree" })).toBe(false);
     });
   });
 

@@ -1432,10 +1432,7 @@ class GitGraphView {
         )
       );
     } else {
-      refreshGraphOrDisplayError(
-        status,
-        withWorktreeHolding(l10n.unableToDeleteBranch, checkedOutElsewhere)
-      );
+      refreshGraphOrDisplayHeldError(status, l10n.unableToDeleteBranch, checkedOutElsewhere);
     }
   }
 
@@ -9525,9 +9522,10 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
     case "checkoutBranch":
     case "checkoutAndPullBranch":
     case "moveBranch":
-      refreshGraphOrDisplayError(
+      refreshGraphOrDisplayHeldError(
         msg.status,
-        withWorktreeHolding(l10n[ACTION_FAILURE[msg.command]], msg.checkedOutElsewhere)
+        l10n[ACTION_FAILURE[msg.command]],
+        msg.checkedOutElsewhere
       );
       break;
     case "addTag":
@@ -9804,8 +9802,8 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
  * here: each reports a classification as well (`notFullyMerged`,
  * `remoteUpdatedSinceCheckout`) and has a response handler built on it. The
  * checkout and move actions stay in: their arm adds which worktree holds the
- * branch, when the host found one ({@link withWorktreeHolding}), to the
- * message here. The four stash actions stay in although
+ * branch, when the host found one, to the message here, and offers the switch
+ * to it ({@link refreshGraphOrDisplayHeldError}). The four stash actions stay in although
  * {@link handleStashResponse} handles
  * them: it reports a failure with the message here unless the stash moved,
  * or an apply or pop was refused for conflicts already there or conflicted.
@@ -9874,6 +9872,48 @@ function recordsEqual(a: Record<string, string>, b: Record<string, string>): boo
     keys.length === Object.keys(b).length &&
     keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key])
   );
+}
+
+/** {@link refreshGraphOrDisplayError} for checkout, move and delete: a refusal
+ *  while another worktree has the branch (#507) names that worktree beneath
+ *  `failure`, and its dialog offers the switch to it the page offers
+ *  (`offerHoldingWorktreeSwitch`, #512) — read as the dialog is raised, since
+ *  one owed behind a dialog of the user's is raised later. However it
+ *  closes, the graph is refreshed, as any other refusal's dialog refreshes it
+ *  on dismissal: the watcher was muted for the action, and the switch may
+ *  leave this page standing — refused, kept by a busy Tab, or answered by
+ *  focusing the Tab of its own the worktree is open in. */
+function refreshGraphOrDisplayHeldError(
+  status: GitCommandStatus,
+  failure: string,
+  checkedOutElsewhere: BranchCheckedOutElsewhere | null
+) {
+  const message = withWorktreeHolding(failure, checkedOutElsewhere);
+  if (status === null || checkedOutElsewhere === null) {
+    refreshGraphOrDisplayError(status, message);
+    return;
+  }
+  const { worktreePath } = checkedOutElsewhere;
+  raiseAnswerDialog(() => {
+    const offer = holdingWorktreeSwitch;
+    const refresh = () => gitGraph.refresh(false);
+    showErrorDialog(
+      message,
+      status,
+      null,
+      refresh,
+      null,
+      offer === undefined
+        ? null
+        : {
+            name: offer.label,
+            run: () => {
+              refresh();
+              offer.switchTo(worktreePath);
+            }
+          }
+    );
+  });
 }
 
 /** A failure header, followed — when the host found another worktree holding
@@ -10679,13 +10719,16 @@ function showTagDetailsDialog(details: GitTagDetails) {
   showDialog(html, null, l10n.dialogDismiss, null, null);
 }
 /** `note`, when given, is HTML shown beneath the reason — callers escape their
- *  own interpolations, as for `message`. */
+ *  own interpolations, as for `message`. `action`, when given, is a button
+ *  before Dismiss: its `name` plain text; taking it closes the dialog, which
+ *  runs no dismissal hook, then runs `run`. */
 function showErrorDialog(
   message: string,
   reason: string | null,
   sourceElem: HTMLElement | null,
   onDismiss?: (reason: DismissalReason) => void,
-  note: string | null = null
+  note: string | null = null,
+  action: { name: string; run: () => void } | null = null
 ) {
   showDialog(
     svgIcons.alert +
@@ -10694,9 +10737,14 @@ function showErrorDialog(
         ? '<br><span class="errorReason">' + escapeHtml(reason).split("\n").join("<br>") + "</span>"
         : "") +
       (note !== null ? "<br>" + note : ""),
-    null,
+    action === null ? null : escapeHtml(action.name),
     l10n.dialogDismiss,
-    null,
+    action === null
+      ? null
+      : () => {
+          hideDialog();
+          action.run();
+        },
     sourceElem,
     onDismiss
   );
@@ -11162,6 +11210,11 @@ function hideContextMenuListener() {
  *  graph's own; none unless it adds some (`GraphInPage.addCdvFileMenuItems`). */
 let cdvFileMenuItems: ((file: CdvFileMenuTarget) => ContextMenuElement[]) | undefined;
 
+/** What the rest of the page offers on a refusal while another worktree has
+ *  the branch (#512); none unless it offers it
+ *  (`GraphInPage.offerHoldingWorktreeSwitch`). */
+let holdingWorktreeSwitch: HoldingWorktreeSwitch | undefined;
+
 /**
  * Build the graph view into the page and start listening — what loading the
  * VS Code entry did before this module could be imported (ADR-0031). Once per
@@ -11205,9 +11258,21 @@ export function startGitGraphView(): GraphInPage {
     showContextMenu,
     addCdvFileMenuItems: (items) => {
       cdvFileMenuItems = items;
+    },
+    offerHoldingWorktreeSwitch: (offer) => {
+      holdingWorktreeSwitch = offer ?? undefined;
     }
   };
 }
+
+/** A switch to the worktree that has a branch checked out, offered in the
+ *  dialog of a checkout, move or delete git refused for it (#512). */
+export type HoldingWorktreeSwitch = {
+  /** The dialog's button: plain text. */
+  label: string;
+  /** Switch to the worktree at `worktreePath`, as the host reported it. */
+  switchTo(worktreePath: string): void;
+};
 
 /** A file of the Commit Details View whose context menu is open, as the
  *  graph's own items name it. */
@@ -11243,4 +11308,9 @@ export type GraphInPage = {
    *  of any added before: the desktop entry's file history (#408). The VS Code
    *  entry adds none. */
   addCdvFileMenuItems(items: (file: CdvFileMenuTarget) => ContextMenuElement[]): void;
+  /** Offer `offer` in the dialog of a checkout, move or delete git refused
+   *  while another worktree has the branch (#512), in place of any offered
+   *  before; null offers none. The desktop entry's, where its Tab can switch
+   *  worktrees; the VS Code entry offers none, and its dialog is as it was. */
+  offerHoldingWorktreeSwitch(offer: HoldingWorktreeSwitch | null): void;
 };

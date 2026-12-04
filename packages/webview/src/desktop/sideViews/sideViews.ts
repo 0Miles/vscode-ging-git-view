@@ -887,6 +887,17 @@ export function startSideViews(
     }
     if (!isSideViewStateMessage(event.data)) return;
     state = event.data;
+    // The graph's dialog of a refusal while another worktree has the branch
+    // offers the switch to it where this Tab can switch (#512): not in a
+    // standalone worktree Tab, which shows its own alone (#516).
+    graph.offerHoldingWorktreeSwitch(
+      state.worktreesShown
+        ? {
+            label: state.strings.switchToHoldingWorktree,
+            switchTo: (path) => post({ command: "sideViewSwitchToHoldingWorktree", path })
+          }
+        : null
+    );
     // A write still waiting, or one the host had not taken when it read this
     // state, is the user's latest word: the state is from before it.
     if (pendingWrite === null && state.filterSeq >= filterAsked) {
