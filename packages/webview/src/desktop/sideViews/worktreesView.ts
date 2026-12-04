@@ -26,7 +26,7 @@ import type {
   SideViewWorktree,
   SideViewWorktreeAction
 } from "./protocol";
-import { isMenuKey, keyboardMenuEvent, redrawTree, rowOf, treeKeys } from "./tree";
+import { isMenuKey, keyboardMenuEvent, redrawTree, rowOf, treeKeys, treePosition } from "./tree";
 
 const worktreeKey = (path: string) => "worktree:" + path;
 
@@ -121,7 +121,12 @@ export function createWorktreesView(
     title.setAttribute("aria-expanded", String(open));
   };
 
-  const rowHtml = (w: SideViewWorktree): string => {
+  /** A worktree's row, the `index`th of `listed`. */
+  const rowHtml = (
+    w: SideViewWorktree,
+    index: number,
+    listed: readonly SideViewWorktree[]
+  ): string => {
     const key = worktreeKey(w.path);
     const classes = ["sideViewRow", "worktree"];
     if (w.current) classes.push("current");
@@ -131,7 +136,7 @@ export function createWorktreesView(
       ...(w.locked ? [w.lockedLabel] : []),
       ...(w.prunable ? [strings().prunable] : [])
     ];
-    return `<div class="${classes.join(" ")}" role="treeitem" aria-level="1"${
+    return `<div class="${classes.join(" ")}" role="treeitem" aria-level="1" ${treePosition(index, listed.length)}${
       w.current ? ' aria-current="true"' : ""
     }${w.switchable ? "" : ' aria-disabled="true"'} tabindex="${key === focusKey ? 0 : -1}" data-key="${escapeHtml(key)}" data-path="${escapeHtml(w.path)}" title="${escapeHtml(w.tooltip)}" style="padding-left:8px"><span class="sideViewIcon">${
       w.main ? svgIcons.repo : svgIcons.worktree

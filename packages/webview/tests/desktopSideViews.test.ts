@@ -254,6 +254,11 @@ const pressKey = (k: string, init: KeyboardEventInit = {}) =>
     new KeyboardEvent("keydown", { key: k, bubbles: true, ...init })
   );
 const folder = () => document.querySelector<HTMLElement>('#branchesView [data-key="folder:zz"]')!;
+/** A remote as the host lists it, fetched and pushed at one URL. */
+const remoteAt = (name: string, fetchUrl: string) => ({ name, fetchUrl, pushUrl: fetchUrl });
+/** The Remotes tree's row of `name`. */
+const remoteRow = (name: string) =>
+  document.querySelector<HTMLElement>(`#remotesView [data-remote="${name}"]`)!;
 
 describe("the desktop side views", () => {
   let mock: ReturnType<typeof createVscodeMock>;
@@ -435,6 +440,60 @@ describe("the desktop side views", () => {
 
     expect(document.activeElement?.closest("#sideViews")).not.toBeNull();
     expect(document.activeElement).not.toBe(first);
+  });
+
+  it("says where each row sits among its siblings, in every tree (#535)", () => {
+    const at = (selector: string) => {
+      const elem = document.querySelector<HTMLElement>(selector);
+      expect(elem, selector).not.toBeNull();
+      return [elem!.getAttribute("aria-posinset"), elem!.getAttribute("aria-setsize")];
+    };
+    // Remote, then Local; Local holds main, topic and the feature folder.
+    expect(at('#branchesView [data-key="group:remote"]')).toEqual(["1", "2"]);
+    expect(at('#branchesView [data-key="group:local"]')).toEqual(["2", "2"]);
+    expect(at('#branchesView [data-key="remote:folder:origin"]')).toEqual(["1", "1"]);
+    expect(at('#branchesView [data-ref="main"]')).toEqual(["1", "3"]);
+    expect(at('#branchesView [data-ref="topic"]')).toEqual(["2", "3"]);
+    expect(at('#branchesView [data-key="local:folder:feature"]')).toEqual(["3", "3"]);
+    expect(at('#remotesView [data-remote="origin"]')).toEqual(["1", "1"]);
+    expect(at('#stashView [data-stash="aaa111"]:not([data-path])')).toEqual(["1", "2"]);
+    expect(at('#stashView [data-stash="bbb222"]:not([data-path])')).toEqual(["2", "2"]);
+    const worktreeRows = document.querySelectorAll<HTMLElement>("#worktreesView .sideViewRow");
+    expect(worktreeRows).toHaveLength(WORKTREES.length);
+    worktreeRows.forEach((r, n) => {
+      expect(r.getAttribute("aria-posinset")).toBe(String(n + 1));
+      expect(r.getAttribute("aria-setsize")).toBe(String(WORKTREES.length));
+    });
+  });
+
+  it("brings the keyboard's row back into view from Up on the first remote and Down on the last (#534)", () => {
+    hear(
+      state([], true, Number.MAX_SAFE_INTEGER, {
+        remotes: [
+          remoteAt("origin", "https://example.com/a.git"),
+          remoteAt("upstream", "https://example.com/b.git")
+        ]
+      })
+    );
+    const first = remoteRow("origin");
+    const last = remoteRow("upstream");
+    const shown = { first: vi.fn(), last: vi.fn() };
+    first.scrollIntoView = shown.first;
+    last.scrollIntoView = shown.last;
+
+    first.focus();
+    pressKey("ArrowUp");
+    expect(document.activeElement).toBe(first);
+    expect(shown.first).toHaveBeenCalledWith({ block: "nearest" });
+
+    pressKey("ArrowDown");
+    expect(document.activeElement).toBe(last);
+    shown.last.mockClear();
+    pressKey("ArrowDown");
+    expect(document.activeElement).toBe(last);
+    expect(shown.last).toHaveBeenCalledWith({ block: "nearest" });
+    expect(last.tabIndex).toBe(0);
+    expect(first.tabIndex).toBe(-1);
   });
 
   // --- The Stash view (#400) ----------------------------------------------
@@ -1026,12 +1085,14 @@ describe("the desktop side views", () => {
       seq: number;
     }[];
   /** A pointer event of `type` on the handle, as the user's mouse makes one. */
-  const pointer = (type: string, clientX: number) => {
+  const pointer = (type: string, clientX: number, buttons = 0) => {
     const Event = globalThis.PointerEvent ?? MouseEvent;
     resizer().dispatchEvent(
-      new Event(type, { button: 0, clientX, bubbles: true, cancelable: true })
+      new Event(type, { button: 0, buttons, clientX, bubbles: true, cancelable: true })
     );
   };
+  /** The left button held. */
+  const HELD = 1;
 
   it("puts a handle on the column's edge that the keyboard moves 10 pixels a step, within bounds", () => {
     layoutIs(260, true);
@@ -1098,15 +1159,49 @@ describe("the desktop side views", () => {
     const handle = resizer();
     // jsdom captures no pointer.
     handle.setPointerCapture ??= () => {};
-    pointer("pointerdown", 100);
+    pointer("pointerdown", 100, HELD);
     expect(document.body.classList.contains("sideViewResizing")).toBe(true);
-    pointer("pointermove", 150);
+    pointer("pointermove", 150, HELD);
     pointer("pointercancel", 150);
 
     expect(document.body.classList.contains("sideViewResizing")).toBe(false);
     expect(resizes().map(({ width }) => width)).toEqual([310]);
-    pointer("pointermove", 200);
+    pointer("pointermove", 200, HELD);
     expect(columnWidth()).toBe("310px");
+    expect(resizes()).toHaveLength(1);
+    layoutIs(260, true);
+  });
+
+  it("ends a drag whose pointer capture is taken away with no pointerup (#534)", () => {
+    layoutIs(260, true);
+    resizer().setPointerCapture ??= () => {};
+    pointer("pointerdown", 100, HELD);
+    pointer("pointermove", 130, HELD);
+    pointer("lostpointercapture", 130);
+
+    expect(document.body.classList.contains("sideViewResizing")).toBe(false);
+    expect(resizes().map(({ width }) => width)).toEqual([290]);
+    // Moved with no button held, and with one: the column stays.
+    pointer("pointermove", 220);
+    pointer("pointermove", 240, HELD);
+    expect(columnWidth()).toBe("290px");
+    expect(resizes()).toHaveLength(1);
+    layoutIs(260, true);
+  });
+
+  it("ends a drag at a move with no button held, a release the page never heard (#534)", () => {
+    layoutIs(260, true);
+    resizer().setPointerCapture ??= () => {};
+    pointer("pointerdown", 100, HELD);
+    pointer("pointermove", 140, HELD);
+    expect(columnWidth()).toBe("300px");
+    pointer("pointermove", 180);
+
+    expect(document.body.classList.contains("sideViewResizing")).toBe(false);
+    expect(columnWidth()).toBe("300px");
+    expect(resizes().map(({ width }) => width)).toEqual([300]);
+    pointer("pointermove", 220, HELD);
+    expect(columnWidth()).toBe("300px");
     expect(resizes()).toHaveLength(1);
     layoutIs(260, true);
   });
@@ -1269,6 +1364,103 @@ describe("the desktop side views", () => {
       expect(body().scrollTop).toBe(700 * ROW);
       expect(document.activeElement).toBe(row("b0705"));
       expect(drawn().map((r) => r.dataset.ref)).toContain("b0710");
+    });
+
+    it("moves the keyboard between rows in the page without drawing them anew (#534)", () => {
+      clickElem(row("b0003"));
+      row("b0003").focus();
+      const before = drawn();
+
+      pressKey("ArrowDown");
+      pressKey("ArrowDown");
+      pressKey("ArrowUp");
+
+      expect(document.activeElement).toBe(row("b0004"));
+      // Every row is the element it was: none drawn anew.
+      const after = drawn();
+      expect(after).toHaveLength(before.length);
+      after.forEach((elem, n) => expect(elem).toBe(before[n]));
+      expect(row("b0004").tabIndex).toBe(0);
+      expect(row("b0003").tabIndex).toBe(-1);
+      expect(row("b0005").tabIndex).toBe(-1);
+      expect(drawn().filter((r) => r.tabIndex === 0)).toHaveLength(1);
+      expect(body().tabIndex).toBe(-1);
+    });
+
+    it("brings the keyboard's row back into view from Up on the first row and Down on the last (#534)", () => {
+      const firstKey = drawn()[0].dataset.key;
+      drawn()[0].focus();
+      pressKey("Home");
+      scrollTo(1500 * ROW);
+      expect(document.activeElement).toBe(body());
+
+      pressKey("ArrowUp");
+      expect(body().scrollTop).toBe(0);
+      expect((document.activeElement as HTMLElement).dataset.key).toBe(firstKey);
+
+      pressKey("End");
+      scrollTo(0);
+      expect(document.activeElement).toBe(body());
+
+      pressKey("ArrowDown");
+      expect(body().scrollTop).toBe((MANY.length + 1) * ROW - HEIGHT);
+      expect(document.activeElement).toBe(row("zz/two"));
+    });
+
+    it("says each row's place among all its siblings, not among the rows in the page (#535)", () => {
+      scrollTo(1000 * ROW + 7);
+      const rows = drawn();
+      expect(rows[0].dataset.ref).not.toBe("b0000");
+      for (const r of rows) {
+        // b0000 to b1997, then the folder zz: 1999 at the top.
+        const n = Number(r.dataset.ref!.slice(1));
+        expect(r.getAttribute("aria-posinset"), r.dataset.ref).toBe(String(n + 1));
+        expect(r.getAttribute("aria-setsize"), r.dataset.ref).toBe("1999");
+      }
+
+      scrollTo((MANY.length + 1) * ROW - HEIGHT);
+      expect(folder().getAttribute("aria-posinset")).toBe("1999");
+      expect(folder().getAttribute("aria-setsize")).toBe("1999");
+      expect(row("zz/one").getAttribute("aria-posinset")).toBe("1");
+      expect(row("zz/two").getAttribute("aria-posinset")).toBe("2");
+      expect(row("zz/two").getAttribute("aria-setsize")).toBe("2");
+    });
+
+    it("names the keyboard's row to assistive technology while it is drawn, and no row once it is not (#535)", () => {
+      clickElem(row("b0003"));
+      row("b0003").focus();
+      const named = () => body().getAttribute("aria-activedescendant");
+      expect(named()).not.toBeNull();
+      expect(document.getElementById(named()!)).toBe(row("b0003"));
+
+      // Scrolled away: the tree has the keyboard, and names nothing.
+      scrollTo(1500 * ROW);
+      expect(document.activeElement).toBe(body());
+      expect(body().hasAttribute("aria-activedescendant")).toBe(false);
+
+      pressKey("ArrowDown");
+      expect(document.getElementById(named()!)).toBe(row("b0004"));
+
+      // A click between rows gives the tree the keyboard: it names the row.
+      body().focus();
+      expect(document.activeElement).toBe(body());
+      expect(document.getElementById(named()!)).toBe(row("b0004"));
+      pressKey("ArrowDown");
+      expect(document.activeElement).toBe(row("b0005"));
+      expect(document.getElementById(named()!)).toBe(row("b0005"));
+    });
+
+    it("outlines the tree when it has the keyboard itself (#535)", () => {
+      const css = Array.from(document.querySelectorAll("style"))
+        .map((style) => style.textContent ?? "")
+        .join("\n");
+      const rule = (selector: string) =>
+        new RegExp(`(^|\\n)${selector.replace(/[.:]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[2];
+      expect(rule(".sideViewBody:focus")).toMatch(
+        /outline: 1px solid var\(--vscode-list-focusOutline\)/
+      );
+      expect(rule(".sideViewBody")).toBeDefined();
+      expect(rule(".sideViewBody")).not.toMatch(/outline: none/);
     });
   });
 });
