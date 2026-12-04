@@ -6,7 +6,8 @@
  * (#397), the window's own page — the tab strip and the Welcome page (#393) —
  * the working tree panel (#403), the diff viewer (#404), which shows a
  * file read-only too (#405) with its blame (#409), the file history
- * panel (#408), and every page's scrollbars (#500).
+ * panel (#408), every page's scrollbars (#500), and the worktree items of
+ * the graph's branch and commit menus (#513).
  *
  * Importing it only marks the page; `startDesktopEntry` starts what the page
  * shows. The app calls it, handing in what the webview may not import itself:
@@ -21,13 +22,18 @@ import { createDiffPanel } from "./diff/diffPanel";
 import { type DiffHunkRequest, isShowDiffMessage, isShowFileMessage } from "./diff/protocol";
 import type { EditorFactory } from "./editors";
 import { startFileHistoryPanel } from "./fileHistory/fileHistoryPanel";
+import { createGraphWorktreeMenu } from "./graphWorktreeMenu";
 import { type HostPromptReply, isHostPromptMessage } from "./hostPrompt";
 import { createHostPromptOverlay } from "./hostPromptOverlay";
 import { postToHost } from "./postToHost";
 import { addScrollbarStyles } from "./scrollbarStyles";
 import type { SettingsPageState } from "./settings/protocol";
 import { startSettingsPage } from "./settings/settingsPage";
-import { isSideViewLayout, type SideViewLayout } from "./sideViews/protocol";
+import {
+  isSideViewLayout,
+  isSideViewStateMessage,
+  type SideViewLayout
+} from "./sideViews/protocol";
 import { startSideViews } from "./sideViews/sideViews";
 import { startWindowPage } from "./window/windowPage";
 import type { WorkingTreeShowDiffRequest } from "./workingTree/protocol";
@@ -102,6 +108,18 @@ function servedSideViewLayout(): SideViewLayout | undefined {
   return isSideViewLayout(served) ? served : undefined;
 }
 
+/** The graph's worktree items (#513), added to its branch and commit menus as
+ *  it starts (ADR-0035), their words from the side views' state as it comes:
+ *  this listener drops everything else, as the side views' own drops this
+ *  one's concern. */
+function graphWorktreeMenu() {
+  const menu = createGraphWorktreeMenu(postToHost);
+  window.addEventListener("message", (event: MessageEvent) => {
+    if (isSideViewStateMessage(event.data)) menu.hear(event.data);
+  });
+  return menu.contributions;
+}
+
 /** What the app hands the desktop entry: what the webview may not import. */
 export type DesktopEntryDeps = {
   /** The editors the diff viewer draws with (editors.ts). */
@@ -121,8 +139,9 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
       if (typeof viewState === "undefined") {
         reportMissing("graph page without a viewState");
       } else {
+        // Its branch and commit menus carry the worktree items (#513).
+        const graph = startGitGraphView(graphWorktreeMenu());
         // The side views sit beside the graph, in this page (#399).
-        const graph = startGitGraphView();
         startSideViews(graph, servedSideViewLayout());
         // A graph page is one with a host instance behind it, and the instance
         // is what asks (#390). The settings page has none, so asks nothing.

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { CommitRefusedError, commitChanges } from "@ging/core/backend/actions/workingTree";
 
-import { git, makeRepo, makeTempDir, rejection, rmrf } from "@ging/core/tests/helpers";
+import { git, makeRepo, makeTempDir, out, rawOut, rejection, rmrf } from "@ging/core/tests/helpers";
 
 // Amend and sign-off from the working tree panel (#407), on real git: what an
 // amend takes in, when GING declines one before git runs, and the trailer
@@ -25,9 +25,6 @@ function repo(): string {
   return dir;
 }
 
-const out = (dir: string, ...args: string[]) =>
-  cp.execFileSync("git", args, { cwd: dir }).toString();
-
 /** This process's environment with `extra`, for a simple-git client: without
  *  the askpass, editor and config variables it refuses to run with (setup.ts's
  *  line-end pins are in each test repository's config too), nor an identity
@@ -41,9 +38,9 @@ function envWith(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   }
   return { ...env, ...extra };
 }
-const head = (dir: string) => out(dir, "rev-parse", "HEAD").trim();
-const message = (dir: string) => out(dir, "log", "-1", "--format=%B").trimEnd();
-const short = (dir: string) => out(dir, "status", "--short", "--untracked-files=all").trimEnd();
+const head = (dir: string) => out(dir, "rev-parse", "HEAD");
+const message = (dir: string) => rawOut(dir, "log", "-1", "--format=%B").trimEnd();
+const short = (dir: string) => rawOut(dir, "status", "--short", "--untracked-files=all").trimEnd();
 
 /** The refusal `op` was declined with. */
 async function refusal(op: Promise<unknown>) {
@@ -64,33 +61,30 @@ describe("commitChanges with amend", () => {
   it("folds what is staged into HEAD, keeping its parent and its author", async () => {
     const r = repo();
     const parent = secondCommit(r);
-    const author = out(r, "log", "-1", "--format=%an <%ae> %at").trim();
+    const author = out(r, "log", "-1", "--format=%an <%ae> %at");
     fs.writeFileSync(path.join(r, "g"), "forgotten");
     fs.writeFileSync(path.join(r, "left"), "not staged");
     git(["add", "g"], r);
 
     await commitChanges(simpleGit(r), { message: "Second, whole", amend: true });
 
-    expect(out(r, "rev-list", "--count", "HEAD").trim()).toBe("2");
-    expect(out(r, "rev-parse", "HEAD~1").trim()).toBe(parent);
+    expect(out(r, "rev-list", "--count", "HEAD")).toBe("2");
+    expect(out(r, "rev-parse", "HEAD~1")).toBe(parent);
     expect(message(r)).toBe("Second, whole");
-    expect(out(r, "show", "--name-only", "--format=", "HEAD").trim().split("\n")).toEqual([
-      "f",
-      "g"
-    ]);
-    expect(out(r, "log", "-1", "--format=%an <%ae> %at").trim()).toBe(author);
+    expect(out(r, "show", "--name-only", "--format=", "HEAD").split("\n")).toEqual(["f", "g"]);
+    expect(out(r, "log", "-1", "--format=%an <%ae> %at")).toBe(author);
     expect(short(r)).toBe("?? left");
   });
 
   it("changes the message alone when nothing is staged", async () => {
     const r = repo();
     secondCommit(r);
-    const tree = out(r, "rev-parse", "HEAD^{tree}").trim();
+    const tree = out(r, "rev-parse", "HEAD^{tree}");
 
     await commitChanges(simpleGit(r), { message: "Second, better said", amend: true });
 
     expect(message(r)).toBe("Second, better said");
-    expect(out(r, "rev-parse", "HEAD^{tree}").trim()).toBe(tree);
+    expect(out(r, "rev-parse", "HEAD^{tree}")).toBe(tree);
   });
 
   it("is made even when it makes the very same commit", async () => {
@@ -108,7 +102,7 @@ describe("commitChanges with amend", () => {
     await commitChanges(simpleGit(r).env(sameSecond), { message: "Second", amend: true });
 
     expect(head(r)).toBe(before);
-    expect(out(r, "reflog", "-1", "--format=%gs").trim()).toBe("commit (amend): Second");
+    expect(out(r, "reflog", "-1", "--format=%gs")).toBe("commit (amend): Second");
   });
 
   it("is refused on a branch with no commit yet", async () => {
@@ -169,7 +163,7 @@ describe("commitChanges with amend", () => {
       const r = diverged();
       op.start(r);
       const before = head(r);
-      const unmerged = out(r, "ls-files", "-u");
+      const unmerged = rawOut(r, "ls-files", "-u");
 
       expect(
         await refusal(commitChanges(simpleGit(r), { message: "folded in", amend: true }))
@@ -177,7 +171,7 @@ describe("commitChanges with amend", () => {
 
       expect(head(r)).toBe(before);
       expect(fs.existsSync(path.join(gitDir(r), op.marker))).toBe(true);
-      expect(out(r, "ls-files", "-u")).toBe(unmerged);
+      expect(rawOut(r, "ls-files", "-u")).toBe(unmerged);
     });
   });
 
@@ -210,7 +204,7 @@ describe("commitChanges with amend", () => {
 
     it("is made once told to rewrite that very commit", async () => {
       const r = pushed();
-      const remote = out(r, "rev-parse", "origin/main").trim();
+      const remote = out(r, "rev-parse", "origin/main");
 
       await commitChanges(simpleGit(r), {
         message: "Rewritten",
@@ -221,7 +215,7 @@ describe("commitChanges with amend", () => {
       expect(message(r)).toBe("Rewritten");
       expect(head(r)).not.toBe(remote);
       // The remote-tracking branch is left where it was: only a push moves it.
-      expect(out(r, "rev-parse", "origin/main").trim()).toBe(remote);
+      expect(out(r, "rev-parse", "origin/main")).toBe(remote);
     });
 
     it("is refused again, naming the new HEAD, when HEAD moved after the user said yes", async () => {
@@ -261,7 +255,7 @@ describe("commitChanges with amend", () => {
 
 describe("commitChanges with sign-off", () => {
   const trailers = (r: string) =>
-    out(r, "log", "-1", "--format=%(trailers:key=Signed-off-by,valueonly)").trim().split("\n");
+    out(r, "log", "-1", "--format=%(trailers:key=Signed-off-by,valueonly)").split("\n");
 
   it("signs a new commit off as the committer", async () => {
     const r = repo();
@@ -296,7 +290,7 @@ describe("commitChanges with sign-off", () => {
 
     await commitChanges(simpleGit(r), { message: "Second, signed", amend: true }, true);
 
-    expect(out(r, "cat-file", "commit", "HEAD")).toContain("-----BEGIN SSH SIGNATURE-----");
+    expect(rawOut(r, "cat-file", "commit", "HEAD")).toContain("-----BEGIN SSH SIGNATURE-----");
   });
 });
 
@@ -342,7 +336,7 @@ describe("commitChanges without a known committer", () => {
 
     await commitChanges(client, { message: "From the environment", signOff: true });
 
-    expect(out(r, "log", "-1", "--format=%an <%ae>|%cn <%ce>").trim()).toBe(
+    expect(out(r, "log", "-1", "--format=%an <%ae>|%cn <%ce>")).toBe(
       "Env Author <author@example.com>|Env Committer <committer@example.com>"
     );
     expect(message(r)).toBe(
