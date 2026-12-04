@@ -1,7 +1,6 @@
-import type { BrowserWindow, WebContents } from "electron";
+import type { WebContents } from "electron";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { CHANNELS } from "@ging/desktop/channels";
 import { createDesktopConfig } from "@ging/desktop/ports/config";
 import { createL10n } from "@ging/desktop/ports/l10n";
 import { DESKTOP_SETTINGS_SCHEMA, openDesktopSettings } from "@ging/desktop/settings/schema";
@@ -16,6 +15,8 @@ import english from "@ging/shared/l10n/bundle.l10n.json";
 
 import { makeTempDir, rmrf } from "@ging/core/tests/helpers";
 
+import { fakeWindow } from "./fakeWindow";
+
 // Who hears of a setting written (#446): whoever writes it — the settings
 // page, or Manage Pull Request Providers (#398) through `HostConfig.update` —
 // an open settings window shows the new value, and every graph instance is
@@ -27,30 +28,6 @@ const PROVIDERS = "ging-git-view.pullRequests.providers";
 const PROVIDER = [
   { host: "git.example.com", type: "custom", urlTemplate: "https://git.example.com/{branch}" }
 ];
-
-function fakeWindow() {
-  const sent: unknown[] = [];
-  const loaded: string[] = [];
-  const window = {
-    isMinimized: () => false,
-    restore: () => {},
-    focus: () => {},
-    loadURL: async (url: string) => {
-      loaded.push(url);
-    },
-    on: () => window,
-    webContents: {
-      setWindowOpenHandler: () => {},
-      on: () => {},
-      isDestroyed: () => false,
-      send: (channel: string, message: unknown) => {
-        expect(channel).toBe(CHANNELS.hostMessage);
-        sent.push(message);
-      }
-    }
-  };
-  return { window: window as unknown as BrowserWindow, sent, loaded };
-}
 
 function subject() {
   const dir = makeTempDir("ging-desktop-setting-writes-");
