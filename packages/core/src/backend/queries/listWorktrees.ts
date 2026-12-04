@@ -31,6 +31,8 @@ function cUnquote(text: string): string {
   const bytes: number[] = [];
   let i = 0;
   while (i < inner.length) {
+    const letter = inner[i + 1];
+    const octal = inner.slice(i + 1, i + 4);
     if (inner[i] !== "\\") {
       // A run up to the next escape, encoded whole: a character outside the
       // BMP is two UTF-16 units, never split.
@@ -38,11 +40,7 @@ function cUnquote(text: string): string {
       const end = next === -1 ? inner.length : next;
       bytes.push(...utf8Out.encode(inner.slice(i, end)));
       i = end;
-      continue;
-    }
-    const letter = inner[i + 1];
-    const octal = inner.slice(i + 1, i + 4);
-    if (letter !== undefined && C_ESCAPES[letter] !== undefined) {
+    } else if (letter !== undefined && C_ESCAPES[letter] !== undefined) {
       bytes.push(C_ESCAPES[letter]);
       i += 2;
     } else if (/^[0-3][0-7]{2}$/.test(octal)) {

@@ -5,12 +5,12 @@ import * as path from "node:path";
 import { simpleGit } from "simple-git";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
 import {
   createWorktreeCommands,
   defaultWorktreePath,
   type WorktreeCommandsDeps
 } from "@ging/core/extension/worktreeCommands";
-import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
 import type { Prompts } from "@ging/core/host/ports";
 
 type InputOptions = Parameters<Prompts["input"]>[0];
