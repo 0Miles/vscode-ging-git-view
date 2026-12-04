@@ -4,7 +4,6 @@ import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { REPO_CHANGE_DEBOUNCE_MS } from "@ging/core/backend/utils/repoWatchPaths";
 import { createGraphInstance } from "@ging/desktop/graphInstance";
 import { createRecentRepos } from "@ging/desktop/recentRepos";
 import { createSharedServices } from "@ging/desktop/sharedServices";
@@ -38,6 +37,19 @@ import {
 // client per webview instance, over services every instance shares (#388).
 // Driven here the way the page drives it: requests in through the channel,
 // answers out of it.
+
+/** How long the Stash view watches made from here on wait out the stash log
+ *  going quiet before they re-read: their own debounce, unless a test holds
+ *  their re-read off (#536). */
+const stashWatchDebounce = vi.hoisted(() => ({ ms: undefined as number | undefined }));
+vi.mock("@ging/core/extension/stashWatch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@ging/core/extension/stashWatch")>();
+  return {
+    ...actual,
+    createStashViewWatch: (deps: Parameters<typeof actual.createStashViewWatch>[0]) =>
+      actual.createStashViewWatch({ ...deps, debounceMs: stashWatchDebounce.ms ?? deps.debounceMs })
+  };
+});
 
 const EMAIL = "alice@example.com";
 
@@ -1436,15 +1448,28 @@ describe("a graph instance", () => {
      *
      * Measured with 16 busy loops pinning the CPU on Windows (#476): the Mark
      * Resolved test took 27.1s and the working tree panel's 19.4s, against the
-     * backend's 30s default. The merge tool's test runs `git mergetool`, a shell
-     * script starting sh, more git and the tool's `cp`: its wait for the graph's
-     * refresh passed 20s there, and one run of it in mergeTool.test.ts took up
-     * to 45s with its repository built. So 60s for the conflict's tests, the
-     * refresh waited 45s for, and 90s for the test that waits.
+     * backend's 30s default. So 60s for the conflict's tests.
      */
     const CONFLICT_TIMEOUT_MS = 60_000;
-    const MERGETOOL_RUN_TIMEOUT_MS = 45_000;
-    const MERGETOOL_TIMEOUT_MS = 90_000;
+    /**
+     * The merge tool's run: `git mergetool`, a shell script starting sh, more
+     * git and the tool's `cp`, then the file judged. One run of it in
+     * mergeTool.test.ts took up to 45.4s with its repository built (#476, the
+     * busy loops above), and #476's first review round outran a 45s wait for
+     * it here, the test failing at 64.7s. Twice that 45s (#536).
+     */
+    const MERGETOOL_RUN_TIMEOUT_MS = 90_000;
+    /**
+     * The merge tool asked again with the file resolved: one `git diff` of the
+     * unmerged files (`unmergedFiles`), spawned past the dispatch and not
+     * awaited by it, before it says so. 82–104ms with 20 busy loops on a
+     * 10-core macOS, a seventh of the conflict built the same way (552–688ms);
+     * that took about 20s in #476's first round on Windows, so some 3s there:
+     * five times that, not the poll's default 1s (#536).
+     */
+    const NOT_CONFLICTED_SAID_TIMEOUT_MS = 15_000;
+    /** The conflict's own budget, its building and reads, and the run's. */
+    const MERGETOOL_TIMEOUT_MS = CONFLICT_TIMEOUT_MS + MERGETOOL_RUN_TIMEOUT_MS;
 
     /** `repo`'s merge of `side` stopped on a conflict in f, with the merge
      *  tool `theirs` configured in the repository: a command, no window. */
@@ -1474,12 +1499,19 @@ describe("a graph instance", () => {
         conflicted(repos[0]);
 
         await page.receive({ command: "openMergeEditor", repo: repos[0], filePath: "f" });
-        // The port answers nothing; the graph redrawn once the tool has closed
-        // is what tells. `git mergetool` is a shell script of git's: seconds,
-        // on Windows, before it so much as starts the tool.
+        // The port answers nothing; what the log says once the tool has closed
+        // and the file is judged is what tells, in the turn the tool is let go
+        // of: a refresh alone may be the watcher's, from the tool's own writes,
+        // with the tool still held and the next ask refused as busy (#536).
+        // `git mergetool` is a shell script of git's: seconds, on Windows,
+        // before it so much as starts the tool.
         await expect
-          .poll(() => sentOf(page.posted, "refresh").length, { timeout: MERGETOOL_RUN_TIMEOUT_MS })
-          .toBeGreaterThan(0);
+          .poll(() => logged.filter((line) => line.startsWith("mergeTool: theirs on f exited")), {
+            timeout: MERGETOOL_RUN_TIMEOUT_MS
+          })
+          .toEqual(["mergeTool: theirs on f exited 0; resolved"]);
+        // The graph redrawn after it.
+        expect(sentOf(page.posted, "refresh").length).toBeGreaterThan(0);
         // Resolved: nothing to say.
         expect(unmerged(repos[0])).toBe("");
         expect(fs.readFileSync(path.join(repos[0], "f"), "utf8")).toBe("side\n");
@@ -1487,7 +1519,7 @@ describe("a graph instance", () => {
 
         await page.receive({ command: "openMergeEditor", repo: repos[0], filePath: "f" });
         await expect
-          .poll(() => page.asked)
+          .poll(() => page.asked, { timeout: NOT_CONFLICTED_SAID_TIMEOUT_MS })
           .toEqual([["showInformation", "f has no conflict to resolve."]]);
         expect(other.asked).toEqual([]);
         expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
@@ -1629,19 +1661,27 @@ describe("a graph instance", () => {
   });
 
   /** Budget for the stash pop: `git stash push`, the side view's reads of the
-   *  branches and stashes, the stash log watch's read again past the debounce,
-   *  then the pop and the reads and redraw after it, one after another. 8s
-   *  with 16 busy loops pinning the CPU on Windows, but it passed the backend's
-   *  30s default under the owner's heavier load (#476). The wait for the
-   *  watch's read, the debounce and 5s on top, ran out in a second round under
-   *  the same busy loops (12.8s in all): the debounce and 30s now. */
+   *  branches and stashes, then the pop and the reads and redraw after it, one
+   *  after another. 8s with 16 busy loops pinning the CPU on Windows, but it
+   *  passed the backend's 30s default under the owner's heavier load (#476). */
   const STASH_POP_TIMEOUT_MS = 60_000;
-  const STASH_WATCH_READ_TIMEOUT_MS = REPO_CHANGE_DEBOUNCE_MS + 30_000;
+  /** A debounce no test outlives: the Stash view watch's own re-read, once it
+   *  is hung, never comes while the test runs (#536). */
+  const STASH_WATCH_HELD_MS = 60 * 60_000;
 
   it(
     "pops a stash its Stash view lists, asking in its own prompts, and redraws its graph (#400)",
     { timeout: STASH_POP_TIMEOUT_MS },
     async () => {
+      // Its stash log watch reads once more after it is hung, past the
+      // debounce: whether before the ready's reads have all landed or after,
+      // as the load has it, so no count of what was sent tells it apart from
+      // the pop's (#536). Held off, the pop's read is the only one after the
+      // ready's; the watch's own re-read is sideViews.test.ts's.
+      stashWatchDebounce.ms = STASH_WATCH_HELD_MS;
+      onTestFinished(() => {
+        stashWatchDebounce.ms = undefined;
+      });
       const { shared, repos, open, logged } = setUp();
       const page = open(repos[0]);
       fs.writeFileSync(path.join(repos[0], "f"), "stashed");
@@ -1649,12 +1689,6 @@ describe("a graph instance", () => {
       await page.instance.sideView({ command: "sideViewReady" });
       const [stash] = page.sideViews.at(-1)!.stashes!;
       expect(stash).toMatchObject({ selector: "stash@{0}", message: "On main: wip" });
-      // Its stash log watch reads once more after it is hung, past the
-      // debounce: let that land before acting, so what follows is the pop's.
-      const sentBefore = page.sideViews.length;
-      await expect
-        .poll(() => page.sideViews.length, { timeout: STASH_WATCH_READ_TIMEOUT_MS })
-        .toBeGreaterThan(sentBefore);
       page.answers.choose = shared.l10n.t("dialog.stash.pop");
 
       await page.instance.sideView({ command: "sideViewStash", action: "pop", id: stash.id });

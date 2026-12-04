@@ -10,12 +10,22 @@ import { config } from "@ging/vscode/config";
 suite("config settings", () => {
   const cfg = () => vscode.workspace.getConfiguration("ging-git-view");
   const G = vscode.ConfigurationTarget.Global;
-  const touched = ["show.remoteBranches", "graph.edgeStyle"];
+  /** The keys the test set, put back after it: only those, each a write of
+   *  the user's settings that VS Code reads back before it settles, and three
+   *  of the four tests set none. Resetting both keys after every test was
+   *  eight such writes in after-each hooks that timed out at 2000ms under
+   *  load (#536). */
+  const touched = new Set<string>();
+  const set = async (key: string, value: unknown) => {
+    touched.add(key);
+    await cfg().update(key, value, G);
+  };
 
   teardown(async () => {
     for (const k of touched) {
       await cfg().update(k, undefined, G); // eslint-disable-line no-await-in-loop
     }
+    touched.clear();
   });
 
   test("renamed accessors return their defaults (never undefined)", () => {
@@ -73,9 +83,9 @@ suite("config settings", () => {
   });
 
   test("accessors read the grouped keys registered in package.json", async () => {
-    await cfg().update("show.remoteBranches", false, G);
+    await set("show.remoteBranches", false);
     assert.strictEqual(config.showRemoteBranches(), false);
-    await cfg().update("graph.edgeStyle", "angular", G);
+    await set("graph.edgeStyle", "angular");
     assert.strictEqual(config.graphStyle(), "angular");
   });
 });
