@@ -120,7 +120,7 @@ export function activate(context: vscode.ExtensionContext) {
   // Prompt for remote credentials when git asks: the askpass env is
   // passed only to this client's git children, never onto the shared host env.
   // The helpers ship beside this bundle, in out/.
-  const askpassManager = new AskpassManager(vscodePrompts, __dirname);
+  const askpassManager = new AskpassManager(vscodePrompts, __dirname, { logger });
   context.subscriptions.push(askpassManager);
   // Lets a rebase run a todo the extension wrote — see sequenceEditorManager.
   const sequenceEditor = new SequenceEditorManager(__dirname);

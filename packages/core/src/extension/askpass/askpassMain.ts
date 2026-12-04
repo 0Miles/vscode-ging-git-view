@@ -58,13 +58,16 @@ function main(argv: string[]): void {
   );
   // git hands its prompt over as one argument (askpass.sh passes it on with
   // "$@"); should it ever come in several, they are joined back with spaces.
-  // The token, when git was run with one, says whose prompt this is.
+  // The token, when git was run with one, says whose prompt this is. ssh's
+  // SSH_ASKPASS_PROMPT, when it set one, says what kind it is: `none` is a
+  // notice whose answer ssh never reads (#532).
   const request = argv.slice(2).join(" ");
   req.write(
     JSON.stringify({
       request,
       host: hostOf(request),
-      token: process.env["NEO_GIT_GRAPH_ASKPASS_TOKEN"]
+      token: process.env["NEO_GIT_GRAPH_ASKPASS_TOKEN"],
+      sshAskpassPrompt: process.env["SSH_ASKPASS_PROMPT"]
     })
   );
   req.end();
