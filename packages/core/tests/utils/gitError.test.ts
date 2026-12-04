@@ -80,13 +80,95 @@ describe("formatGitError", () => {
       formatGitError(
         new Error(`Cloning into 'project'...\nHost key verification failed.\r\n${fatal}`)
       )
-    ).toBe("Host key verification failed.\nCould not read from remote repository.");
+    ).toBe("Host key verification failed. Could not read from remote repository.");
     expect(
       formatGitError(new Error(`git@github.com: Permission denied (publickey).\n${fatal}`))
-    ).toBe(
-      "git@github.com: Permission denied (publickey).\nCould not read from remote repository."
-    );
+    ).toBe("git@github.com: Permission denied (publickey). Could not read from remote repository.");
     expect(formatGitError(new Error(fatal))).toBe("Could not read from remote repository.");
+  });
+
+  // `fetch --all` puts its own progress before a remote's fatal line (#533):
+  // that is not ssh's reason and must not be shown as one.
+  describe("ignores git's own progress in front of 'Could not read from remote repository.'", () => {
+    const fatal =
+      "fatal: Could not read from remote repository.\n\n" +
+      "Please make sure you have the correct access rights\nand the repository exists.\n" +
+      "error: could not fetch backup";
+    it.each([
+      ["a 'Fetching <remote>' line", "Fetching backup"],
+      ["a new-branch ref update", " * [new branch]      feature    -> origin/feature"],
+      ["a fast-forward ref update", "   abc1234..def5678  main       -> origin/main"],
+      ["a forced ref update", " + abc1234...def5678 topic      -> origin/topic  (forced update)"],
+      ["a 'From <url>' line", "From github.com:acme/repo"]
+    ])("%s", (_name, before) => {
+      const raw = `Fetching origin\nFrom github.com:acme/repo\n${before}\n${fatal}`;
+      expect(formatGitError(new Error(raw))).toBe("Could not read from remote repository.");
+    });
+
+    it("still takes ssh's reason after another remote's progress", () => {
+      const raw = [
+        "Fetching origin",
+        "From github.com:acme/repo",
+        "   abc1234..def5678  main       -> origin/main",
+        "Fetching backup",
+        "Permission denied (publickey).",
+        fatal
+      ].join("\n");
+      expect(formatGitError(new Error(raw))).toBe(
+        "Permission denied (publickey). Could not read from remote repository."
+      );
+    });
+  });
+
+  // `status` crosses the bridge as one line and the batch dialog joins one
+  // per ref (#533): every source of several lines comes out as one.
+  describe("always gives one line", () => {
+    it("joins several 'remote:' reasons with a space", () => {
+      const raw = [
+        "remote: error: GH006: Protected branch update failed for refs/heads/main.",
+        "remote: error: Changes must be made through a pull request.",
+        "To github.com:acme/repo.git",
+        " ! [remote rejected] main -> main (protected branch hook declined)",
+        "error: failed to push some refs to 'github.com:acme/repo.git'"
+      ].join("\n");
+      expect(formatGitError(new Error(raw))).toBe(
+        "error: GH006: Protected branch update failed for refs/heads/main. " +
+          "error: Changes must be made through a pull request."
+      );
+    });
+
+    it("puts ssh's reason and git's fatal line on one line", () => {
+      const raw =
+        "Host key verification failed.\nfatal: Could not read from remote repository.\n\n" +
+        "Please make sure you have the correct access rights\nand the repository exists.";
+      expect(formatGitError(new Error(raw))).toBe(
+        "Host key verification failed. Could not read from remote repository."
+      );
+    });
+
+    it("gives exactly one 'label: reason' line per labelled failure", () => {
+      const errors = new LabelledGitErrors([
+        {
+          label: "origin",
+          error: new Error(
+            "Fetching origin\nHost key verification failed.\n" +
+              "fatal: Could not read from remote repository.\n\n" +
+              "Please make sure you have the correct access rights\nand the repository exists."
+          )
+        },
+        {
+          label: "backup",
+          error: new Error(
+            "remote: Repository disabled.\nremote: Contact your administrator.\n" +
+              "fatal: unable to access 'https://example.com/repo.git/'"
+          )
+        }
+      ]);
+      expect(formatGitError(errors).split("\n")).toEqual([
+        "origin: Host key verification failed. Could not read from remote repository.",
+        "backup: Repository disabled. Contact your administrator."
+      ]);
+    });
   });
 
   it("returns the first meaningful line when nothing is recognised", () => {
