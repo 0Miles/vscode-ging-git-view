@@ -1419,15 +1419,28 @@ describe("a graph instance", () => {
      *
      * Measured with 16 busy loops pinning the CPU on Windows (#476): the Mark
      * Resolved test took 27.1s and the working tree panel's 19.4s, against the
-     * backend's 30s default. The merge tool's test runs `git mergetool`, a shell
-     * script starting sh, more git and the tool's `cp`: its wait for the graph's
-     * refresh passed 20s there, and one run of it in mergeTool.test.ts took up
-     * to 45s with its repository built. So 60s for the conflict's tests, the
-     * refresh waited 45s for, and 90s for the test that waits.
+     * backend's 30s default. So 60s for the conflict's tests.
      */
     const CONFLICT_TIMEOUT_MS = 60_000;
-    const MERGETOOL_RUN_TIMEOUT_MS = 45_000;
-    const MERGETOOL_TIMEOUT_MS = 90_000;
+    /**
+     * The merge tool's run: `git mergetool`, a shell script starting sh, more
+     * git and the tool's `cp`, then the file judged. One run of it in
+     * mergeTool.test.ts took up to 45.4s with its repository built (#476, the
+     * busy loops above), and #476's first review round outran a 45s wait for
+     * it here, the test failing at 64.7s. Twice that 45s (#536).
+     */
+    const MERGETOOL_RUN_TIMEOUT_MS = 90_000;
+    /**
+     * The merge tool asked again with the file resolved: one `git diff` of the
+     * unmerged files (`unmergedFiles`), spawned past the dispatch and not
+     * awaited by it, before it says so. 82–104ms with 20 busy loops on a
+     * 10-core macOS, a seventh of the conflict built the same way (552–688ms);
+     * that took about 20s in #476's first round on Windows, so some 3s there:
+     * five times that, not the poll's default 1s (#536).
+     */
+    const NOT_CONFLICTED_SAID_TIMEOUT_MS = 15_000;
+    /** The conflict's own budget, its building and reads, and the run's. */
+    const MERGETOOL_TIMEOUT_MS = CONFLICT_TIMEOUT_MS + MERGETOOL_RUN_TIMEOUT_MS;
 
     /** `repo`'s merge of `side` stopped on a conflict in f, with the merge
      *  tool `theirs` configured in the repository: a command, no window. */
@@ -1457,12 +1470,19 @@ describe("a graph instance", () => {
         conflicted(repos[0]);
 
         await page.receive({ command: "openMergeEditor", repo: repos[0], filePath: "f" });
-        // The port answers nothing; the graph redrawn once the tool has closed
-        // is what tells. `git mergetool` is a shell script of git's: seconds,
-        // on Windows, before it so much as starts the tool.
+        // The port answers nothing; what the log says once the tool has closed
+        // and the file is judged is what tells, in the turn the tool is let go
+        // of: a refresh alone may be the watcher's, from the tool's own writes,
+        // with the tool still held and the next ask refused as busy (#536).
+        // `git mergetool` is a shell script of git's: seconds, on Windows,
+        // before it so much as starts the tool.
         await expect
-          .poll(() => sentOf(page.posted, "refresh").length, { timeout: MERGETOOL_RUN_TIMEOUT_MS })
-          .toBeGreaterThan(0);
+          .poll(() => logged.filter((line) => line.startsWith("mergeTool: theirs on f exited")), {
+            timeout: MERGETOOL_RUN_TIMEOUT_MS
+          })
+          .toEqual(["mergeTool: theirs on f exited 0; resolved"]);
+        // The graph redrawn after it.
+        expect(sentOf(page.posted, "refresh").length).toBeGreaterThan(0);
         // Resolved: nothing to say.
         expect(unmerged(repos[0])).toBe("");
         expect(fs.readFileSync(path.join(repos[0], "f"), "utf8")).toBe("side\n");
@@ -1470,7 +1490,7 @@ describe("a graph instance", () => {
 
         await page.receive({ command: "openMergeEditor", repo: repos[0], filePath: "f" });
         await expect
-          .poll(() => page.asked)
+          .poll(() => page.asked, { timeout: NOT_CONFLICTED_SAID_TIMEOUT_MS })
           .toEqual([["showInformation", "f has no conflict to resolve."]]);
         expect(other.asked).toEqual([]);
         expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
