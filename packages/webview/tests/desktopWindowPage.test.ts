@@ -43,11 +43,13 @@ const STATE: WindowStateMessage = {
       newTab: false
     }
   ],
-  strings: { closeTab: "Close Tab" }
+  strings: { closeTab: "Close Tab", newTab: "New Tab" }
 };
 
 const strip = () => document.getElementById("tabStrip")!;
 const tabs = () => Array.from(strip().querySelectorAll<HTMLElement>(".tab"));
+const tabList = () => strip().querySelector<HTMLElement>("[role=tablist]")!;
+const newTab = () => strip().querySelector<HTMLElement>(".newTabButton")!;
 
 describe("the desktop entry on the window's page", () => {
   it("says it listens for the tab strip, and for no prompt: it asks none (#501)", async () => {
@@ -173,6 +175,36 @@ describe("the desktop entry on the window's page", () => {
     expect(tabs()[1]).toBe(alpha);
     expect(alpha.querySelector(".tabAsking")).toBeNull();
     expect(tabs()[0].querySelector(".tabTitle")!.textContent).toBe("gamma");
+  });
+
+  it("ends the strip with a + button after the last Tab, outside the tab list (#502)", async () => {
+    await load();
+    hear(STATE);
+
+    const button = newTab();
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.title).toBe("New Tab");
+    expect(button.getAttribute("aria-label")).toBe("New Tab");
+    // Not one of the Tabs: the tab list holds the Tabs alone, and the button
+    // stands after it, where the list's scrolling never takes it.
+    expect(button.closest("[role=tablist]")).toBeNull();
+    expect(strip().lastElementChild).toBe(button);
+    expect(tabList().contains(tabs()[1])).toBe(true);
+    // Drawn again, it is the same one, still last.
+    hear({ ...STATE, tabs: STATE.tabs.toReversed() });
+    expect(newTab()).toBe(button);
+    expect(strip().querySelectorAll(".newTabButton")).toHaveLength(1);
+  });
+
+  it("asks the host for a new tab when + is clicked, and only asks (#502)", async () => {
+    const mock = await load();
+    hear(STATE);
+    mock.sentMessages.length = 0;
+
+    newTab().click();
+
+    expect(mock.sentMessages).toEqual([{ command: "newTab" }]);
+    expect(tabs()).toHaveLength(2);
   });
 
   it("hides the strip while there is no Tab", async () => {
