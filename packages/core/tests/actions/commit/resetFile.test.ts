@@ -1,4 +1,3 @@
-import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -7,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { resetFileToRevision } from "@ging/core/backend/actions/commit";
 
-import { git, makeRepo, rev, rmrf } from "@ging/core/tests/helpers";
+import { git, makeRepo, rawOut, rev, rmrf } from "@ging/core/tests/helpers";
 
 let repo: string;
 
@@ -17,10 +16,6 @@ afterEach(() => {
 
 /** What `git <args>` prints in `repo`, untrimmed — porcelain output keeps its
  *  leading status columns. */
-function gitOut(args: string[]): string {
-  return cp.execFileSync("git", args, { cwd: repo }).toString();
-}
-
 describe("resetFileToRevision", () => {
   it("restores the working-tree file to its content at the commit", async () => {
     repo = makeRepo();
@@ -50,7 +45,7 @@ describe("resetFileToRevision", () => {
     await resetFileToRevision(simpleGit(repo), { commitHash, filePath: "doc.txt" });
 
     expect(fs.readFileSync(path.join(repo, "doc.txt"), "utf8")).toBe("original\n");
-    expect(gitOut(["status", "--porcelain", "--", "doc.txt"])).toBe("M  doc.txt\n");
+    expect(rawOut(repo, "status", "--porcelain", "--", "doc.txt")).toBe("M  doc.txt\n");
   });
 
   it("throws for a path that doesn't exist at the commit", async () => {
@@ -82,7 +77,7 @@ describe("resetFileToRevision", () => {
       await resetFileToRevision(simpleGit(repo), file);
 
       expect(fs.readFileSync(path.join(repo, "sub", "new.txt"), "utf8")).toBe("stashed content\n");
-      expect(gitOut(["status", "--porcelain", "--untracked-files=all"])).toBe("?? sub/new.txt\n");
+      expect(rawOut(repo, "status", "--porcelain", "--untracked-files=all")).toBe("?? sub/new.txt\n");
     });
 
     it("leaves a file staged under the same name staged as it was", async () => {
@@ -94,7 +89,7 @@ describe("resetFileToRevision", () => {
       await resetFileToRevision(simpleGit(repo), file);
 
       expect(fs.readFileSync(path.join(repo, "sub", "new.txt"), "utf8")).toBe("stashed content\n");
-      expect(gitOut(["show", ":sub/new.txt"])).toBe("staged by the user\n");
+      expect(rawOut(repo, "show", ":sub/new.txt")).toBe("staged by the user\n");
     });
   });
 });
