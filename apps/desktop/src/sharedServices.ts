@@ -166,7 +166,8 @@ export function createSharedServices({
         return undefined;
       }
     },
-    helperDir
+    helperDir,
+    { logger }
   );
 
   return {

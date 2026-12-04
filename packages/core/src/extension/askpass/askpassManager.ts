@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { getNonce } from "@ging/core/backend/utils/nonce";
-import type { ChooseAction, Prompts } from "@ging/core/host/ports";
+import type { ChooseAction, HostLogger, Prompts } from "@ging/core/host/ports";
 
 export interface AskpassEnvironment {
   // Index signature so this is a valid env dict (assignable to NodeJS.ProcessEnv
@@ -35,6 +35,21 @@ interface AskpassRequest {
   request: string;
   /** The `NEO_GIT_GRAPH_ASKPASS_TOKEN` git was run with, if any. */
   token?: string;
+  /** The `SSH_ASKPASS_PROMPT` ssh ran the helper with, if any: `none` for a
+   *  notice it does not read an answer to (a FIDO key's `Confirm user
+   *  presence`), `confirm` for a yes-or-no. */
+  sshAskpassPrompt?: string;
+}
+
+/** What a manager is built with besides its prompts and helpers. */
+export interface AskpassOptions {
+  /** Where a notice answered without asking, and a server that could not
+   *  start, are told. */
+  logger?: Pick<HostLogger, "log">;
+  /** The environment GING was started in, read for the user's own
+   *  SSH_ASKPASS and for where the server's handle goes; `process.env` when
+   *  not given. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** A way for git's prompts to reach one asker: run git with `env`, and what it
@@ -95,9 +110,10 @@ function yesOrNo(
 /** Runs a small IPC server that git's GIT_ASKPASS helper, and ssh's
  *  SSH_ASKPASS (the same helper), connect to; each request is put to the user
  *  through `Prompts.input` and the entered value is returned to git, except
- *  ssh's yes-or-no questions, each a `Prompts.choose` (see `yesOrNo`). When
- *  the server can't start, getEnv falls back to a no-op helper so git's own
- *  prompting is left untouched.
+ *  ssh's yes-or-no questions, each a `Prompts.choose` (see `yesOrNo`), and
+ *  ssh's notices, which nobody is asked (see `onRequest`). When the server
+ *  can't start, getEnv falls back to a no-op helper so git's own prompting is
+ *  left untouched.
  *
  *  One server serves a whole process. Git run with `getEnv()` asks the
  *  prompts the manager was built with; a Host that asks in more than one place
@@ -106,30 +122,56 @@ function yesOrNo(
 export class AskpassManager {
   private readonly ipcHandlePath: string;
   private readonly server: http.Server;
+  /** False once the server has failed to start. Until `listen` has an
+   *  outcome it is true: getEnv answers with the helper, a bind almost always
+   *  succeeds, and a prompt that reached a server that then failed to start
+   *  fails closed (#529). */
   private enabled = true;
+  /** The server holds its handle: only then is the socket file its own to
+   *  remove. */
+  private bound = false;
   private readonly routes = new Map<string, AskpassPrompts>();
+  private readonly logger: Pick<HostLogger, "log"> | undefined;
+  private readonly env: NodeJS.ProcessEnv;
 
   constructor(
     private readonly prompts: AskpassPrompts,
     /** The folder the helper scripts and `askpassMain.js` are shipped in. */
-    private readonly helperDir: string
+    private readonly helperDir: string,
+    options: AskpassOptions = {}
   ) {
-    this.ipcHandlePath = getIPCHandlePath(getNonce());
+    this.logger = options.logger;
+    this.env = options.env ?? process.env;
+    this.ipcHandlePath = getIPCHandlePath(getNonce(), this.env);
     this.server = http.createServer((req, res) => this.onRequest(req, res));
-    try {
-      this.server.listen(this.ipcHandlePath);
-      this.server.on("error", () => {});
-    } catch {
+    const failed = (err: NodeJS.ErrnoException) => {
+      if (this.bound || !this.enabled) return;
       this.enabled = false;
+      this.logger?.log(
+        `Askpass server could not start (${err.code ?? err.message}): git and ssh ask on their own`
+      );
+    };
+    // A bind that fails (EADDRINUSE, EACCES, …) is not thrown by `listen`: it
+    // comes later, as this event (#532).
+    this.server.on("error", failed);
+    try {
+      this.server.listen(this.ipcHandlePath, () => {
+        this.bound = true;
+      });
+    } catch (err) {
+      failed(err as NodeJS.ErrnoException);
     }
     fs.chmod(path.join(this.helperDir, "askpass.sh"), "755", () => {});
     fs.chmod(path.join(this.helperDir, "askpass-empty.sh"), "755", () => {});
   }
 
   public dispose() {
+    // A socket file the server never bound is someone else's. `listening`
+    // covers a bind whose callback has not run yet.
+    const own = this.bound || this.server.listening;
     try {
       this.server.close();
-      if (process.platform !== "win32") fs.unlinkSync(this.ipcHandlePath);
+      if (own && process.platform !== "win32") fs.unlinkSync(this.ipcHandlePath);
     } catch {
       // Server already closed or socket file already gone — nothing to do.
     }
@@ -141,6 +183,15 @@ export class AskpassManager {
     req.on("data", (d) => (reqData += d));
     req.on("end", () => {
       const data = JSON.parse(reqData) as AskpassRequest;
+      if (data.sshAskpassPrompt === "none") {
+        // A notice (a FIDO key's `Confirm user presence`): ssh reads no
+        // answer and kills the helper once it is done, so asking would leave
+        // a box nobody can answer. ssh says it on its stderr too (#532).
+        this.logger?.log(`ssh notice, not asked: ${data.request.split(/\r?\n/)[0]}`);
+        res.writeHead(200);
+        res.end(JSON.stringify(""));
+        return;
+      }
       const prompts = data.token === undefined ? this.prompts : this.routes.get(data.token);
       if (prompts === undefined) {
         // The route that ran this git is gone; nobody is left to ask. A
@@ -178,22 +229,34 @@ export class AskpassManager {
 
   public getEnv(): AskpassEnvironment {
     const helper = path.join(this.helperDir, "askpass.sh");
-    return this.enabled
-      ? {
-          ELECTRON_RUN_AS_NODE: "1",
-          GIT_ASKPASS: helper,
-          SSH_ASKPASS: helper,
-          SSH_ASKPASS_REQUIRE: "force",
-          NEO_GIT_GRAPH_ASKPASS_NODE: process.execPath,
-          NEO_GIT_GRAPH_ASKPASS_MAIN: path.join(this.helperDir, "askpassMain.js"),
-          NEO_GIT_GRAPH_ASKPASS_HANDLE: this.ipcHandlePath
-        }
-      : {
-          // No SSH_ASKPASS here: forced onto a helper that answers nothing, ssh
-          // would take every prompt it could have asked on a tty as a no.
-          GIT_ASKPASS: path.join(this.helperDir, "askpass-empty.sh")
-        };
+    if (!this.enabled) {
+      return {
+        // No SSH_ASKPASS here: forced onto a helper that answers nothing, ssh
+        // would take every prompt it could have asked on a tty as a no.
+        GIT_ASKPASS: path.join(this.helperDir, "askpass-empty.sh")
+      };
+    }
+    const env: AskpassEnvironment = {
+      ELECTRON_RUN_AS_NODE: "1",
+      GIT_ASKPASS: helper,
+      NEO_GIT_GRAPH_ASKPASS_NODE: process.execPath,
+      NEO_GIT_GRAPH_ASKPASS_MAIN: path.join(this.helperDir, "askpassMain.js"),
+      NEO_GIT_GRAPH_ASKPASS_HANDLE: this.ipcHandlePath
+    };
+    // The user's own askpass (ksshaskpass and its keyring, …) answers ssh
+    // where ssh would call it anyway: SSH_ASKPASS set, and a display to show
+    // it on. Their values reach ssh as they are (#532).
+    if (!hasOwnSshAskpass(this.env)) {
+      env.SSH_ASKPASS = helper;
+      env.SSH_ASKPASS_REQUIRE = "force";
+    }
+    return env;
   }
+}
+
+/** The user has an SSH_ASKPASS of their own that ssh would use. */
+function hasOwnSshAskpass(env: NodeJS.ProcessEnv): boolean {
+  return !!env["SSH_ASKPASS"] && (!!env["DISPLAY"] || !!env["WAYLAND_DISPLAY"]);
 }
 
 /** Puts one request to `prompts`; resolves to what goes back to the helper. */
@@ -209,11 +272,11 @@ async function ask(prompts: AskpassPrompts, data: AskpassRequest): Promise<strin
   return answer || "";
 }
 
-function getIPCHandlePath(nonce: string): string {
+function getIPCHandlePath(nonce: string, env: NodeJS.ProcessEnv): string {
   if (process.platform === "win32") {
     return "\\\\.\\pipe\\ging-git-view-askpass-" + nonce + "-sock";
-  } else if (process.env["XDG_RUNTIME_DIR"]) {
-    return path.join(process.env["XDG_RUNTIME_DIR"], "ging-git-view-askpass-" + nonce + ".sock");
+  } else if (env["XDG_RUNTIME_DIR"]) {
+    return path.join(env["XDG_RUNTIME_DIR"], "ging-git-view-askpass-" + nonce + ".sock");
   } else {
     return path.join(os.tmpdir(), "ging-git-view-askpass-" + nonce + ".sock");
   }
