@@ -88,7 +88,7 @@ describe("the settings page's state", () => {
 });
 
 describe("what the host does with the settings page's messages", () => {
-  it("writes a setting, tells each graph instance, and answers with the new value", async () => {
+  it("writes a setting and tells each graph instance, leaving the answer to the push every write makes", async () => {
     const s = subject();
 
     await s.post({
@@ -99,14 +99,9 @@ describe("what the host does with the settings page's messages", () => {
 
     expect(s.config.autoFetchIntervalMinutes()).toBe(1);
     expect(s.changed).toEqual(["ging-git-view.autoFetch.intervalMinutes"]);
-    expect(s.replies).toEqual([
-      {
-        command: "settingUpdated",
-        key: "ging-git-view.autoFetch.intervalMinutes",
-        value: 1,
-        error: null
-      }
-    ]);
+    // The settings window is pushed every write that lands, this one included
+    // (#446); a reply as well would show the page the same value twice (#524).
+    expect(s.replies).toEqual([]);
   });
 
   it("answers a refused value with the value kept and why, telling no instance", async () => {

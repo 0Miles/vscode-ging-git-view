@@ -14,7 +14,7 @@ import type {
   SettingsRequest,
   ThemeChoice
 } from "./protocol";
-import { SETTING_PARAM, THEME_CHOICES } from "./protocol";
+import { SETTING_PARAM, SETTINGS_PAGE_READY, THEME_CHOICES } from "./protocol";
 
 /** Only the desktop bundle carries these, so they live here rather than in
  *  `media/main.css`, which ships in the extension too (ADR-0031). */
@@ -231,4 +231,8 @@ export function startSettingsPage(state: SettingsPageState, root: HTMLElement): 
   // Opened at one setting (`SETTING_PARAM`).
   const shown = new URLSearchParams(window.location.search).get(SETTING_PARAM);
   if (shown !== null) reveal(shown);
+
+  // Listening now: the host sends what it held until then (#524) — after the
+  // row the URL names is shown, so a row it was asked to show since wins.
+  post({ command: SETTINGS_PAGE_READY });
 }
