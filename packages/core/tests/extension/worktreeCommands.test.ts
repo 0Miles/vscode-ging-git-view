@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { simpleGit } from "simple-git";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
 import {
   createWorktreeCommands,
   defaultWorktreePath,
@@ -59,6 +60,8 @@ function harness(repoDir: string) {
   };
   return {
     commands: createWorktreeCommands(deps),
+    /** The prompts the commands ask through, for another set of deps. */
+    prompts: ports.prompts,
     calls,
     /** Queue the user's answers, in the order the questions come. */
     answer: (...replies: PromptReply[]) => answers.replies.push(...replies),
@@ -373,5 +376,289 @@ describe("add", () => {
     expect(h.commands.busy()).toBe(false);
     // One question asked, by the first.
     expect(h.inputs()).toHaveLength(1);
+  });
+});
+
+// Lock, Unlock and Prune (#511), against real git as Add is: whether each went
+// through is read off `git worktree list --porcelain` here, as the command
+// itself reads it (ADR-0030).
+
+/** The attribute lines git lists for the worktree at `folder` of `repoDir`. */
+function attributesOf(repoDir: string, folder: string): string[] {
+  const block = out(["worktree", "list", "--porcelain"], repoDir)
+    .split(/\n\n/)
+    .find((record) => record.split("\n")[0] === `worktree ${toRepoPath(folder)}`);
+  return block === undefined ? [] : block.split("\n").slice(1);
+}
+
+/** A linked worktree of `repoDir` on a new branch `name`, at its path. */
+function linked(repoDir: string, name: string): string {
+  const folder = path.join(place(), name);
+  git(["worktree", "add", "-b", name, folder], repoDir);
+  return toRepoPath(folder);
+}
+
+/** `h`'s questions of each kind: the dialogs and line prompts asked. */
+const asked = (h: ReturnType<typeof harness>) =>
+  h.calls.filter(([name]) => name === "choose" || name === "input");
+
+describe("lock", () => {
+  it("locks a linked worktree with the reason typed", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    const h = harness(r);
+    h.answer("on a USB disk");
+
+    expect(await h.commands.lock(r, wt)).toBe(true);
+
+    expect(attributesOf(r, wt)).toContain("locked on a USB disk");
+    expect(h.inputs()[0].prompt).toBe(`worktree.lock.reasonPrompt|${wt}`);
+    expect(h.mutated()).toBe(true);
+    expect(h.errors()).toEqual([]);
+  });
+
+  it.each([
+    ["non-ASCII", "放在外接磁碟上"],
+    ["a quote and a backslash", 'say "hi" \\ there']
+  ])("locks with a reason holding %s, and lists it as typed", async (_case, reason) => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    const h = harness(r);
+    h.answer(reason);
+
+    expect(await h.commands.lock(r, wt)).toBe(true);
+
+    const entry = (await listWorktrees(simpleGit(r))).find((w) => w.path === wt);
+    expect(entry).toMatchObject({ locked: true, lockedReason: reason });
+  });
+
+  it("locks with no reason when none is typed", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    const h = harness(r);
+    h.answer("  ");
+
+    expect(await h.commands.lock(r, wt)).toBe(true);
+
+    expect(attributesOf(r, wt)).toContain("locked");
+    expect(attributesOf(r, wt).filter((line) => line.startsWith("locked"))).toEqual(["locked"]);
+  });
+
+  it("takes a reason of one line only", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    const h = harness(r);
+    h.answer("two\nlines");
+
+    // A host answers only what `validate` lets through; one that did not is
+    // still not taken at its word.
+    expect(await h.commands.lock(r, wt)).toBe(false);
+
+    const { validate } = h.inputs()[0];
+    expect(validate?.("one line")).toBeUndefined();
+    expect(validate?.("two\nlines")).toBe("worktree.lock.reasonOneLine");
+    expect(validate?.("two\r\nlines")).toBe("worktree.lock.reasonOneLine");
+    expect(attributesOf(r, wt).some((line) => line.startsWith("locked"))).toBe(false);
+    expect(h.mutated()).toBe(false);
+  });
+
+  it("locks the worktree the command is run from", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    const h = harness(wt);
+    h.answer("in use");
+
+    expect(await h.commands.lock(wt, wt)).toBe(true);
+    expect(attributesOf(r, wt)).toContain("locked in use");
+  });
+
+  it("locks a worktree whose folder is not there, which then is not prunable", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    rmrf(wt);
+    expect(attributesOf(r, wt).some((line) => line.startsWith("prunable"))).toBe(true);
+    const h = harness(r);
+    h.answer("disk unplugged");
+
+    expect(await h.commands.lock(r, wt)).toBe(true);
+
+    expect(attributesOf(r, wt)).toContain("locked disk unplugged");
+    expect(attributesOf(r, wt).some((line) => line.startsWith("prunable"))).toBe(false);
+  });
+
+  it("does nothing to the main worktree, asking nothing", async () => {
+    const r = repo();
+    linked(r, "feat");
+    const h = harness(r);
+
+    expect(await h.commands.lock(r, toRepoPath(r))).toBe(false);
+
+    expect(asked(h)).toEqual([]);
+    expect(h.mutated()).toBe(false);
+    expect(attributesOf(r, r).some((line) => line.startsWith("locked"))).toBe(false);
+  });
+
+  it("does nothing when dismissed", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    const h = harness(r);
+    h.answer(undefined);
+
+    expect(await h.commands.lock(r, wt)).toBe(false);
+    expect(h.mutated()).toBe(false);
+    expect(attributesOf(r, wt).some((line) => line.startsWith("locked"))).toBe(false);
+  });
+
+  it("does nothing to a path git does not list", async () => {
+    const r = repo();
+    const h = harness(r);
+
+    expect(await h.commands.lock(r, toRepoPath(path.join(place(), "nowhere")))).toBe(false);
+    expect(asked(h)).toEqual([]);
+    expect(h.mutated()).toBe(false);
+  });
+
+  it("says it failed when the worktree is not locked afterwards, whatever git said", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    const h = harness(r);
+    // A hook that runs nothing: git never locks it.
+    const commands = createWorktreeCommands({
+      prompts: h.prompts,
+      l10n: { t: (key, ...args) => [key, ...args].join("|") },
+      gitClientFor: (dir) => simpleGit(dir ?? r),
+      runRepoMutation: async () => {}
+    });
+    h.answer("why");
+
+    expect(await commands.lock(r, wt)).toBe(false);
+    expect(h.errors()).toEqual(["worktree.lock.failed"]);
+  });
+});
+
+describe("unlock", () => {
+  it("unlocks a locked worktree, asking nothing", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    git(["worktree", "lock", "--reason", "kept", wt], r);
+    const h = harness(r);
+
+    expect(await h.commands.unlock(r, wt)).toBe(true);
+
+    expect(attributesOf(r, wt).some((line) => line.startsWith("locked"))).toBe(false);
+    expect(asked(h)).toEqual([]);
+    expect(h.mutated()).toBe(true);
+    expect(h.errors()).toEqual([]);
+  });
+
+  it("does nothing to the main worktree, nor to one not locked", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    const h = harness(r);
+
+    expect(await h.commands.unlock(r, toRepoPath(r))).toBe(false);
+    expect(await h.commands.unlock(r, wt)).toBe(false);
+    expect(h.mutated()).toBe(false);
+  });
+});
+
+describe("prune", () => {
+  /** A repository with a worktree whose folder is gone, one locked whose
+   *  folder is gone too, and one that is there. */
+  function scene() {
+    const r = repo();
+    const gone = linked(r, "gone");
+    const kept = linked(r, "kept");
+    const here = linked(r, "here");
+    git(["worktree", "lock", "--reason", "on a disk", kept], r);
+    rmrf(gone);
+    rmrf(kept);
+    return { r, gone, kept, here };
+  }
+
+  it("prunes the prunable worktrees, once told what that means; a locked one stays", async () => {
+    const { r, gone, kept, here } = scene();
+    const h = harness(r);
+    h.answer("worktree.prune.confirmYes");
+
+    expect(await h.commands.prune(r)).toBe(true);
+
+    // Linked worktrees in whatever order git reads them back.
+    expect(worktreePaths(r).toSorted()).toEqual([toRepoPath(r), kept, here].toSorted());
+    const dialogs = h.calls.filter(([name]) => name === "choose");
+    expect(dialogs).toEqual([
+      [
+        "choose",
+        "worktree.prune.confirm",
+        {
+          detail: [
+            gone,
+            "",
+            "worktree.prune.folderNotThere",
+            "worktree.prune.notComingBack",
+            "worktree.prune.lockedStay"
+          ].join("\n"),
+          actions: ["worktree.prune.confirmYes"]
+        }
+      ]
+    ]);
+    expect(h.mutated()).toBe(true);
+    expect(h.errors()).toEqual([]);
+  });
+
+  it("prunes nothing when declined", async () => {
+    const { r, gone } = scene();
+    const h = harness(r);
+    h.answer(undefined);
+
+    expect(await h.commands.prune(r)).toBe(false);
+    expect(worktreePaths(r)).toContain(gone);
+    expect(h.mutated()).toBe(false);
+  });
+
+  it("asks nothing when no worktree is prunable", async () => {
+    const r = repo();
+    const kept = linked(r, "kept");
+    git(["worktree", "lock", kept], r);
+    rmrf(kept);
+    linked(r, "here");
+    const h = harness(r);
+
+    expect(await h.commands.prune(r)).toBe(false);
+    expect(asked(h)).toEqual([]);
+    expect(h.mutated()).toBe(false);
+  });
+
+  it("says it failed when a prunable worktree is still listed afterwards", async () => {
+    const { r, gone } = scene();
+    const h = harness(r);
+    const commands = createWorktreeCommands({
+      prompts: h.prompts,
+      l10n: { t: (key, ...args) => [key, ...args].join("|") },
+      gitClientFor: (dir) => simpleGit(dir ?? r),
+      runRepoMutation: async () => {}
+    });
+    h.answer("worktree.prune.confirmYes");
+
+    expect(await commands.prune(r)).toBe(false);
+    expect(h.errors()).toEqual([`worktree.prune.failed: worktree.prune.left|${gone}`]);
+  });
+});
+
+describe("one worktree command at a time", () => {
+  it("starts no lock, unlock or prune while an add waits for its answer", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    git(["branch", "other"], r);
+    const h = harness(r);
+    h.answer(undefined);
+
+    const adding = h.commands.add(r, "other");
+    expect(await h.commands.lock(r, wt)).toBe(false);
+    expect(await h.commands.unlock(r, wt)).toBe(false);
+    expect(await h.commands.prune(r)).toBe(false);
+    await adding;
+    // The one question asked was the add's.
+    expect(asked(h)).toHaveLength(1);
   });
 });

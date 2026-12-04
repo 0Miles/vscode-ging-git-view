@@ -104,6 +104,9 @@ export type SideViewWorktree = {
    *  detached — and its folder. */
   description: string;
   locked: boolean;
+  /** What its locked badge reads: "Locked", with the reason it was locked
+   *  when it has one (#511). Empty when it is not locked. */
+  lockedLabel: string;
   prunable: boolean;
   /** Whether choosing it is offered at all: not bare, not prunable. One
    *  offered is still checked by the host before the Tab switches to it. */
@@ -174,6 +177,13 @@ export type SideViewStrings = {
   checkoutInNewWorktree: string;
   checkoutInNewWorktreeHead: string;
   checkoutInNewWorktreeElsewhere: string;
+  /** The worktree menu's Lock… and Unlock (#511), and why both are greyed
+   *  out on the main worktree. */
+  lockWorktree: string;
+  unlockWorktree: string;
+  mainWorktreeNotLocked: string;
+  /** The Worktrees view's Prune Worktrees… (#511). */
+  pruneWorktrees: string;
   /** The graph's dialog of a checkout, move or delete git refused while
    *  another worktree has the branch: its switch to that worktree (#512). */
   switchToHoldingWorktree: string;
@@ -236,10 +246,17 @@ export type SideViewRemoteAction = "fetch" | "editUrl" | "rename" | "remove" | "
 
 /** What the Worktrees view asks of one worktree it lists (#506): switch the
  *  Tab to it, open it in a Tab of its own (#516), show its folder in the
- *  system's file manager, copy its path, remove it (#510). Later actions on
- *  one listed worktree (#511) join this list; adding one is
- *  `sideViewAddWorktree` (#509), which names no worktree. */
-export type SideViewWorktreeAction = "switch" | "openInNewTab" | "reveal" | "copyPath" | "remove";
+ *  system's file manager, copy its path, remove it (#510), lock or unlock
+ *  it (#511). Adding one is `sideViewAddWorktree` (#509), and pruning them
+ *  `sideViewPruneWorktrees` (#511), which name no worktree. */
+export type SideViewWorktreeAction =
+  | "switch"
+  | "openInNewTab"
+  | "reveal"
+  | "copyPath"
+  | "remove"
+  | "lock"
+  | "unlock";
 
 /** Page → host. */
 export type SideViewRequest =
@@ -279,6 +296,9 @@ export type SideViewRequest =
    *  `branch` only as a branch it listed last, neither HEAD nor checked out
    *  by another worktree. */
   | { command: "sideViewAddWorktree"; branch: string | null }
+  /** Prune the worktrees git lists as prunable (#511): the host asks first,
+   *  and does nothing while it listed none last. */
+  | { command: "sideViewPruneWorktrees" }
   /** Switch the Tab to the worktree at `path`, which the host reported has a
    *  branch checked out when git refused a checkout, move or delete of it
    *  (#512): the graph's dialog of that refusal offered it. The host takes
@@ -356,7 +376,9 @@ const WORKTREE_ACTIONS: readonly string[] = [
   "openInNewTab",
   "reveal",
   "copyPath",
-  "remove"
+  "remove",
+  "lock",
+  "unlock"
 ] satisfies SideViewWorktreeAction[];
 
 /** Whether `data`, posted by a Tab's page, is one of its side views' requests.
@@ -370,6 +392,7 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
     case "sideViewManagePullRequestProviders":
     case "sideViewSearch":
     case "sideViewViewReflog":
+    case "sideViewPruneWorktrees":
       return true;
     case "sideViewResize":
       return (

@@ -10,7 +10,11 @@
  * a working tree to show, says why when it is not, and opens the Tab's graph
  * on it. A bare or prunable row is offered no switch. Every request names a
  * row by the path the host listed, and the host acts only on one it listed
- * last. */
+ * last.
+ *
+ * A linked worktree's menu locks or unlocks it (#511); the main one's greys
+ * both out. The title bar's Prune Worktrees… is greyed out while no row is
+ * prunable. */
 
 import { ELLIPSIS } from "@ging/webview/utils/git";
 import { escapeHtml } from "@ging/webview/utils/html";
@@ -29,8 +33,10 @@ const worktreeKey = (path: string) => "worktree:" + path;
 /** A worktree's menu: Open in New Tab (#516) — greyed out on the Tab's own
  *  worktree, saying it is in this Tab already, and where there is no working
  *  tree to show — Reveal in File Explorer — greyed out where git says its
- *  folder is not there — Copy Path, and Remove… (#510), greyed out saying
- *  why where the host refuses it. */
+ *  folder is not there — Copy Path, then Lock… and Unlock (#511): the one
+ *  that does not apply greyed out, and both on the main worktree, saying
+ *  why — and Remove… (#510), greyed out saying why where the host refuses
+ *  it. */
 export function worktreeMenu(
   worktree: SideViewWorktree,
   strings: SideViewStateMessage["strings"],
@@ -51,6 +57,19 @@ export function worktreeMenu(
       onClick: () => run("reveal")
     },
     { title: escapeHtml(strings.copyWorktreePath), icon: "copy", onClick: () => run("copyPath") },
+    null,
+    {
+      title: escapeHtml(strings.lockWorktree),
+      disabled: worktree.main || worktree.locked,
+      ...(worktree.main ? { tooltip: strings.mainWorktreeNotLocked } : {}),
+      onClick: () => run("lock")
+    },
+    {
+      title: escapeHtml(strings.unlockWorktree),
+      disabled: worktree.main || !worktree.locked,
+      ...(worktree.main ? { tooltip: strings.mainWorktreeNotLocked } : {}),
+      onClick: () => run("unlock")
+    },
     {
       title: escapeHtml(strings.removeWorktree) + ELLIPSIS,
       icon: "trash",
@@ -109,7 +128,7 @@ export function createWorktreesView(
     if (!w.switchable) classes.push("dimmed");
     if (w.elsewhere) classes.push("elsewhere");
     const badges = [
-      ...(w.locked ? [strings().locked] : []),
+      ...(w.locked ? [w.lockedLabel] : []),
       ...(w.prunable ? [strings().prunable] : [])
     ];
     return `<div class="${classes.join(" ")}" role="treeitem" aria-level="1"${
@@ -122,6 +141,16 @@ export function createWorktreesView(
   };
 
   const strings = () => state!.strings;
+
+  /** Prune Worktrees… is offered while a row is prunable: `git worktree
+   *  prune` has nothing to do otherwise. The title bar's buttons are drawn
+   *  before the rows are. */
+  const applyPrune = () => {
+    const prune = view.querySelector<HTMLButtonElement>(
+      '.sideViewActions button[data-action="pruneWorktrees"]'
+    );
+    if (prune !== null) prune.disabled = !worktrees().some((w) => w.prunable);
+  };
 
   const render = () => {
     const listed = worktrees();
@@ -195,6 +224,7 @@ export function createWorktreesView(
       // None in a standalone worktree Tab (#516).
       view.hidden = !next.worktreesShown;
       applyDefaultOpen();
+      applyPrune();
       render();
     }
   };

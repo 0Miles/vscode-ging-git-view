@@ -201,6 +201,8 @@ function setUp(
   const listings: (readonly WorktreeEntry[])[] = [];
   /** The branches each add was asked on (#509). */
   const addAsked: (string | null)[] = [];
+  /** The locks, unlocks and prunes asked (#511), each with its path. */
+  const worktreeChanges: string[] = [];
   const reads = vi.fn(async (_repo: string, _opts?: { hard?: boolean }) =>
     facts(filterStore.get(REPO), checkedOutElsewhere)
   );
@@ -320,6 +322,31 @@ function setUp(
             if (entry === null) return null;
             worktrees.push(entry);
             return entry.path;
+          },
+          // As git would: what is listed from then on changes.
+          lock: async (target) => {
+            worktreeChanges.push(`lock ${target}`);
+            const entry = worktrees.find((w) => w.path === target)!;
+            entry.locked = true;
+            entry.lockedReason = "asked";
+            entry.prunable = false;
+            return true;
+          },
+          unlock: async (target) => {
+            worktreeChanges.push(`unlock ${target}`);
+            const entry = worktrees.find((w) => w.path === target)!;
+            entry.locked = false;
+            entry.lockedReason = null;
+            return true;
+          },
+          prune: async () => {
+            worktreeChanges.push("prune");
+            worktrees.splice(
+              0,
+              worktrees.length,
+              ...worktrees.filter((w) => !(w.prunable && !w.locked))
+            );
+            return true;
           }
         },
     formatDate: (unixSec) => `date ${unixSec}`,
@@ -362,10 +389,15 @@ function setUp(
     removed,
     listings,
     addAsked,
+    worktreeChanges,
     nextStashList: () => stashClient!.nextStashList(),
     holdNextStashList: () => stashClient!.holdNextStashList()
   };
 }
+
+/** The worktrees the page was sent last, as path, locked and badge. */
+const lockedRows = (sent: SideViewStateMessage[]) =>
+  sent.at(-1)?.worktrees?.map((w) => [w.path, w.locked, w.lockedLabel]);
 
 /** Asked by the graph's dialog of a checkout, move or delete git refused
  *  while the worktree at `where` has the branch (#512). */
@@ -760,6 +792,7 @@ describe("the desktop Worktrees view's host half", () => {
         label: "alpha",
         description: `desktop.worktree.current · main · ${REPO}`,
         locked: false,
+        lockedLabel: "",
         prunable: false,
         switchable: true,
         elsewhere: false,
@@ -772,6 +805,8 @@ describe("the desktop Worktrees view's host half", () => {
         current: false,
         description: `feature/x · ${LINKED}`,
         locked: true,
+        // Its badge, with the reason (#511).
+        lockedLabel: "desktop.worktree.lockedBecause|on a USB disk",
         switchable: true,
         tooltip: `${LINKED}\ndesktop.worktree.linked\nfeature/x\ndesktop.worktree.lockedBecause|on a USB disk`
       }),
@@ -915,6 +950,111 @@ describe("the desktop Worktrees view's host half", () => {
     expect(sent.at(-1)).toMatchObject({ worktrees: null, worktreesShown: false });
     expect(listings).toEqual([]);
     expect(await views.switchWorktree(LINKED)).toBe("refused");
+  });
+
+  describe("locking, unlocking and pruning (#511)", () => {
+    it("locks a linked worktree, then shows it locked with its reason; unlocks it, and the mark goes", async () => {
+      const { views, sent, worktreeChanges } = setUp({}, { worktrees: listed() });
+      await views.receive({ command: "sideViewReady" });
+      await listedState(sent);
+
+      await views.receive({ command: "sideViewWorktree", action: "lock", path: DETACHED });
+      expect(lockedRows(sent)?.[2]).toEqual([
+        DETACHED,
+        true,
+        "desktop.worktree.lockedBecause|asked"
+      ]);
+
+      await views.receive({ command: "sideViewWorktree", action: "unlock", path: DETACHED });
+      expect(lockedRows(sent)?.[2]).toEqual([DETACHED, false, ""]);
+      expect(worktreeChanges).toEqual([`lock ${DETACHED}`, `unlock ${DETACHED}`]);
+    });
+
+    it("locks the Tab's own worktree when it is a linked one", async () => {
+      const own = worktree(REPO, { branch: "main" });
+      const { views, sent, worktreeChanges } = setUp(
+        {},
+        { worktrees: [worktree("/repos/main", { branch: "trunk" }), own] }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await listedState(sent);
+
+      await views.receive({ command: "sideViewWorktree", action: "lock", path: REPO });
+
+      expect(worktreeChanges).toEqual([`lock ${REPO}`]);
+      expect(sent.at(-1)?.worktrees?.[1]).toMatchObject({ current: true, locked: true });
+    });
+
+    it("neither locks nor unlocks the main worktree, nor locks a locked one or unlocks one not locked", async () => {
+      const worktrees = listed();
+      // The main one locked, as a page could claim: still never unlocked.
+      worktrees[0].locked = true;
+      const { views, sent, worktreeChanges } = setUp({}, { worktrees });
+      await views.receive({ command: "sideViewReady" });
+      await listedState(sent);
+
+      await views.receive({ command: "sideViewWorktree", action: "lock", path: REPO });
+      await views.receive({ command: "sideViewWorktree", action: "unlock", path: REPO });
+      await views.receive({ command: "sideViewWorktree", action: "lock", path: LINKED });
+      await views.receive({ command: "sideViewWorktree", action: "unlock", path: DETACHED });
+      await views.receive({ command: "sideViewWorktree", action: "lock", path: "/somewhere" });
+
+      expect(worktreeChanges).toEqual([]);
+    });
+
+    it("prunes the prunable worktrees, then lists them gone; a locked one whose folder is gone stays", async () => {
+      const worktrees = listed();
+      const KEPT = "/repos/alpha-kept";
+      worktrees.push(worktree(KEPT, { branch: "kept", locked: true, lockedReason: null }));
+      const { views, sent, worktreeChanges } = setUp({}, { worktrees });
+      await views.receive({ command: "sideViewReady" });
+      await listedState(sent);
+
+      await views.receive({ command: "sideViewPruneWorktrees" });
+
+      expect(worktreeChanges).toEqual(["prune"]);
+      expect(sent.at(-1)?.worktrees?.map((w) => w.path)).toEqual([REPO, LINKED, DETACHED, KEPT]);
+    });
+
+    it("prunes nothing while none was listed prunable", async () => {
+      const { views, sent, worktreeChanges } = setUp(
+        {},
+        { worktrees: listed().filter((w) => !w.prunable) }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await listedState(sent);
+
+      await views.receive({ command: "sideViewPruneWorktrees" });
+
+      expect(worktreeChanges).toEqual([]);
+    });
+
+    it("does none of them in a standalone worktree Tab (#516)", async () => {
+      const { views, settled, worktreeChanges } = setUp(
+        {},
+        { standalone: true, worktrees: listed() }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await settled();
+
+      await views.receive({ command: "sideViewWorktree", action: "unlock", path: LINKED });
+      await views.receive({ command: "sideViewPruneWorktrees" });
+
+      expect(worktreeChanges).toEqual([]);
+    });
+
+    it("words Lock, Unlock, Prune and why the main worktree's are greyed out", async () => {
+      const { views, settled } = setUp({}, { worktrees: listed() });
+      await views.receive({ command: "sideViewReady" });
+      const { strings } = await settled();
+
+      expect(strings).toMatchObject({
+        lockWorktree: "desktop.sideView.lockWorktree",
+        unlockWorktree: "desktop.sideView.unlockWorktree",
+        mainWorktreeNotLocked: "desktop.worktree.mainNotLocked",
+        pruneWorktrees: "desktop.sideView.pruneWorktrees"
+      });
+    });
   });
 
   it("offers Remove on a linked worktree, saying why not on the main one, a locked one and one whose Tab waits for an answer (#510)", async () => {

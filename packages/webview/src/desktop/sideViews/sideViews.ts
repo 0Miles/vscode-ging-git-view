@@ -500,6 +500,7 @@ export function startSideViews(
     actions(stashView, [["refresh", svgIcons.refresh, strings.refresh]]);
     actions(worktreesView, [
       ["addWorktree", svgIcons.add, strings.addWorktree],
+      ["pruneWorktrees", svgIcons.trash, strings.pruneWorktrees],
       ["refresh", svgIcons.refresh, strings.refresh]
     ]);
   };
@@ -831,9 +832,11 @@ export function startSideViews(
       view.querySelector(".sideViewTitle")!.setAttribute("aria-expanded", String(open));
     });
     view.querySelector(".sideViewActions")!.addEventListener("click", (e) => {
-      const button = e.target instanceof Element ? e.target.closest<HTMLElement>("button") : null;
+      const button =
+        e.target instanceof Element ? e.target.closest<HTMLButtonElement>("button") : null;
       if (button === null || state === null) return;
       e.stopPropagation();
+      if (button.disabled) return;
       switch (button.dataset.action) {
         case "search":
           // A click's filter still waiting is written first: the search
@@ -849,6 +852,9 @@ export function startSideViews(
           break;
         case "addWorktree":
           post({ command: "sideViewAddWorktree", branch: null });
+          break;
+        case "pruneWorktrees":
+          post({ command: "sideViewPruneWorktrees" });
           break;
         case "more":
           // Only Branches and Remotes have More Actions, as in VS Code.

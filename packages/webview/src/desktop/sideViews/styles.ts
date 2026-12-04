@@ -69,6 +69,9 @@ body.sideViewResizing { cursor: col-resize; user-select: none; }
   border: 0; border-radius: 4px; background: transparent; color: var(--vscode-icon-foreground); cursor: pointer;
 }
 .sideViewActions button:hover { background-color: var(--vscode-toolbar-hoverBackground); }
+/* Prune Worktrees… while no worktree is prunable (#511). */
+.sideViewActions button:disabled { color: var(--vscode-disabledForeground); cursor: default; }
+.sideViewActions button:disabled:hover { background-color: transparent; }
 .sideViewActions svg { fill: currentColor; }
 .sideView:not(.open) .sideViewActions, .sideView:not(.open) .sideViewBody { display: none; }
 .sideViewBody { flex: 1 1 auto; min-height: 0; overflow: auto; outline: none; }

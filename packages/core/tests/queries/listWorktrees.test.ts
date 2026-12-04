@@ -149,6 +149,26 @@ describe("parseWorktreeList", () => {
     ]);
   });
 
+  it("reads a reason git C-quoted: its escapes undone, its octal bytes read as UTF-8 (#511)", () => {
+    // As git 2.51 prints them (`quote_c_style`): a reason with non-ASCII
+    // bytes, a double quote or a backslash comes quoted.
+    const stdout =
+      "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n" +
+      'worktree /zh\nHEAD bbb\nbranch refs/heads/zh\nlocked "\\346\\224\\276\\345\\234\\250\\345\\244\\226\\346\\216\\245\\347\\243\\201\\347\\242\\237\\344\\270\\212"\n\n' +
+      'worktree /q\nHEAD ccc\nbranch refs/heads/q\nlocked "say \\"hi\\" \\\\ there\\tnow"\n\n' +
+      'worktree /gone\nHEAD ddd\ndetached\nprunable "gitdir file points to \\"x\\""\n\n';
+
+    expect(
+      parseWorktreeList(stdout)
+        .slice(1)
+        .map((e) => [e.path, e.lockedReason, e.prunableReason])
+    ).toEqual([
+      ["/zh", "放在外接磁碟上", null],
+      ["/q", 'say "hi" \\ there\tnow', null],
+      ["/gone", null, 'gitdir file points to "x"']
+    ]);
+  });
+
   it("reads a bare main worktree followed by its linked worktrees", () => {
     const stdout =
       "worktree /srv/project.git\nbare\n\n" +
