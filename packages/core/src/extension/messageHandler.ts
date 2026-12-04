@@ -710,15 +710,26 @@ export function registerMessageHandlers(
 
   // --- Infrastructure handlers ---
 
+  /** The look at whether the current repo is still watched, while one is
+   *  under way: the graph's reloads meanwhile wait on it rather than each
+   *  starting the watcher again. */
+  let rewatching: Promise<void> | null = null;
   bridge.onMessage(
     "selectRepo",
     (msg) => {
       if (msg.repo === currentRepo) {
         // Its folder went away and came back, or the watch failed: watched
         // again, or changes made outside GING would refresh nothing (#523).
-        // A watcher still watching it is left as it is.
-        if (!watcher.isWatching(msg.repo)) watcher.start(msg.repo);
-        return;
+        // A watcher still watching it is left as it is. The graph sends this
+        // before every reload: nothing here touches the disk on this thread.
+        rewatching ??= (async (repo: string) => {
+          try {
+            if (!(await watcher.isWatching(repo)) && repo === currentRepo) watcher.start(repo);
+          } finally {
+            rewatching = null;
+          }
+        })(msg.repo);
+        return rewatching;
       }
       // A falsy path is not a selection, and it is the one input that fails
       // *quietly*: simple-git treats an empty `baseDir` as absent and falls

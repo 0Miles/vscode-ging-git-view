@@ -34,7 +34,7 @@ export class RepoFileWatcher {
 
   public isWatching(repo: string) {
     // VS Code's own watcher follows a folder that goes and comes back.
-    return this.fsWatcher !== null && this.repo === repo;
+    return Promise.resolve(this.fsWatcher !== null && this.repo === repo);
   }
 
   public stop() {

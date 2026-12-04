@@ -2,12 +2,28 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { createDesktopWatcher } from "@ging/desktop/ports/watcher";
 
 import { describeWatcherContract } from "@ging/core/tests/contracts/watcher";
 import { makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+
+/** The paths `fs.statSync` is made to fail for, each look at one recorded:
+ *  the watcher must not look at a folder on the main thread (#523 review),
+ *  where a network share that does not answer freezes every window. */
+const syncLooks = vi.hoisted(() => ({ refused: new Set<string>(), at: [] as string[] }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const statSync = ((p: fs.PathLike, ...rest: unknown[]) => {
+    if (syncLooks.refused.has(String(p))) {
+      syncLooks.at.push(String(p));
+      throw new Error(`statSync of ${String(p)}: the main thread must not wait on it`);
+    }
+    return (actual.statSync as (...args: unknown[]) => unknown)(p, ...rest);
+  }) as typeof actual.statSync;
+  return { ...actual, statSync, default: { ...actual, statSync } };
+});
 
 // The real watcher on real folders, with its two delays shortened so the
 // suite does not wait out the production ones.
@@ -97,35 +113,43 @@ describe("the desktop Watcher", () => {
     const s = subject();
     s.watcher.start(`${s.repo("a")}/no-such-folder`);
     expect(s.errors).toEqual([expect.stringContaining("no-such-folder")]);
-    expect(s.watcher.isWatching(`${s.repo("a")}/no-such-folder`)).toBe(false);
+    expect(await s.watcher.isWatching(`${s.repo("a")}/no-such-folder`)).toBe(false);
   });
 
-  it("watches nothing once stopped", () => {
+  it("watches nothing once stopped", async () => {
     const s = subject();
     const repo = s.repo("a");
     s.watcher.start(repo);
     s.watcher.stop();
-    expect(s.watcher.isWatching(repo)).toBe(false);
+    expect(await s.watcher.isWatching(repo)).toBe(false);
   });
 
   it("watches its folder no longer once it went away, nor once it came back (#523)", async () => {
     const s = subject();
     const repo = s.repo("a");
+    syncLooks.refused.add(repo);
+    onTestFinished(() => {
+      syncLooks.refused.clear();
+      syncLooks.at.length = 0;
+    });
     s.watcher.start(repo);
+    expect(await s.watcher.isWatching(repo)).toBe(true);
     // The folder away — a disk taken out — and another back at its path: the
     // disk mounted again.
     const away = `${repo}-away`;
     fs.renameSync(repo, away);
     onTestFinished(() => rmrf(away));
-    expect(s.watcher.isWatching(repo)).toBe(false);
+    expect(await s.watcher.isWatching(repo)).toBe(false);
     fs.cpSync(away, repo, { recursive: true });
-    expect(s.watcher.isWatching(repo)).toBe(false);
+    expect(await s.watcher.isWatching(repo)).toBe(false);
     await s.settle();
 
     // Started again, it watches the folder there now.
     const before = s.refreshes();
     s.watcher.start(repo);
-    expect(s.watcher.isWatching(repo)).toBe(true);
+    expect(await s.watcher.isWatching(repo)).toBe(true);
+    // Never once looked at on the main thread.
+    expect(syncLooks.at).toEqual([]);
     await s.write(repo, "f");
     await s.settle();
     expect(s.refreshes()).toBeGreaterThan(before);

@@ -53,16 +53,16 @@ export function describeWatcherContract(name: string, make: () => WatcherSubject
       expect(subject.refreshes()).toBeGreaterThan(0);
     });
 
-    it("says it watches the repository it was last started on, and no other", () => {
+    it("says it watches the repository it was last started on, and no other", async () => {
       const subject = make();
       const [a, b] = [subject.repo("a"), subject.repo("b")];
-      expect(subject.watcher.isWatching(a)).toBe(false);
+      expect(await subject.watcher.isWatching(a)).toBe(false);
       subject.watcher.start(a);
-      expect(subject.watcher.isWatching(a)).toBe(true);
-      expect(subject.watcher.isWatching(b)).toBe(false);
+      expect(await subject.watcher.isWatching(a)).toBe(true);
+      expect(await subject.watcher.isWatching(b)).toBe(false);
       subject.watcher.start(b);
-      expect(subject.watcher.isWatching(a)).toBe(false);
-      expect(subject.watcher.isWatching(b)).toBe(true);
+      expect(await subject.watcher.isWatching(a)).toBe(false);
+      expect(await subject.watcher.isWatching(b)).toBe(true);
     });
 
     it("never refreshes for a change made while muted, even once unmuted", async () => {

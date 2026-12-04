@@ -126,6 +126,18 @@ describe("selectRepo", () => {
     expect(h.calls).toEqual([]);
   });
 
+  it("starts its watcher once for reloads asking at the same time (#523)", async () => {
+    const h = harness();
+    await h.send({ command: "selectRepo", repo });
+    h.watcherStops();
+    h.calls.length = 0;
+    await Promise.all([
+      h.send({ command: "selectRepo", repo }),
+      h.send({ command: "selectRepo", repo })
+    ]);
+    expect(h.calls).toEqual([["watcher.start", repo]]);
+  });
+
   it("refuses an empty path", async () => {
     const h = harness();
     await h.send({ command: "selectRepo", repo: "" });

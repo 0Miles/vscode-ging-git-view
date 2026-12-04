@@ -333,7 +333,7 @@ export function fakePorts() {
         calls.push(["watcher.start", repo]);
         watching.repo = repo;
       },
-      isWatching: (repo) => watching.repo === repo,
+      isWatching: async (repo) => watching.repo === repo,
       mute: () => {
         calls.push(["mute"]);
         watching.muted = true;

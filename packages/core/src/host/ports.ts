@@ -309,8 +309,11 @@ export interface Watcher {
   /** Watch `repo` instead of whatever was watched before. */
   start(repo: string): void;
   /** Whether it watches `repo` now: started on it, and not stopped since —
-   *  by an error, or by the folder it watched going away (#523). */
-  isWatching(repo: string): boolean;
+   *  by an error, or by the folder it watched going away (#523). Asked on
+   *  every reload of the graph, so it never looks at the disk on the host's
+   *  own thread: a network share that does not answer would freeze it
+   *  (ADR-0027's #394 addendum). */
+  isWatching(repo: string): PromiseLike<boolean>;
   /** Ignore changes until `unmute` — GING's own git commands are about to make
    *  some, and their effect is reported by other means (ADR-0013). */
   mute(): void;

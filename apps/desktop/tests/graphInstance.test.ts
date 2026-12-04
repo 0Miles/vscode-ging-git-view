@@ -52,6 +52,23 @@ vi.mock("@ging/core/extension/stashWatch", async (importOriginal) => {
   };
 });
 
+/** The paths `fs.statSync` is made to fail for, each look at one recorded:
+ *  a selectRepo of the current repository must not look at its folder on the
+ *  main thread (#523 review), where a network share that does not answer
+ *  freezes every window. */
+const syncLooks = vi.hoisted(() => ({ refused: new Set<string>(), at: [] as string[] }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const statSync = ((p: fs.PathLike, ...rest: unknown[]) => {
+    if (syncLooks.refused.has(String(p))) {
+      syncLooks.at.push(String(p));
+      throw new Error(`statSync of ${String(p)}: the main thread must not wait on it`);
+    }
+    return (actual.statSync as (...args: unknown[]) => unknown)(p, ...rest);
+  }) as typeof actual.statSync;
+  return { ...actual, statSync, default: { ...actual, statSync } };
+});
+
 /** Git paths that answer as set here instead of running a git: one that
  *  cannot start, or one that ran and failed, the way no real git on the test
  *  machine can be made to on cue (#523). Every other git path runs git. */
@@ -542,6 +559,15 @@ describe("a graph instance", () => {
     const repo = repos[0];
     const page = open(repo);
     await page.receive({ command: "selectRepo", repo });
+    // From here on, a look at its folder on the main thread fails, and is
+    // seen.
+    syncLooks.refused.add(repo);
+    onTestFinished(() => {
+      syncLooks.refused.clear();
+      syncLooks.at.length = 0;
+    });
+    // Selected again while still watched: nothing to do, and no look.
+    await page.receive({ command: "selectRepo", repo });
     // The folder away — a disk taken out — and another back at its path: the
     // disk mounted again.
     const away = `${repo}-away`;
@@ -552,6 +578,7 @@ describe("a graph instance", () => {
     await new Promise((resolve) => setTimeout(resolve, 1500));
 
     await page.receive({ command: "selectRepo", repo });
+    expect(syncLooks.at).toEqual([]);
     const before = sentOf(page.posted, "refresh").length;
     git(["commit", "-q", "--allow-empty", "-m", "outside"], repo);
 
