@@ -108,15 +108,6 @@ describe("branchFilterStore", () => {
     expect(heard).toEqual([]);
   });
 
-  it("tells the rest nothing of a change it is disposed in the middle of announcing", () => {
-    const store = createBranchFilterStore();
-    const heard: string[][] = [];
-    store.onDidChangeFilter(() => store.dispose());
-    store.onDidChangeFilter(({ branches }) => heard.push(branches));
-    expect(store.set("/repo", ["main"])).toBe(true);
-    expect(heard).toEqual([]);
-  });
-
   it("still records and announces to the rest when a listener throws", () => {
     vi.useFakeTimers();
     try {

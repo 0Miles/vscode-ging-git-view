@@ -13,7 +13,7 @@ import {
   unstageFiles
 } from "@ging/core/backend/actions/workingTree";
 
-import { git, makeRepo, makeTempDir, out, rawOut, rmrf } from "@ging/core/tests/helpers";
+import { git, makeRepo, makeTempDir, rmrf } from "@ging/core/tests/helpers";
 
 const cleanUp: string[] = [];
 afterEach(() => {
@@ -26,8 +26,10 @@ function repo(): string {
   return dir;
 }
 
+const out = (dir: string, ...args: string[]) =>
+  cp.execFileSync("git", args, { cwd: dir }).toString();
 /** `git status --short`, one line per file. */
-const short = (dir: string) => rawOut(dir, "status", "--short", "--untracked-files=all").trimEnd();
+const short = (dir: string) => out(dir, "status", "--short", "--untracked-files=all").trimEnd();
 
 describe("stageFiles", () => {
   it("stages a changed, a new and a deleted file whole, and nothing else", async () => {
@@ -61,7 +63,7 @@ describe("stageFiles", () => {
 
     await stageFiles(simpleGit(r), names);
 
-    expect(out(r, "diff", "--cached", "--name-only").split("\n")).toHaveLength(700);
+    expect(out(r, "diff", "--cached", "--name-only").trim().split("\n")).toHaveLength(700);
   });
 
   it("stages nothing for no paths", async () => {
@@ -156,7 +158,7 @@ describe("during a merge stopped on a conflict", () => {
     return r;
   }
   const mergeHead = (r: string) => fs.existsSync(path.join(r, ".git", "MERGE_HEAD"));
-  const unmerged = (r: string) => out(r, "ls-files", "-u");
+  const unmerged = (r: string) => out(r, "ls-files", "-u").trim();
 
   it("Stage All and Unstage All, conflicted file named too, leave the merge and its conflict as they were", async () => {
     const r = conflictedMerge();
@@ -188,7 +190,7 @@ describe("during a merge stopped on a conflict", () => {
     expect(mergeHead(r)).toBe(true);
     // h, named but in no conflict, is left unstaged.
     expect(short(r)).toBe(["M  f", "A  g", " M h"].join("\n"));
-    expect(rawOut(r, "show", ":f")).toBe("resolved by hand");
+    expect(out(r, "show", ":f")).toBe("resolved by hand");
   });
 
   it("resolveFiles stages a deletion when that is how the user resolved a file one side deleted", async () => {
@@ -262,8 +264,8 @@ describe("commitChanges", () => {
 
     await commitChanges(simpleGit(r), { message });
 
-    expect(rawOut(r, "log", "-1", "--format=%B").trimEnd()).toBe(message);
-    expect(out(r, "show", "--name-only", "--format=", "HEAD")).toBe("f");
+    expect(out(r, "log", "-1", "--format=%B").trimEnd()).toBe(message);
+    expect(out(r, "show", "--name-only", "--format=", "HEAD").trim()).toBe("f");
     expect(short(r)).toBe("?? left");
   });
 
@@ -291,7 +293,7 @@ describe("commitChanges", () => {
 
     await commitChanges(simpleGit(r), { message: "First" });
 
-    expect(out(r, "log", "--format=%s")).toBe("First");
+    expect(out(r, "log", "--format=%s").trim()).toBe("First");
   });
 
   it("lands in a clone of a bare repository, one commit ahead of it", async () => {
@@ -310,7 +312,7 @@ describe("commitChanges", () => {
 
     await commitChanges(simpleGit(clone), { message: "From the clone" });
 
-    expect(out(clone, "rev-list", "--count", "origin/main..HEAD")).toBe("1");
+    expect(out(clone, "rev-list", "--count", "origin/main..HEAD").trim()).toBe("1");
   });
 
   describe("signing", () => {
@@ -328,7 +330,7 @@ describe("commitChanges", () => {
       return r;
     }
     const signed = (r: string) =>
-      rawOut(r, "cat-file", "commit", "HEAD").includes("-----BEGIN SSH SIGNATURE-----");
+      out(r, "cat-file", "commit", "HEAD").includes("-----BEGIN SSH SIGNATURE-----");
 
     it("signs with -S when signCommits is true", async () => {
       const r = signingRepo();

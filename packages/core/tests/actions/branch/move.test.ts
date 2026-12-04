@@ -1,3 +1,4 @@
+import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { moveBranch } from "@ging/core/backend/actions/branch";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
 
-import { git, makeRepo, out, rmrf } from "@ging/core/tests/helpers";
+import { git, makeRepo, rmrf } from "@ging/core/tests/helpers";
 
 // Dragging a branch label onto a commit (#208). Which git command moves it is
 // the host's call, read off HEAD at the moment it runs: `reset --keep` for the
@@ -18,7 +19,8 @@ let repo: string;
 let base: string;
 let tip: string;
 
-const rev = (ref: string) => out(repo, "rev-parse", ref);
+const gitOut = (...args: string[]) => cp.execFileSync("git", args, { cwd: repo }).toString().trim();
+const rev = (ref: string) => gitOut("rev-parse", ref);
 const read = (file: string) => fs.readFileSync(path.join(repo, file), "utf8");
 
 beforeAll(() => {
@@ -44,7 +46,7 @@ describe("moveBranch on a branch that is not checked out", () => {
 
     expect(rev("side")).toBe(tip);
     expect(rev("HEAD")).toBe(tip);
-    expect(out(repo, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+    expect(gitOut("symbolic-ref", "HEAD")).toBe("refs/heads/main");
     expect(read("f")).toBe("tip");
   });
 

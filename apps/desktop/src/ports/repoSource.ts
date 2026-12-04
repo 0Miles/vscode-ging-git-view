@@ -11,7 +11,6 @@ import {
   REPO_EXISTENCE_CHECKS_AT_ONCE,
   sortRepos
 } from "@ging/core/backend/utils/repoPath";
-import { createListeners } from "@ging/core/extension/listeners";
 import type { ExtensionState } from "@ging/core/extensionState";
 import type { RepoSource } from "@ging/core/host/ports";
 import type { GitRepoSet, GitRepoState } from "@ging/shared/types";
@@ -30,14 +29,17 @@ export function createDesktopRepoSource(
   { gitPath }: { gitPath: () => string }
 ): DesktopRepoSource {
   let repos = extensionState.getRepos();
-  const listeners = createListeners<GitRepoSet>();
+  const listeners = new Set<(repos: GitRepoSet) => void>();
 
   const getRepos = () => sortRepos(repos);
   const write = (next: GitRepoSet) => {
     repos = next;
     extensionState.saveRepos(repos);
   };
-  const broadcast = () => listeners.fire(getRepos());
+  const broadcast = () => {
+    const set = getRepos();
+    for (const listener of listeners) listener(set);
+  };
   const without = (gone: readonly string[]) =>
     Object.fromEntries(Object.entries(repos).filter(([repo]) => !gone.includes(repo)));
 
@@ -73,6 +75,9 @@ export function createDesktopRepoSource(
       write({ ...repos, [repo]: shared === null ? fresh : applyExternalConfig(shared, fresh) });
       broadcast();
     },
-    onDidChangeRepos: (listener) => listeners.add(listener)
+    onDidChangeRepos: (listener) => {
+      listeners.add(listener);
+      return { dispose: () => listeners.delete(listener) };
+    }
   };
 }

@@ -4,7 +4,6 @@
  * Tab and the next launch open with it. Neither is a repository's — a width
  * per repository is nothing anyone would miss. */
 
-import { createListeners } from "@ging/core/extension/listeners";
 import type { StateStore } from "@ging/core/host/ports";
 import {
   clampSideViewWidth,
@@ -27,7 +26,7 @@ export type SideViewLayoutStore = {
 };
 
 export function createSideViewLayoutStore(store: StateStore): SideViewLayoutStore {
-  const listeners = createListeners<SideViewLayout>();
+  const listeners = new Set<(layout: SideViewLayout) => void>();
 
   const get = (): SideViewLayout => {
     const width = store.get<unknown>(WIDTH_KEY, undefined);
@@ -55,13 +54,16 @@ export function createSideViewLayoutStore(store: StateStore): SideViewLayoutStor
     void store.update(key, value);
     const after = get();
     if (after.width === before.width && after.shown === before.shown) return;
-    listeners.fire(after);
+    for (const listener of listeners) listener(after);
   };
 
   return {
     get,
     setWidth: (width) => write(WIDTH_KEY, "width", clampSideViewWidth(width)),
     setShown: (shown) => write(SHOWN_KEY, "shown", shown),
-    onDidChange: (listener) => listeners.add(listener)
+    onDidChange: (listener) => {
+      listeners.add(listener);
+      return { dispose: () => void listeners.delete(listener) };
+    }
   };
 }

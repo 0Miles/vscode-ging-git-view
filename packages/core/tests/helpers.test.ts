@@ -1,18 +1,8 @@
 import * as cp from "node:child_process";
-import * as fs from "node:fs";
-import * as path from "node:path";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import {
-  copyRepo,
-  makeMergeConflict,
-  makeRepo,
-  out,
-  rawOut,
-  rmrf,
-  toRepoPath
-} from "@ging/core/tests/helpers";
+import { copyRepo, makeRepo, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -118,42 +108,5 @@ describe("copyRepo", () => {
     vi.mocked(cp.execFileSync).mockClear();
     repo = copyRepo(seed);
     expect(vi.mocked(cp.execFileSync).mock.calls.length).toBe(1);
-  });
-});
-
-describe("out and rawOut", () => {
-  let repo: string | undefined;
-
-  afterEach(() => {
-    if (repo) rmrf(repo);
-    repo = undefined;
-  });
-
-  it("print what git printed in the repo given, trimmed by out and exactly by rawOut", () => {
-    repo = makeRepo();
-    fs.writeFileSync(path.join(repo, "f"), "changed");
-    // A tracked file changed and not staged: " M f", the leading space git's.
-    expect(rawOut(repo, "status", "--porcelain")).toBe(" M f\n");
-    expect(out(repo, "status", "--porcelain")).toBe("M f");
-    expect(out(repo, "branch", "--show-current")).toBe("main");
-  });
-});
-
-describe("makeMergeConflict", () => {
-  let repo: string | undefined;
-
-  afterEach(() => {
-    if (repo) rmrf(repo);
-    repo = undefined;
-  });
-
-  it("leaves a merge in progress with every name given unmerged at stages 1, 2 and 3", () => {
-    repo = makeMergeConflict(["a.txt", "b.txt"]);
-    expect(fs.existsSync(path.join(repo, ".git", "MERGE_HEAD"))).toBe(true);
-    const stages = rawOut(repo, "ls-files", "-u")
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => line.split(/\s+/).slice(2).join(" "));
-    expect(stages).toEqual(["1 a.txt", "2 a.txt", "3 a.txt", "1 b.txt", "2 b.txt", "3 b.txt"]);
   });
 });
