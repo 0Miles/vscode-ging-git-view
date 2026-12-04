@@ -26,15 +26,18 @@ export function createBuiltinRepoMirror(
       if (addAll(openRepoPaths())) repoManager.sendRepos();
     },
     /**
-     * Add back the open repositories that are still on disk, once the
-     * workspace watcher has removed repositories: built-in git reports no
-     * change for them, so the mirror alone would not (#521). One gone from the
-     * disk stays out, though built-in git may not have closed it yet. Returns
-     * whether any was added; broadcasting is the caller's, with its removal.
+     * Add back the open repositories that are still repositories on disk, once
+     * the workspace watcher has removed repositories: built-in git reports no
+     * change for them, so the mirror alone would not (#521). One whose folder
+     * or `.git` entry is gone stays out, though built-in git may not have
+     * closed it yet: the mirror never removes, so it would stay for good.
+     * Returns whether any was added; broadcasting is the caller's, with its
+     * removal.
      */
     async restore(): Promise<boolean> {
       const open = openRepoPaths();
-      const present = await Promise.all(open.map((repo) => doesPathExist(repo)));
+      // A `.git` folder, or the gitlink file of a worktree or submodule.
+      const present = await Promise.all(open.map((repo) => doesPathExist(repo + "/.git")));
       return addAll(open.filter((_, i) => present[i]));
     }
   };

@@ -53,14 +53,17 @@ function makeWatcher(
   restoreOpenRepos: () => Promise<boolean> = async () => false,
   folders = ["/ws"]
 ) {
-  const created: ((uri: { fsPath: string }) => void)[] = [];
+  type Handler = (uri: { fsPath: string }) => void;
+  const created: Handler[] = [];
+  const changed: Handler[] = [];
+  const deleted: Handler[] = [];
   let folderChange: ((e: FolderChangeEvent) => void) | null = null;
   const workspace = {
     workspaceFolders: folders.map(folder),
     createFileSystemWatcher: () => ({
-      onDidCreate: (h: (uri: { fsPath: string }) => void) => created.push(h),
-      onDidChange: () => {},
-      onDidDelete: () => {},
+      onDidCreate: (h: Handler) => created.push(h),
+      onDidChange: (h: Handler) => changed.push(h),
+      onDidDelete: (h: Handler) => deleted.push(h),
       dispose: () => {}
     }),
     onDidChangeWorkspaceFolders: (h: (e: FolderChangeEvent) => void) => {
@@ -80,6 +83,8 @@ function makeWatcher(
   return {
     watcher,
     create: (fsPath: string) => created[0]({ fsPath }),
+    change: (fsPath: string) => changed[0]({ fsPath }),
+    delete: (fsPath: string) => deleted[0]({ fsPath }),
     addFolder: (fsPath: string) => folderChange!({ added: [folder(fsPath)], removed: [] }),
     removeFolder: (fsPath: string) => folderChange!({ added: [], removed: [folder(fsPath)] })
   };
@@ -203,6 +208,49 @@ describe("workspace watcher removing a repo the built-in git has open", () => {
     watcher.dispose();
 
     expect(managed.known()).toEqual([toRepoPath(repo)]);
+  });
+
+  it("puts it back after a delete event for it", async () => {
+    const managed = makeManager();
+    const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(repo)]);
+    mirror.mirror();
+    const watched = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
+    watched.delete(toRepoPath(repo));
+    await watched.watcher.flushPending();
+    watched.watcher.dispose();
+
+    expect(managed.known()).toEqual([toRepoPath(repo)]);
+  });
+
+  it("puts it back under the spelling built-in git has open, once the known one is gone", async () => {
+    const managed = makeManager();
+    const goneLink = path.join(parent, "gone-link");
+    fs.symlinkSync(repo, goneLink, "junction");
+    expect(managed.manager.addRepo(toRepoPath(goneLink))).toBe(true);
+    fs.unlinkSync(goneLink); // the link only, not the repo it points to
+    const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(repo)]);
+    const watched = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
+    watched.change(toRepoPath(goneLink));
+    await watched.watcher.flushPending();
+    watched.watcher.dispose();
+
+    expect(managed.known()).toEqual([toRepoPath(repo)]);
+  });
+
+  it("does not put back a folder that is no longer a repository", async () => {
+    // As after `rm -rf <repo>/.git`, before built-in git closes it.
+    const managed = makeManager();
+    const former = path.join(parent, "former-repo");
+    fs.mkdirSync(former);
+    const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(former)]);
+    mirror.mirror();
+    expect(managed.known()).toEqual([toRepoPath(former)]);
+    const watched = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
+    watched.delete(toRepoPath(former));
+    await watched.watcher.flushPending();
+    watched.watcher.dispose();
+
+    expect(managed.known()).toEqual([]);
   });
 
   it("does not put back one that is gone from the disk", async () => {
