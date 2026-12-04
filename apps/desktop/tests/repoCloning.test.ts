@@ -51,6 +51,8 @@ function make(answers: Answers = {}) {
   /** What reached core and the Tabs, in order. */
   const events: string[] = [];
   const removed: [string, string][] = [];
+  /** Whether the clone said it was busy as core and the Tabs were reached. */
+  const busyAt: [string, boolean][] = [];
   const clones: Pending[] = [];
   const routes = { made: 0, disposed: 0 };
   let changes = 0;
@@ -93,6 +95,7 @@ function make(answers: Answers = {}) {
       hasCredentials: (url) => /\/\/[^@/]*@/.test(url),
       removeCredentials: async (repo, url) => {
         events.push("remove");
+        busyAt.push(["remove", cloning.busy()]);
         removed.push([repo, url]);
         return answers.removes ?? true;
       },
@@ -112,6 +115,7 @@ function make(answers: Answers = {}) {
     },
     openRepo: (repo) => {
       events.push("open");
+      busyAt.push(["open", cloning.busy()]);
       opened.push(repo);
     },
     onChange: () => {
@@ -127,6 +131,7 @@ function make(answers: Answers = {}) {
     warned,
     events,
     removed,
+    busyAt,
     clones,
     routes,
     changes: () => changes,
@@ -386,6 +391,22 @@ describe("Clone Repository of a URL with credentials in it (#471)", () => {
     expect(h.opened).toEqual(["/work/app"]);
     expect(h.warned).toEqual([]);
     expectNoToken(h);
+  });
+
+  it("stays busy while it takes the credentials out, and until it opens the Tab, so nothing takes its new tab meanwhile", async () => {
+    const h = make({ url: URL_WITH_TOKEN, credentials: STRIP });
+
+    const done = h.cloning.clone();
+    (await started(h)).settle({ repo: "/work/app" });
+    await done;
+
+    // Idle as it hands the repository to the Tabs: its own new tab is the
+    // one that becomes the repository's Tab (tabWindow.ts).
+    expect(h.busyAt).toEqual([
+      ["remove", true],
+      ["open", false]
+    ]);
+    expect(h.cloning.busy()).toBe(false);
   });
 
   it("clones as before when asked to keep them, and asks nothing more", async () => {
