@@ -101,13 +101,19 @@ function subject() {
     expect(settingsWindow.deliver(page, message)).toBe(true);
     await Promise.all(handling);
   };
-  return { settings, config, l10n, settingsWindow, windows, told, errors, post };
+  /** Open the settings window, and its page say it listens, as it does once
+   *  loaded (#524). */
+  const open = async () => {
+    settingsWindow.open();
+    await post({ command: "settingsPageReady" });
+  };
+  return { settings, config, l10n, settingsWindow, windows, told, errors, post, open };
 }
 
 describe("a setting written elsewhere, while the settings window is open", () => {
   it("is pushed to the page with the value the app holds now, and no error", async () => {
     const s = subject();
-    s.settingsWindow.open();
+    await s.open();
 
     await s.config.update(PROVIDERS, PROVIDER);
 
@@ -117,9 +123,22 @@ describe("a setting written elsewhere, while the settings window is open", () =>
     ]);
   });
 
-  it("pushes nothing when the write is refused", async () => {
+  it("is pushed once the page listens, when it lands while the page loads (#524)", async () => {
     const s = subject();
     s.settingsWindow.open();
+
+    await s.config.update(PROVIDERS, PROVIDER);
+    expect(s.windows[0].sent).toEqual([]);
+    await s.post({ command: "settingsPageReady" });
+
+    expect(s.windows[0].sent).toEqual([
+      { command: "settingUpdated", key: PROVIDERS, value: PROVIDER, error: null }
+    ]);
+  });
+
+  it("pushes nothing when the write is refused", async () => {
+    const s = subject();
+    await s.open();
 
     await expect(s.config.update(PROVIDERS, "not a list")).rejects.toBeInstanceOf(SettingRefused);
 
@@ -165,7 +184,7 @@ describe("each graph instance, told of a setting written", () => {
 
   it("once per write the settings page makes, not twice", async () => {
     const s = subject();
-    s.settingsWindow.open();
+    await s.open();
 
     await s.post({ command: "updateSetting", key: "ging-git-view.show.tags", value: false });
 
@@ -174,7 +193,7 @@ describe("each graph instance, told of a setting written", () => {
 
   it("not at all for a write the settings page made that failed", async () => {
     const s = subject();
-    s.settingsWindow.open();
+    await s.open();
 
     await s.post({ command: "updateSetting", key: "ging-git-view.graph.edgeStyle", value: "wavy" });
 
@@ -183,25 +202,25 @@ describe("each graph instance, told of a setting written", () => {
 });
 
 describe("the settings page's own write", () => {
-  it("is answered as before, with the new value and no error", async () => {
+  it("is answered once, with the new value and no error (#524)", async () => {
     const s = subject();
-    s.settingsWindow.open();
+    await s.open();
 
     await s.post({ command: "updateSetting", key: "ging-git-view.show.tags", value: false });
 
-    // Its reply, after the push every write makes — the same message.
+    // The push every write makes is its answer; nothing else repeats it.
     const answer = {
       command: "settingUpdated",
       key: "ging-git-view.show.tags",
       value: false,
       error: null
     };
-    expect(s.windows[0].sent).toEqual([answer, answer]);
+    expect(s.windows[0].sent).toEqual([answer]);
   });
 
   it("that failed is answered with why, to that page only, and nothing more is pushed", async () => {
     const s = subject();
-    s.settingsWindow.open();
+    await s.open();
 
     await s.post({ command: "updateSetting", key: "ging-git-view.graph.edgeStyle", value: "wavy" });
 
@@ -219,7 +238,7 @@ describe("the settings page's own write", () => {
 describe("following setting writes", () => {
   it("stops once disposed", async () => {
     const s = subject();
-    s.settingsWindow.open();
+    await s.open();
     const told: string[] = [];
     const extra = tellOfSettingWrites({
       settings: s.settings,

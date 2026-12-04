@@ -61,14 +61,21 @@ export type SettingsPageState = {
  *  for it. In one already open, it sends `revealSetting` instead. */
 export const SETTING_PARAM = "setting";
 
+/** The settings page's word that its `message` listener is up: what the host
+ *  sends before then is lost, so it holds it until this comes (#524). */
+export const SETTINGS_PAGE_READY = "settingsPageReady";
+
 /** What the settings page asks of the desktop host. */
 export type SettingsRequest =
+  | { command: typeof SETTINGS_PAGE_READY }
   | { command: "updateSetting"; key: string; value: unknown }
   | { command: "setTheme"; theme: ThemeChoice };
 
-/** What the desktop host answers an `updateSetting` with: the value the app
- *  holds for `key` now, and `error` — why it was not saved — or null when it
- *  was. A refused value leaves the old one, which the page goes back to. */
+/** The value the app holds for `key` now, and `error` — why it was not saved —
+ *  or null when it was. The host sends it for every write that lands, the
+ *  page's own included, and answers the page's `updateSetting` with it only
+ *  when the write failed (#524). A refused value leaves the old one, which the
+ *  page goes back to. */
 export type SettingsResponse = {
   command: "settingUpdated";
   key: string;

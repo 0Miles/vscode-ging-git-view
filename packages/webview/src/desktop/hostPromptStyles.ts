@@ -112,7 +112,8 @@ export const HOST_PROMPT_STYLES = `
   font-size: 0.85em;
   cursor: default;
 }
-#hostPrompt .hostPromptGroup:first-child {
+/* The first heading that shows, whatever the filter hid above it (#535). */
+#hostPrompt .hostPromptGroup.firstShown {
   margin-top: 0;
   border-top: 0;
 }
