@@ -95,6 +95,28 @@ describe("AskpassManager", () => {
     expect(asked[0].password).toBe(false);
   });
 
+  // Masking goes by what the prompt asks, not by the URL in its quotes.
+  it.each([
+    "Username for 'https://password-vault.example.com': ",
+    "Username for 'https://PIN.example.com': "
+  ])("does not mask a username prompt whose URL says password or PIN: %s", async (request) => {
+    const { asked, handle } = start(async () => "me");
+    await ask(handle, { request, host: "" });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ placeholder: request, password: false });
+  });
+
+  it.each([
+    "Password for 'https://u@host': ",
+    "Enter passphrase for key '/home/u/.ssh/id_ed25519': ",
+    "Enter PIN for 'tok': "
+  ])("still masks a prompt that asks for a secret: %s", async (request) => {
+    const { asked, handle } = start(async () => "s3cret");
+    await ask(handle, { request, host: "" });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ placeholder: request, password: true });
+  });
+
   it("answers a cancelled prompt with an empty string", async () => {
     const { handle } = start(async () => undefined);
     const res = await ask(handle, { request: "Username for 'https://host':", host: "host" });
