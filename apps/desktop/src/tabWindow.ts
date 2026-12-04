@@ -260,8 +260,23 @@ export function createTabWindow<V, P extends TabPageLike>(
   /** Opens, switches and restores, one after another: each decides on the
    *  Tabs as the one before it left them. */
   let queue: Promise<unknown> = Promise.resolve();
+  /** For each open from a new tab waiting its turn, the Tab in front as
+   *  things stand for it: the one in front when it was asked, or where an
+   *  earlier step in turn moved the focus since (#502). */
+  const waitingOpens = new Set<{ inFront: number | null }>();
+  const focusedId = () => tabs.focused()?.id ?? null;
   const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = queue.then(work);
+    const run = queue.then(async () => {
+      const before = focusedId();
+      try {
+        return await work();
+      } finally {
+        // A step that moved the focus moved it for the opens after it, not
+        // the user: they go by where it left it.
+        const after = focusedId();
+        if (after !== before) for (const open of waitingOpens) open.inFront = after;
+      }
+    });
     queue = run.catch(() => {});
     return run;
   };
@@ -369,10 +384,12 @@ export function createTabWindow<V, P extends TabPageLike>(
 
   const openRepo = (worktree: string, { into }: { into?: number } = {}) => {
     if (into !== undefined) openingInto.add(into);
-    /** The Tab in front when it was asked for: another there once it
-     *  settles, the user has moved on (#502). */
-    const askedWith = tabs.focused()?.id ?? null;
+    /** The Tab in front when it was asked for, as earlier steps in turn left
+     *  it: another there once it settles, the user has moved on (#502). */
+    const asked = { inFront: focusedId() };
+    waitingOpens.add(asked);
     const settled = inTurn(async () => {
+      waitingOpens.delete(asked);
       const { key, repository, identified } = await identityOf(worktree);
       // The window went while git was asked (a launch forwarded as the app
       // quits): no Tab opens, and the list stays as the next session gets it.
@@ -395,7 +412,7 @@ export function createTabWindow<V, P extends TabPageLike>(
         null;
       /** The new tab it was asked from, while it is still one. */
       const blank = newTabOf(into);
-      const movedOn = () => blank !== null && (tabs.focused()?.id ?? null) !== askedWith;
+      const movedOn = () => blank !== null && focusedId() !== asked.inFront;
       if (existing !== null) {
         if (identified && !existing.content.identified && tabs.rekey(existing.id, key)) {
           existing.content.identified = true;

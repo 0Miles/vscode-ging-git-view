@@ -760,6 +760,37 @@ describe("new tabs", () => {
     ]);
   });
 
+  it("bring forward the repository opened from a new tab when only an earlier open moved the focus meanwhile (#502)", async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const gate = { holding: false };
+    const { folder, session } = setUp(async (target) => {
+      if (gate.holding) await held;
+      return folderIdentity(target);
+    });
+    const [x, a, b] = [folder(), folder(), folder()];
+    const { window, shown } = session();
+    await window.openRepo(x);
+
+    gate.holding = true;
+    // Open Recent a with x's Tab in front: no new tab to open it into.
+    const openingA = window.openRepo(a);
+    // New Tab, then Open Recent b from it, while git is still asked about a.
+    const blank = window.emptyNewTab();
+    const openingB = window.openRepo(b, { into: blank.id });
+    answer();
+    await Promise.all([openingA, openingB]);
+
+    // a's open moved the focus, not the user: b, asked last, is in front.
+    expect(shown()).toEqual([
+      { repo: x, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: true },
+      { repo: a, page: "graph", focused: false }
+    ]);
+  });
+
   it("open a repository in a Tab of its own when the new tab it was asked from has closed", async () => {
     const { folder, session } = setUp();
     const [a, b] = [folder(), folder()];
