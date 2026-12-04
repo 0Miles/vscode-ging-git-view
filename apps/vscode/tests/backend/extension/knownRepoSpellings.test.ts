@@ -1,0 +1,269 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { ExtensionState } from "@ging/core/extensionState";
+import { GitRepoSet } from "@ging/shared/types";
+import { Config } from "@ging/vscode/config";
+import { createBuiltinRepoMirror } from "@ging/vscode/extension/builtinRepoMirror";
+import { createRepoManager } from "@ging/vscode/extension/repoManager";
+import { createRepoSearch } from "@ging/vscode/extension/workspaceSearch";
+import { createRepoWatcher } from "@ging/vscode/extension/workspaceWatcher";
+import { StatusBarItem } from "@ging/vscode/statusBarItem";
+
+import { makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+
+// Every way a repository joins the known set goes through one check, so a
+// second spelling of a repository already known is never added (#521): the
+// built-in git mirror, the workspace search, and the workspace watcher's new
+// folders and workspace folder changes. Real repositories on disk, since only
+// the OS can tell two spellings apart; `vscode` itself is not needed.
+vi.mock("vscode", () => ({ workspace: {} }));
+
+type FolderChangeEvent = {
+  added: { uri: { fsPath: string } }[];
+  removed: { uri: { fsPath: string } }[];
+};
+
+/** The manager the extension builds, over an in-memory store. */
+function makeManager() {
+  const store = { repos: {} as GitRepoSet };
+  const extensionState = {
+    getRepos: () => store.repos,
+    saveRepos: (r: GitRepoSet) => {
+      store.repos = r;
+    }
+  };
+  const config = { gitPath: () => "git", maxDepthOfRepoSearch: () => 0 };
+  const manager = createRepoManager(
+    extensionState as unknown as ExtensionState,
+    { setNumRepos: () => {} } as unknown as StatusBarItem,
+    config as unknown as Config
+  );
+  return { manager, config: config as unknown as Config, known: () => Object.keys(store.repos) };
+}
+
+const folder = (fsPath: string) => ({ uri: { fsPath } });
+
+/** A watcher over the workspace `folders`, whose events the test fires and
+ *  then flushes. */
+function makeWatcher(
+  { manager, config }: ReturnType<typeof makeManager>,
+  restoreOpenRepos: () => Promise<boolean> = async () => false,
+  folders = ["/ws"]
+) {
+  type Handler = (uri: { fsPath: string }) => void;
+  const created: Handler[] = [];
+  const changed: Handler[] = [];
+  const deleted: Handler[] = [];
+  let folderChange: ((e: FolderChangeEvent) => void) | null = null;
+  const workspace = {
+    workspaceFolders: folders.map(folder),
+    createFileSystemWatcher: () => ({
+      onDidCreate: (h: Handler) => created.push(h),
+      onDidChange: (h: Handler) => changed.push(h),
+      onDidDelete: (h: Handler) => deleted.push(h),
+      dispose: () => {}
+    }),
+    onDidChangeWorkspaceFolders: (h: (e: FolderChangeEvent) => void) => {
+      folderChange = h;
+      return { dispose: () => {} };
+    }
+  };
+  const watcher = createRepoWatcher(
+    manager,
+    config,
+    createRepoSearch(manager, config),
+    restoreOpenRepos,
+    workspace as unknown as Parameters<typeof createRepoWatcher>[4],
+    60_000 // never fires: the batches run when the test flushes them
+  );
+  watcher.startWatching();
+  return {
+    watcher,
+    create: (fsPath: string) => created[0]({ fsPath }),
+    change: (fsPath: string) => changed[0]({ fsPath }),
+    delete: (fsPath: string) => deleted[0]({ fsPath }),
+    addFolder: (fsPath: string) => folderChange!({ added: [folder(fsPath)], removed: [] }),
+    removeFolder: (fsPath: string) => folderChange!({ added: [], removed: [folder(fsPath)] })
+  };
+}
+
+let parent: string;
+let repo: string;
+let link: string;
+
+beforeAll(() => {
+  parent = makeTempDir("ging known spellings ");
+  const made = makeRepo();
+  repo = path.join(parent, "repo");
+  fs.renameSync(made, repo);
+  link = path.join(parent, "link");
+  fs.symlinkSync(repo, link, "junction");
+});
+
+afterAll(() => {
+  if (parent) rmrf(parent);
+});
+
+/** The second spellings of `repo` (spelled A): a link to it, and on Windows
+ *  the same path in another letter case. */
+const spellings: { name: string; of: () => string; only?: NodeJS.Platform }[] = [
+  { name: "a junction or symlink", of: () => toRepoPath(link) },
+  { name: "another letter case", of: () => toRepoPath(repo).toUpperCase(), only: "win32" }
+];
+
+describe.each(spellings)("a repo known as spelled A, then reached through $name", (spelling) => {
+  const a = () => toRepoPath(repo);
+
+  it.skipIf(spelling.only !== undefined && process.platform !== spelling.only)(
+    "is not added again by the built-in git mirror",
+    () => {
+      const managed = makeManager();
+      const open = { paths: [a()] };
+      const mirror = createBuiltinRepoMirror(managed.manager, () => open.paths);
+      mirror.mirror();
+      open.paths = [a(), spelling.of()];
+      mirror.mirror();
+
+      expect(managed.known()).toEqual([a()]);
+    }
+  );
+
+  it.skipIf(spelling.only !== undefined && process.platform !== spelling.only)(
+    "is not added again by the workspace search",
+    async () => {
+      const managed = makeManager();
+      const search = createRepoSearch(managed.manager, managed.config);
+      expect(await search.searchDirectoryForRepos(a(), 0)).toBe(true);
+
+      expect(await search.searchDirectoryForRepos(spelling.of(), 0)).toBe(false);
+      expect(managed.known()).toEqual([a()]);
+    }
+  );
+
+  it.skipIf(spelling.only !== undefined && process.platform !== spelling.only)(
+    "is not added again by the workspace watcher's new folders",
+    async () => {
+      const managed = makeManager();
+      const { watcher, create } = makeWatcher(managed);
+      create(a());
+      await watcher.flushPending();
+      create(spelling.of());
+      await watcher.flushPending();
+      watcher.dispose();
+
+      expect(managed.known()).toEqual([a()]);
+    }
+  );
+
+  it.skipIf(spelling.only !== undefined && process.platform !== spelling.only)(
+    "is not added again by a workspace folder change",
+    async () => {
+      const managed = makeManager();
+      const { watcher, addFolder } = makeWatcher(managed);
+      addFolder(a());
+      await watcher.flushPending();
+      addFolder(spelling.of());
+      await watcher.flushPending();
+      watcher.dispose();
+
+      expect(managed.known()).toEqual([a()]);
+    }
+  );
+});
+
+describe("repoManager.addRepo", () => {
+  it("reports whether it added the repo", () => {
+    const { manager, known } = makeManager();
+
+    expect(manager.addRepo(toRepoPath(repo))).toBe(true);
+    expect(manager.addRepo(toRepoPath(link))).toBe(false);
+    expect(manager.addRepo(toRepoPath(repo))).toBe(false);
+    expect(known()).toEqual([toRepoPath(repo)]);
+  });
+
+  it("leaves the state of a repo already known as it is", () => {
+    const { manager } = makeManager();
+    manager.addRepo(toRepoPath(repo));
+    manager.setRepoState(toRepoPath(repo), { columnWidths: [1, 2] });
+    manager.addRepo(toRepoPath(repo));
+
+    expect(manager.getRepos()[toRepoPath(repo)]).toEqual({ columnWidths: [1, 2] });
+  });
+});
+
+// A repo the workspace watcher removes is put back while the built-in git
+// extension still has it open, without waiting for that extension to report a
+// change (#521).
+describe("workspace watcher removing a repo the built-in git has open", () => {
+  it("puts it back once a workspace folder holding it is removed", async () => {
+    const managed = makeManager();
+    const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(repo)]);
+    mirror.mirror();
+    const { watcher, removeFolder } = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
+    removeFolder(toRepoPath(parent));
+    await watcher.flushPending();
+    watcher.dispose();
+
+    expect(managed.known()).toEqual([toRepoPath(repo)]);
+  });
+
+  it("puts it back after a delete event for it", async () => {
+    const managed = makeManager();
+    const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(repo)]);
+    mirror.mirror();
+    const watched = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
+    watched.delete(toRepoPath(repo));
+    await watched.watcher.flushPending();
+    watched.watcher.dispose();
+
+    expect(managed.known()).toEqual([toRepoPath(repo)]);
+  });
+
+  it("puts it back under the spelling built-in git has open, once the known one is gone", async () => {
+    const managed = makeManager();
+    const goneLink = path.join(parent, "gone-link");
+    fs.symlinkSync(repo, goneLink, "junction");
+    expect(managed.manager.addRepo(toRepoPath(goneLink))).toBe(true);
+    fs.unlinkSync(goneLink); // the link only, not the repo it points to
+    const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(repo)]);
+    const watched = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
+    watched.change(toRepoPath(goneLink));
+    await watched.watcher.flushPending();
+    watched.watcher.dispose();
+
+    expect(managed.known()).toEqual([toRepoPath(repo)]);
+  });
+
+  it("does not put back a folder that is no longer a repository", async () => {
+    // As after `rm -rf <repo>/.git`, before built-in git closes it.
+    const managed = makeManager();
+    const former = path.join(parent, "former-repo");
+    fs.mkdirSync(former);
+    const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(former)]);
+    mirror.mirror();
+    expect(managed.known()).toEqual([toRepoPath(former)]);
+    const watched = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
+    watched.delete(toRepoPath(former));
+    await watched.watcher.flushPending();
+    watched.watcher.dispose();
+
+    expect(managed.known()).toEqual([]);
+  });
+
+  it("does not put back one that is gone from the disk", async () => {
+    const managed = makeManager();
+    const gone = toRepoPath(path.join(parent, "gone"));
+    const mirror = createBuiltinRepoMirror(managed.manager, () => [gone]);
+    mirror.mirror();
+    expect(managed.known()).toEqual([gone]);
+    const { watcher, removeFolder } = makeWatcher(managed, mirror.restore, [gone]);
+    removeFolder(gone);
+    await watcher.flushPending();
+    watcher.dispose();
+
+    expect(managed.known()).toEqual([]);
+  });
+});

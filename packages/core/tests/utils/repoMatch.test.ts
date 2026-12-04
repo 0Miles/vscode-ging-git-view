@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   blameLocation,
   createRepoLocator,
+  REALPATH_RETRY_MS,
+  rememberingFailures,
   repoContainingPath,
   reposNotYetKnown,
   resolveToKnownRepo
@@ -344,6 +346,224 @@ describe("createRepoLocator", () => {
     });
 
     expect(calls.filter((c) => c === "/real/app")).toHaveLength(1);
+  });
+});
+
+// A nested worktree or clone the outer repository's spelling reaches, but that
+// is known only by another spelling (git's, say): the file still goes to the
+// innermost repository (#521).
+describe("createRepoLocator with a nested repo known by another spelling", () => {
+  it("finds the nested repo, not the outer one the path starts with", () => {
+    const locate = createRepoLocator(recordingRealpath().realpath);
+
+    expect(locate("/link/app/wt/src/x.ts", ["/link/app", "/real/app/wt"])).toEqual({
+      repo: "/real/app/wt",
+      filePath: "src/x.ts"
+    });
+  });
+
+  it("has nothing at the nested repo's root itself", () => {
+    const locate = createRepoLocator(recordingRealpath().realpath);
+
+    expect(locate("/link/app/wt", ["/link/app", "/real/app/wt"])).toBeNull();
+  });
+
+  it("keeps the outer repo for a file outside the nested one", () => {
+    const locate = createRepoLocator(recordingRealpath().realpath);
+
+    expect(locate("/link/app/src/a.ts", ["/link/app", "/real/app/wt"])).toEqual({
+      repo: "/link/app",
+      filePath: "src/a.ts"
+    });
+  });
+
+  it("does not resolve the file when no known repo lies inside the outer one on disk", () => {
+    const { realpath, calls } = recordingRealpath();
+    const locate = createRepoLocator(realpath);
+
+    expect(locate("/link/app/src/a.ts", ["/link/app", "/work/other"])).toEqual({
+      repo: "/link/app",
+      filePath: "src/a.ts"
+    });
+    expect(calls).not.toContain("/link/app/src/a.ts");
+  });
+
+  it("does not resolve the file for a nested repo spelled the same way as the outer one", () => {
+    const { realpath, calls } = recordingRealpath();
+    const locate = createRepoLocator(realpath);
+
+    expect(locate("/work/app/src/a.ts", ["/work/app", "/work/app/sub"])).toEqual({
+      repo: "/work/app",
+      filePath: "src/a.ts"
+    });
+    expect(calls).not.toContain("/work/app/src/a.ts");
+  });
+});
+
+/** Nothing under //host resolves; the root and the drive resolve to C:'s
+ *  root, as on Windows, and C:/host is a known repo there. */
+function offlineShare() {
+  const calls: string[] = [];
+  const table: Record<string, string> = {
+    "/": "C:/",
+    "\\": "C:/",
+    "C:": "C:/",
+    "C:/": "C:/",
+    "C:/host": "C:/host"
+  };
+  const realpath = (p: string): string | null => {
+    calls.push(p);
+    return table[p] ?? null;
+  };
+  return { realpath, calls };
+}
+
+// A UNC path on a share that cannot be reached: the walk up a missing file stops
+// at the share, never resolving the server alone or the root, which Windows
+// takes for the current drive's root (#522).
+describe("createRepoLocator on a UNC path", () => {
+  const neverResolved = ["/", "\\", "//", "//host", "\\\\", "\\\\host", "C:", "C:/", "C:\\"];
+
+  it("finds nothing for a file on an unreachable share, stopping at the share", () => {
+    const { realpath, calls } = offlineShare();
+
+    expect(createRepoLocator(realpath)("//host/share/a.ts", ["C:/host"])).toBeNull();
+    for (const p of neverResolved) expect(calls).not.toContain(p);
+    expect(calls).toContain("//host/share/a.ts");
+  });
+
+  it("stops at the share for the backslash spelling too", () => {
+    const { realpath, calls } = offlineShare();
+
+    expect(createRepoLocator(realpath)("\\\\host\\share\\a.ts", ["C:/host"])).toBeNull();
+    for (const p of neverResolved) expect(calls).not.toContain(p);
+  });
+
+  it("still resolves a missing file on a reachable share through its nearest folder", () => {
+    const realpath = realpathFrom({
+      "//host/share/repo": "//host/share/repo",
+      "Z:/repo": "//host/share/repo"
+    });
+
+    expect(createRepoLocator(realpath)("//host/share/repo/gone.ts", ["Z:/repo"])).toEqual({
+      repo: "Z:/repo",
+      filePath: "gone.ts"
+    });
+  });
+});
+
+describe("rememberingFailures", () => {
+  it("answers a failed path from memory until the retry time has passed", () => {
+    const clock = { now: 0 };
+    const calls: string[] = [];
+    const realpath = rememberingFailures(
+      (p) => {
+        calls.push(p);
+        return null;
+      },
+      () => clock.now
+    );
+
+    expect(realpath("/gone")).toBeNull();
+    clock.now = 29_999;
+    expect(realpath("/gone")).toBeNull();
+    expect(calls).toEqual(["/gone"]);
+    clock.now = 30_000;
+    expect(realpath("/gone")).toBeNull();
+    expect(calls).toEqual(["/gone", "/gone"]);
+  });
+
+  it("waits 30 seconds before trying a failed path again", () => {
+    expect(REALPATH_RETRY_MS).toBe(30_000);
+  });
+
+  it("does not remember a path that resolved", () => {
+    const calls: string[] = [];
+    const realpath = rememberingFailures((p) => {
+      calls.push(p);
+      return p;
+    });
+
+    expect(realpath("/here")).toBe("/here");
+    expect(realpath("/here")).toBe("/here");
+    expect(calls).toEqual(["/here", "/here"]);
+  });
+});
+
+/** "//nas/repo" resolves only while `mounted`, to /real/app; anything under
+ *  /real is its own real path. Counts the calls for the share. */
+function nasRealpath() {
+  const state = { mounted: false, nasCalls: 0 };
+  const realpath = (p: string): string | null => {
+    if (p === "//nas/repo") {
+      state.nasCalls++;
+      return state.mounted ? "/real/app" : null;
+    }
+    return p.startsWith("/real/") ? p : null;
+  };
+  return { realpath, state };
+}
+
+// A known repository on a share that is off line: resolving it blocks the
+// extension host for about 21 seconds a time, so a failure is not retried for
+// every new file, nor by every mirror pass (#522).
+describe("createRepoLocator with a known repo off line", () => {
+  it("tries an off-line repo once per retry time, across new files and the mirror", () => {
+    const { realpath, state } = nasRealpath();
+    const clock = { now: 0 };
+    const now = () => clock.now;
+    const repoRealpath = rememberingFailures(realpath, now);
+    const locate = createRepoLocator(realpath, { now, repoRealpath });
+    const known = ["//nas/repo"];
+
+    expect(locate("/real/elsewhere/a.ts", known)).toBeNull();
+    expect(state.nasCalls).toBe(1);
+    clock.now = 10_000;
+    expect(locate("/real/elsewhere/b.ts", known)).toBeNull();
+    expect(locate("/real/elsewhere/c.ts", known)).toBeNull();
+    expect(reposNotYetKnown(["/real/new"], known, repoRealpath)).toEqual(["/real/new"]);
+    expect(state.nasCalls).toBe(1);
+
+    clock.now = 30_000;
+    expect(locate("/real/elsewhere/d.ts", known)).toBeNull();
+    expect(state.nasCalls).toBe(2);
+  });
+
+  it("finds the repo once its share is back, with the known repos unchanged", () => {
+    const { realpath, state } = nasRealpath();
+    const clock = { now: 0 };
+    const locate = createRepoLocator(realpath, { now: () => clock.now });
+    const known = ["//nas/repo"];
+
+    expect(locate("/real/app/src/a.ts", known)).toBeNull();
+    state.mounted = true;
+    clock.now = REALPATH_RETRY_MS;
+
+    expect(locate("/real/app/src/a.ts", known)).toEqual({
+      repo: "//nas/repo",
+      filePath: "src/a.ts"
+    });
+  });
+
+  it("keeps a miss no failure led to for as long as the known repos stay the same", () => {
+    const { realpath, state } = nasRealpath();
+    state.mounted = true;
+    const clock = { now: 0 };
+    const calls: string[] = [];
+    const locate = createRepoLocator(
+      (p) => {
+        calls.push(p);
+        return realpath(p);
+      },
+      { now: () => clock.now }
+    );
+
+    expect(locate("/real/elsewhere/a.ts", ["//nas/repo"])).toBeNull();
+    const firstLookupCalls = calls.length;
+    clock.now = 10 * REALPATH_RETRY_MS;
+    expect(locate("/real/elsewhere/a.ts", ["//nas/repo"])).toBeNull();
+
+    expect(calls).toHaveLength(firstLookupCalls);
   });
 });
 

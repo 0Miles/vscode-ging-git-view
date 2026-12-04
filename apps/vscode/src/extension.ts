@@ -4,11 +4,7 @@ import { AvatarManager } from "@ging/core/avatarManager";
 import { gitClientFactory } from "@ging/core/backend/gitClient";
 import { getCommitFileContent } from "@ging/core/backend/queries/commitFileContent";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
-import {
-  locateInKnownRepos,
-  reposNotYetKnown,
-  resolveToKnownRepo
-} from "@ging/core/backend/utils/repoMatch";
+import { locateInKnownRepos, resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import { AskpassManager } from "@ging/core/extension/askpass/askpassManager";
 import { createBranchActionDelegate } from "@ging/core/extension/branchActionDelegate";
 import { createBranchCleanup } from "@ging/core/extension/branchCleanupService";
@@ -49,6 +45,7 @@ import {
   registerBlameToggle
 } from "./extension/blameController";
 import { branchActionTarget, createBranchesView } from "./extension/branchesView";
+import { createBuiltinRepoMirror } from "./extension/builtinRepoMirror";
 import {
   findGraphTabs,
   GRAPH_VIEW_TYPE,
@@ -137,8 +134,11 @@ export function activate(context: vscode.ExtensionContext) {
   );
   const repoManager = createRepoManager(extensionState, statusBarItem, config);
   const repoSearch = createRepoSearch(repoManager, config);
-  const repoWatcher = createRepoWatcher(repoManager, config, repoSearch);
   const scmRepoTracker = createScmRepoTracker();
+  const builtinRepoMirror = createBuiltinRepoMirror(repoManager, () =>
+    scmRepoTracker.getRepoPaths()
+  );
+  const repoWatcher = createRepoWatcher(repoManager, config, repoSearch, builtinRepoMirror.restore);
   // Every port but the watcher, which is the panel's own (see `adoptPanel`).
   const hostPorts: Omit<HostPorts, "watcher"> = {
     config,
@@ -383,20 +383,9 @@ export function activate(context: vscode.ExtensionContext) {
 
   // Mirror VSCode's built-in git discovery into repoManager so the Graph webview
   // (which lives behind repoManager) can switch to any repo the user selects in the
-  // Source Control view. We only ADD — never remove — to avoid stomping on repoManager's
-  // own discovery. Built-in git spells a repo as git does, which may differ from the
-  // workspace search's spelling of the same repo (a link, a short name, another letter
-  // case); such a repo is already known and is not added twice (#435).
-  const mirrorBuiltinIntoRepoManager = () => {
-    const fresh = reposNotYetKnown(
-      scmRepoTracker.getRepoPaths(),
-      Object.keys(repoManager.getRepos())
-    );
-    for (const repoPath of fresh) repoManager.addRepo(repoPath);
-    if (fresh.length > 0) repoManager.sendRepos();
-  };
-  context.subscriptions.push(scmRepoTracker.onDidChangeRepos(mirrorBuiltinIntoRepoManager));
-  mirrorBuiltinIntoRepoManager();
+  // Source Control view; see `createBuiltinRepoMirror`.
+  context.subscriptions.push(scmRepoTracker.onDidChangeRepos(builtinRepoMirror.mirror));
+  builtinRepoMirror.mirror();
 
   // Inline blame follows the editor: each file is blamed in the known repository
   // that contains it, whatever the graph's current repository is. Created after

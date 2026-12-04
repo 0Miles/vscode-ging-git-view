@@ -7,6 +7,7 @@
 
 import * as fs from "node:fs";
 
+import { createListeners } from "@ging/core/extension/listeners";
 import { isPlainObject, readJsonObject, writeWhole } from "@ging/desktop/jsonFile";
 
 import type { SchemaNode, SettingSchema, SettingsSchema } from "./deriveSchema";
@@ -222,7 +223,9 @@ export function openSettings(
   // One write at a time, so two in quick succession do not both start from
   // the file as it was before either.
   let writing: Promise<void> = Promise.resolve();
-  const listeners = new Set<(key: string) => void>();
+  const listeners = createListeners<string>({
+    onError: (e, key) => onError(`Telling of ${key} written failed: ${String(e)}`)
+  });
 
   return {
     get(key) {
@@ -246,13 +249,7 @@ export function openSettings(
         await writeWhole(file, `${JSON.stringify(values, null, 2)}\n`);
         // Not left to the next task: whoever wrote it reads it back at once.
         cached = null;
-        for (const listener of listeners) {
-          try {
-            listener(key);
-          } catch (e) {
-            onError(`Telling of ${key} written failed: ${String(e)}`);
-          }
-        }
+        listeners.fire(key);
       });
       writing = write.catch(() => {});
       return write;
@@ -260,8 +257,7 @@ export function openSettings(
     onDidUpdate(listener) {
       // Its own entry, so one listener added twice is two listeners.
       const entry = (key: string) => listener(key);
-      listeners.add(entry);
-      return { dispose: () => listeners.delete(entry) };
+      return listeners.add(entry);
     }
   };
 }

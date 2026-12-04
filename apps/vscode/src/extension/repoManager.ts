@@ -11,6 +11,7 @@ import {
 } from "@ging/core/backend/utils/externalConfig";
 import { isGitRepository } from "@ging/core/backend/utils/git";
 import { evalPromises } from "@ging/core/backend/utils/promise";
+import { reposNotYetKnown } from "@ging/core/backend/utils/repoMatch";
 import {
   pickBootRepo,
   REPO_EXISTENCE_CHECKS_AT_ONCE,
@@ -78,7 +79,15 @@ export function createRepoManager(
     return false;
   }
 
-  function addRepo(repo: string) {
+  /**
+   * Add `repo` unless it is already known under any spelling: through a link,
+   * and on Windows by a short name or another letter case (see
+   * `reposNotYetKnown`). Every way into the known set comes through here, so
+   * the spelling first added stays and another is never added beside it
+   * (#521). Returns whether it was added; a repo already known keeps its state.
+   */
+  function addRepo(repo: string): boolean {
+    if (reposNotYetKnown([repo], Object.keys(repos)).length === 0) return false;
     let state: GitRepoState = { columnWidths: null };
     // Apply any committed GING config so a freshly-discovered repo picks up
     // the team's shared settings.
@@ -86,6 +95,7 @@ export function createRepoManager(
     if (external !== null) state = applyExternalConfig(external, state);
     repos[repo] = state;
     extensionState.saveRepos(repos);
+    return true;
   }
 
   /** Write the repo's shareable GING config to its .vscode file.

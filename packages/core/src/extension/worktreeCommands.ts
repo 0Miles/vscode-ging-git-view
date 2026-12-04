@@ -6,7 +6,9 @@
  * inside the host's `runRepoMutation`. Whether it went through is read off the
  * repository afterwards (ADR-0030): whether the new folder is among its
  * worktrees, and, for a new branch, whether the branch was made. The desktop
- * host switches its Tab to the worktree it answers.
+ * host switches its Tab to the worktree it answers. From a commit (#513, the
+ * graph's commit menu), the branch is a new one, its start point that commit
+ * unless changed.
  *
  * Locking, unlocking and pruning worktrees (#511) go the same way: Lock asks
  * for a one-line reason, Unlock asks nothing, and Prune — which `git worktree
@@ -179,13 +181,17 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     return { newBranch: name, startPoint: remoteRef.slice(REMOTE_PREFIX.length) };
   };
 
-  /** A new branch, and where it starts: HEAD unless told otherwise. */
-  const newBranch = async (branches: Branches): Promise<Checkout | null> => {
+  /** A new branch, and where it starts: `from` unless told otherwise —
+   *  HEAD, or the commit a worktree is added from (#513). */
+  const newBranch = async (
+    branches: Branches,
+    from: string = branches.head ?? "HEAD"
+  ): Promise<Checkout | null> => {
     const name = await askNewName(branches, l10n.t("worktree.add.newBranchPrompt"));
     if (name === undefined) return null;
     const start = await prompts.input({
       prompt: l10n.t("worktree.add.startPointPrompt", name),
-      value: branches.head ?? "HEAD",
+      value: from,
       validate: (text) =>
         text.trim() === "" ? l10n.t("worktree.add.invalidName", text) : undefined
     });
@@ -275,6 +281,38 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     void prompts.showError(l10n.t("worktree.add.failed") + ": " + why.trim());
     return null;
   };
+
+  /** Add a worktree to `repo` on what `choose` answers from its branches,
+   *  in the folder then asked: its path as git lists it, or null when none
+   *  was added — dismissed, refused or failed, which is said. Nothing while
+   *  a worktree command runs. */
+  const addWith = (
+    repo: string,
+    choose: (branches: Branches) => Promise<Checkout | null>
+  ): Promise<string | null> =>
+    alone<string | null>(null, async () => {
+      const git = deps.gitClientFor(repo);
+      let branches: Branches;
+      try {
+        branches = await readBranches(git);
+      } catch (e: unknown) {
+        void prompts.showError(l10n.t("worktree.add.failed") + ": " + formatGitError(e));
+        return null;
+      }
+      const checkout = await choose(branches);
+      if (checkout === null) return null;
+      const main = branches.worktrees[0]?.path ?? repo;
+      const named = "branch" in checkout ? checkout.branch : checkout.newBranch;
+      const folder = await prompts.input({
+        prompt: l10n.t("worktree.add.pathPrompt", named),
+        value: defaultWorktreePath(main, named),
+        validate: (text) => pathRefused(text.trim())
+      });
+      // A host may answer only text `validate` let through; asked again here
+      // all the same, since what is there may have changed since.
+      if (folder === undefined || pathRefused(folder.trim()) !== undefined) return null;
+      return await run(repo, folder.trim(), checkout);
+    });
 
   /** What `work` resolves to, run unless a worktree command is under way:
    *  `idle` then, and nothing is run. */
@@ -442,29 +480,17 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
      * While a worktree command runs, it does nothing.
      */
     add: (repo: string, start: string | null = null): Promise<string | null> =>
-      alone<string | null>(null, async () => {
-        const git = deps.gitClientFor(repo);
-        let branches: Branches;
-        try {
-          branches = await readBranches(git);
-        } catch (e: unknown) {
-          void prompts.showError(l10n.t("worktree.add.failed") + ": " + formatGitError(e));
-          return null;
-        }
-        const checkout =
-          start === null ? await pickCheckout(branches) : await checkoutOf(branches, start);
-        if (checkout === null) return null;
-        const main = branches.worktrees[0]?.path ?? repo;
-        const named = "branch" in checkout ? checkout.branch : checkout.newBranch;
-        const folder = await prompts.input({
-          prompt: l10n.t("worktree.add.pathPrompt", named),
-          value: defaultWorktreePath(main, named),
-          validate: (text) => pathRefused(text.trim())
-        });
-        // A host may answer only text `validate` let through; asked again here
-        // all the same, since what is there may have changed since.
-        if (folder === undefined || pathRefused(folder.trim()) !== undefined) return null;
-        return await run(repo, folder.trim(), checkout);
-      })
+      addWith(repo, (branches) =>
+        start === null ? pickCheckout(branches) : checkoutOf(branches, start)
+      ),
+
+    /**
+     * Add a worktree to `repo` from `commit` (#513): on a new branch, its
+     * name asked, made at `commit` unless the start point asked next is
+     * changed. Resolves as {@link add} does, and does nothing while a
+     * worktree command runs.
+     */
+    addAtCommit: (repo: string, commit: string): Promise<string | null> =>
+      addWith(repo, (branches) => newBranch(branches, commit))
   };
 }
