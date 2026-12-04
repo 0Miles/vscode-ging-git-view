@@ -586,6 +586,38 @@ describe("a graph instance", () => {
     }
   );
 
+  it("adds a worktree on a new branch from the graph's commit menu, starting at that commit, then switches its Tab to it (#513)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const commit = rev(main, "HEAD");
+    // The commit chosen is behind main's tip: a worktree that checked out
+    // main, or HEAD, would not start there.
+    git(["commit", "-q", "--allow-empty", "-m", "later"], main);
+    const added = `${main}-from-commit`;
+    onTestFinished(() => rmrf(added));
+    const page = open(main);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+    // The new branch's name, the start point as offered, then the folder.
+    page.answers.replies.push("from-commit", commit, added);
+
+    await page.instance.sideView({ command: "sideViewAddWorktreeAtCommit", commit });
+
+    expect(page.asked.filter((call) => call[0] === "pick")).toEqual([]);
+    const inputs = page.asked.filter((call) => call[0] === "input");
+    expect(inputs).toHaveLength(3);
+    expect(inputs[1]).toEqual(["input", expect.objectContaining({ value: commit })]);
+    expect(page.switched).toEqual([added]);
+    expect(
+      cp
+        .execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: added })
+        .toString()
+        .trim()
+    ).toBe("from-commit");
+    expect(rev(added, "HEAD")).toBe(commit);
+    expect(page.asked.filter((call) => call[0] === "showError")).toEqual([]);
+  });
+
   it("switches nowhere when adding a worktree fails, saying git's line (#509)", async () => {
     const { repos, open } = setUp();
     const main = repos[0];
