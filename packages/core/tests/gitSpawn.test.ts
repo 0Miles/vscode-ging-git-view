@@ -6,7 +6,7 @@ import * as path from "node:path";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { spawnGit, streamGit } from "@ging/core/backend/gitSpawn";
+import { gitChildEnv, spawnGit, streamGit } from "@ging/core/backend/gitSpawn";
 
 import { makeRepo, rmrf } from "@ging/core/tests/helpers";
 
@@ -343,6 +343,30 @@ describe("spawnGit (real git)", () => {
         args: ["-c", 'alias.nggechomarker=!printf %s "$NGG_TEST_MARKER"', "nggechomarker"]
       });
       expect(result.kind === "ok" && result.stdout.toString()).toBe(marker);
+    });
+
+    // Same pin as the git client (#533): a localised git's stderr keeps the
+    // untranslated `fatal:` prefix formatGitError reads.
+    it("pins git's messages to English under a translated locale", async () => {
+      setEnv("LC_ALL", "zh_TW.UTF-8");
+      const result = await spawnGit({
+        gitPath: "git",
+        cwd: repo,
+        args: ["rev-parse", "--verify", "ngg-no-such-ref^{commit}"]
+      });
+      expect(result.kind).toBe("ok");
+      if (result.kind !== "ok") return;
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toMatch(/^fatal: /);
+    });
+  });
+
+  describe("gitChildEnv", () => {
+    it("sets only the message locale to C", () => {
+      const env = gitChildEnv();
+      expect(env["LC_MESSAGES"]).toBe("C");
+      expect(env["LANGUAGE"]).toBe("C");
+      expect(env["LC_ALL"]).toBe(process.env["LC_ALL"]);
     });
   });
 });
