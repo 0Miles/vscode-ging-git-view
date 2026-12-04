@@ -37,7 +37,9 @@ async function closeAndReadLog(): Promise<string> {
 
 /** The window's page once its one Tab shows `repo`'s graph: until then, the
  *  launch's repository is still taking the place of the window's first new
- *  tab (#501), which New Tab would find empty and only focus. */
+ *  tab (#501). New Tab pressed in that gap opens another all the same
+ *  (tabWindow.test.ts pins it); these tests start after it, so the strip
+ *  they read is the one they made. */
 async function windowOnGraph(electronApp: ElectronApplication, repo: FixtureRepo) {
   const window = await windowPage(electronApp);
   const page = await focusedTabPage(electronApp);

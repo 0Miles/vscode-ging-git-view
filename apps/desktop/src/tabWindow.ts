@@ -137,7 +137,8 @@ export type TabWindow<V, P extends TabPageLike> = {
    *  there already, that one is focused and the new tab closed. Settles once
    *  it shows, after any open, switch or restore asked before. */
   openRepo(worktree: string, options?: { into?: number }): Promise<RepoTab<V, P>>;
-  /** A new tab with nothing under way in it (`TabPageLike.busy`), focused:
+  /** A new tab with nothing under way in it (`TabPageLike.busy`) and no
+   *  repository being opened into it (`openRepo`'s `into`, #502), focused:
    *  the focused Tab when it is one, else the first such along the strip,
    *  else a new tab opened after the others (#501). */
   emptyNewTab(): Tab<NewTabContent<V, P>>;
@@ -331,7 +332,8 @@ export function createTabWindow<V, P extends TabPageLike>(
   const becomeRepoTab = (
     blank: NewTab,
     worktree: string,
-    { key, repository, identified }: { key: string; repository: string; identified: boolean }
+    { key, repository, identified }: { key: string; repository: string; identified: boolean },
+    movedOn: boolean
   ): OpenTab => {
     tabs.rekey(blank.id, key);
     try {
@@ -354,13 +356,23 @@ export function createTabWindow<V, P extends TabPageLike>(
     };
     deps.load(view, tab.id);
     logger.log(`tabs: opening ${worktree} in the new tab it was asked from`);
-    if (tabs.focused() === tab) changed();
+    // Not brought forward once the user has gone to another Tab since it was
+    // asked for (#502): that one stays in front.
+    if (movedOn || tabs.focused() === tab) changed();
     else tabs.focus(tab.id);
     return tab;
   };
 
-  const openRepo = (worktree: string, { into }: { into?: number } = {}) =>
-    inTurn(async () => {
+  /** The new tabs a repository is being opened into (`openRepo`'s `into`),
+   *  until that open settles: none is empty for `emptyNewTab` (#502). */
+  const openingInto = new Set<number>();
+
+  const openRepo = (worktree: string, { into }: { into?: number } = {}) => {
+    if (into !== undefined) openingInto.add(into);
+    /** The Tab in front when it was asked for: another there once it
+     *  settles, the user has moved on (#502). */
+    const askedWith = tabs.focused()?.id ?? null;
+    const settled = inTurn(async () => {
       const { key, repository, identified } = await identityOf(worktree);
       // The window went while git was asked (a launch forwarded as the app
       // quits): no Tab opens, and the list stays as the next session gets it.
@@ -383,6 +395,7 @@ export function createTabWindow<V, P extends TabPageLike>(
         null;
       /** The new tab it was asked from, while it is still one. */
       const blank = newTabOf(into);
+      const movedOn = () => blank !== null && (tabs.focused()?.id ?? null) !== askedWith;
       if (existing !== null) {
         if (identified && !existing.content.identified && tabs.rekey(existing.id, key)) {
           existing.content.identified = true;
@@ -393,7 +406,9 @@ export function createTabWindow<V, P extends TabPageLike>(
           logger.log(`tabs: showing ${worktree} in the Tab of ${key}`);
         }
         // Saved and told, focused or not: what it shows may have changed.
-        if (tabs.focused() === existing) changed();
+        // Asked from a new tab, it is not brought forward once the user has
+        // gone to another Tab meanwhile (#502).
+        if (movedOn() || tabs.focused() === existing) changed();
         else tabs.focus(existing.id);
         // At most one Tab on a repository: the new tab it was asked from goes.
         if (blank !== null) {
@@ -402,7 +417,8 @@ export function createTabWindow<V, P extends TabPageLike>(
         }
         return existing;
       }
-      if (blank !== null) return becomeRepoTab(blank, worktree, { key, repository, identified });
+      if (blank !== null)
+        return becomeRepoTab(blank, worktree, { key, repository, identified }, movedOn());
       const { tab } = tabs.open(key, () => {
         const view = deps.makeView();
         const state = tabStates.newTab(worktree, repository);
@@ -420,13 +436,15 @@ export function createTabWindow<V, P extends TabPageLike>(
       deps.load(tab.content.view, tab.id);
       return tab as OpenTab;
     });
+    if (into === undefined) return settled;
+    return settled.finally(() => openingInto.delete(into));
+  };
 
   const emptyNewTab = (): NewTab => {
+    const empty = (tab: Tab<TabContent<V, P>>) => isEmptyNewTab(tab) && !openingInto.has(tab.id);
     const focused = tabs.focused();
     const tab =
-      focused !== null && isEmptyNewTab(focused)
-        ? focused
-        : (tabs.list().find(isEmptyNewTab) ?? tabs.openNew());
+      focused !== null && empty(focused) ? focused : (tabs.list().find(empty) ?? tabs.openNew());
     tabs.focus(tab.id);
     return tab as NewTab;
   };

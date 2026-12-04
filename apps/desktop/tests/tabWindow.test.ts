@@ -697,6 +697,69 @@ describe("new tabs", () => {
     expect(views[2].disposed).toBe(true);
   });
 
+  it("hand out no new tab a repository is being opened into, and leave the new tab handed out in front once it opens (#502)", async () => {
+    // Git held from answering which repository it is, as a slow one would.
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { folder, session } = setUp(async (target) => {
+      await held;
+      return folderIdentity(target);
+    });
+    const repo = folder();
+    const { window, shown } = session();
+    const blank = window.tabs.openNew();
+
+    // A launch's --repo, Open Folder or Open Recent from the new tab in front.
+    const opening = window.openRepo(repo, { into: blank.id });
+    // New Tab (+, CmdOrCtrl+T) meanwhile: not the tab being opened into.
+    const handed = window.emptyNewTab();
+
+    expect(handed).not.toBe(blank);
+    expect(window.tabs.focused()).toBe(handed);
+    answer();
+    const tab = await opening;
+
+    expect(tab.id).toBe(blank.id);
+    expect(shown()).toEqual([
+      { repo, page: "graph", focused: false },
+      { repo: null, page: "new tab", focused: true }
+    ]);
+    // Settled, the repository's Tab is no new tab to hand out; this one is.
+    expect(window.emptyNewTab()).toBe(handed);
+  });
+
+  it("leave another Tab in front when the repository opened from a new tab has a Tab already (#502)", async () => {
+    let answer!: () => void;
+    /** Git held from answering, once set. */
+    const git = { holding: false };
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { folder, session } = setUp(async (target) => {
+      if (git.holding) await held;
+      return folderIdentity(target);
+    });
+    const [a, b] = [folder(), folder()];
+    const { window, shown } = session();
+    await window.openRepo(a);
+    const tabB = await window.openRepo(b);
+    const blank = window.tabs.openNew();
+
+    git.holding = true;
+    const opening = window.openRepo(a, { into: blank.id });
+    // The user goes back to b's Tab while git is asked.
+    window.tabs.focus(tabB.id);
+    answer();
+    await opening;
+
+    expect(shown()).toEqual([
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: true }
+    ]);
+  });
+
   it("open a repository in a Tab of its own when the new tab it was asked from has closed", async () => {
     const { folder, session } = setUp();
     const [a, b] = [folder(), folder()];
