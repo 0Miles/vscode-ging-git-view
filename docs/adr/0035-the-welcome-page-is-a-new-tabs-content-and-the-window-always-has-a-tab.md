@@ -1,0 +1,37 @@
+---
+status: accepted
+---
+
+# Welcome page 是新分頁的內容，視窗永遠至少有一個 Tab
+
+_取代 ADR-0031 的 #393 補記中「視窗自己的頁面是分頁列加上它底下的 Welcome page」「Welcome page 裝了 host prompt 的 listener」與 `windowState` 帶 Welcome page 說明的部分、#394 / #395 補記中 `windowState` 的 `welcome` / `clone` 兩欄,以及 ADR-0031 與 ADR-0032 的 #461 補記(Welcome page 帶到 Tab 前面、分頁列的 clone 暫時項目、`focusWelcome` / `returnTo` / `restoreFocus`、`AppMenuState.cloning`)。其餘仍然成立。_
+
+桌面版原本的 Welcome page 畫在視窗自己的頁面上，分頁列底下:沒有 Tab 時看得到它,clone 期間把所有 Tab 的 view 移出視窗來露出它(#461)。它不是 Tab,所以同一時間只有一個，在它裡面 clone 時其他事都得等，而「有 Tab 但沒有聚焦」成了 `Tabs` 要特別記住的狀態。[#501](https://github.com/0Miles/vscode-ging-git-view/issues/501) 把它改成瀏覽器那樣的**新分頁**(GLOSSARY.md 的 **新分頁**、**Tab**、**Welcome page**):
+
+- **新分頁是 Tab。** [tabs.ts](../../apps/desktop/src/tabs.ts) 的 `Tab.repo` 可以是 `null`,那就是新分頁;`openNew()` 開一個並聚焦，`find` 永遠找不到它(它不是任何存放庫),`focused()` 只在一個 Tab 都沒有時(視窗正在關)回 `null`。`focusWelcome` / `returnTo` / `restoreFocus` 拿掉了：沒有「有 Tab 但沒聚焦」這回事。
+- **每個新分頁有自己的 view。** 它和存放庫 Tab 一樣是一個 `WebContentsView`,載入 `ging://app/tab?id=N`,頁面是 `data-ging-page="welcome"`(`<main id="welcome">`),由桌面入口的 [welcomePage.ts](../../packages/webview/src/desktop/welcome/welcomePage.ts) 畫，協定在 [desktop/welcome/protocol.ts](../../packages/webview/src/desktop/welcome/protocol.ts):宿主送 `welcomeState`(說明、入口與最近使用清單、這個新分頁的 clone),頁面回 `welcomeReady`、`openFolder`、`initRepo`、`cloneRepo`、`cancelClone`、`openRecent`、`forgetRecent`;`WELCOME_COMMANDS_STAY_APART` 檢查它們不撞名。每個新分頁在 main process 有自己的 `Prompts`、命令、開啟與 clone 流程，以及自己的 askpass 路由，所以 host prompt 的 listener 裝在新分頁的頁面上，不在視窗的頁面上。視窗自己的頁面只剩分頁列,`windowState` 只帶分頁清單與字串，分頁列上的新分頁有 `newTab` 標記(class `newTab`)。
+- **在新分頁裡開啟 X,新分頁原地變成 X 的 Tab。** [tabWindow.ts](../../apps/desktop/src/tabWindow.ts) 的 `openRepo(worktree, { into })`:X 沒開在別的 Tab,新分頁 `rekey` 成 X 的存放庫，換掉 Welcome page、在**同一個 view** 載入圖形頁，位置與 id 不變;X 已經開在另一個 Tab(含獨立 worktree 分頁),聚焦那個 Tab、關掉這個新分頁。Open Folder、最近使用清單、Clone、Init 都走這條路。
+- **視窗永遠至少有一個 Tab。** 啟動時沒有要還原、也沒有要開的存放庫，關掉最後一個存放庫 Tab,關掉唯一的新分頁 —— 三種情況之後分頁列上恰好一個新分頁且被聚焦。`Tabs.close` 關掉最後一個 Tab 時自己開一個(同一次 `onChange`),`TabWindow.restore` 沒還原出任何 Tab 時開一個。分頁列因此不再有「整條藏起來」的時候。
+- **新分頁不存、不還原。** 跨工作階段保存的分頁清單只有存放庫 Tab(含獨立 worktree 分頁);新分頁在前面時，存成 active 的是 `null`,還原時不指定聚焦哪一個(照還原的順序，最後開出的那一個在前面)。沒有可還原的，照上一條補一個。
+- **clone 屬於發起它的新分頁。** 進度畫在它上面，帳密提示問在它的 view 裡;切到別的 Tab,clone 在背景繼續。提示等待回應時，分頁列上的它照 #393 補記的規則帶 `.tabAsking`,聚焦它就看到提示 —— 不再把誰帶到前面。有其他 Tab 開著時也能從新分頁 clone(#461 要的事)。好幾個新分頁可以各自 clone,所以選單的 Clone 不再因為「有 clone 在跑」而 disabled。關掉新分頁就取消它的 clone;clone 完成時，它原地變成那個存放庫的 Tab。
+- **選單在存放庫 Tab 聚焦時的 Clone、Init**(#501 的裁定 1):已經有空的新分頁(沒在 clone)就聚焦它，在其中進行;沒有就開一個新分頁。使用者在 URL 或資料夾那一步取消，新分頁留著。選單的 Open Folder、Open Recent 與命令列 / 第二次啟動的開啟照舊直接開(或聚焦)存放庫 Tab;只有新分頁聚焦且空著時，就開在那個新分頁裡。`launchesWaiting`(clone 時排隊的開啟)跟著拿掉：開啟不再需要等 Welcome page 空出來。
+- **新分頁的標題是 l10n 的 `desktop.tab.newTab`**:New Tab / 新分頁 / 新标签页(#501 的裁定 3)。
+
+## 維護者的四項決定(#501)
+
+1. X 已開在另一個 Tab 時，聚焦那個 Tab 並關掉這個新分頁(Tab 數減一),不讓同一個存放庫出現兩次，也不留下一個空的新分頁。
+2. 關掉唯一的新分頁後補一個新的(不是關掉視窗):視窗永遠至少有一個 Tab。
+3. 新分頁不存、不還原。
+4. 每個新分頁各有自己的 view,不是共用一個 Welcome page 換內容。
+
+## 為什麼未來的讀者會困惑
+
+- **ADR-0031 與 ADR-0032 的 #461 補記說 clone 時把 Welcome page 帶到前面，這裡卻沒有這回事。** #461 要的是「有 Tab 時也能 clone」,當時 Welcome page 不是 Tab,只能把它疊到所有 Tab 前面;現在 clone 在新分頁裡進行，新分頁本身就是可以聚焦的 Tab,不需要另一套「帶到前面、記住原本的 Tab、再帶回去」的狀態。
+- **新分頁是 `Tab`,但很多地方只看存放庫 Tab。** `find`、worktree 的切換與移除、分頁清單的保存、選單的 `menuFocus`(新分頁算 `welcome`)都只看 `repo` 不是 `null` 的 Tab(`isRepoTab`)。把新分頁做成另一種 Tab 而不是 Tab 之外的東西，是為了讓聚焦、關閉、排序、分頁列這些共用的事只有一份。
+- **新分頁變成存放庫 Tab 時 view 不換。** 換一個新 view 位置與 id 都要另外搬，分頁列上看得到閃一下;同一個 view 換頁面只是一次導覽,`did-start-navigation` 本來就讓舊頁面的 listener 失效(#388)。
+
+## 考慮過但否決的方案
+
+- **保留一個共用的 Welcome page,新分頁只是指向它的分頁列項目。** 兩個新分頁會看到同一份內容、同一個 clone,票面要求同時開兩個時各自獨立(決定 4)。
+- **關掉最後一個 Tab 就關視窗。** 桌面版只有一個視窗，關掉它等於結束 app;維護者選擇補一個新分頁(決定 2)。
+- **把新分頁也存下來。** 新分頁沒有狀態可還原，還原出來只是多一個空的 Tab;沒有存放庫可還原時本來就會補一個(決定 3)。
