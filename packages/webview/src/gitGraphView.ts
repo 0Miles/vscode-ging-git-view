@@ -9878,9 +9878,11 @@ function recordsEqual(a: Record<string, string>, b: Record<string, string>): boo
  *  while another worktree has the branch (#507) names that worktree beneath
  *  `failure`, and its dialog offers the switch to it the page offers
  *  (`offerHoldingWorktreeSwitch`, #512) — read as the dialog is raised, since
- *  one owed behind a dialog of the user's is raised later. Taken, the switch
- *  closes the dialog; dismissed, the dialog refreshes the graph as any other
- *  refusal's does. */
+ *  one owed behind a dialog of the user's is raised later. However it
+ *  closes, the graph is refreshed, as any other refusal's dialog refreshes it
+ *  on dismissal: the watcher was muted for the action, and the switch may
+ *  leave this page standing — refused, kept by a busy Tab, or answered by
+ *  focusing the Tab of its own the worktree is open in. */
 function refreshGraphOrDisplayHeldError(
   status: GitCommandStatus,
   failure: string,
@@ -9894,13 +9896,22 @@ function refreshGraphOrDisplayHeldError(
   const { worktreePath } = checkedOutElsewhere;
   raiseAnswerDialog(() => {
     const offer = holdingWorktreeSwitch;
+    const refresh = () => gitGraph.refresh(false);
     showErrorDialog(
       message,
       status,
       null,
-      () => gitGraph.refresh(false),
+      refresh,
       null,
-      offer === undefined ? null : { name: offer.label, run: () => offer.switchTo(worktreePath) }
+      offer === undefined
+        ? null
+        : {
+            name: offer.label,
+            run: () => {
+              refresh();
+              offer.switchTo(worktreePath);
+            }
+          }
     );
   });
 }

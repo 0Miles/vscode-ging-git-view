@@ -759,6 +759,25 @@ describe("the desktop side views", () => {
 
     afterEach(() => {
       document.getElementById("dialogDismiss")?.dispatchEvent(new MouseEvent("click"));
+      // The refresh it asked for answered, so the next test's is not held
+      // back behind a load still in flight.
+      receive({
+        command: "loadBranches",
+        token: 0,
+        branches: BRANCHES,
+        head: "main",
+        hard: false,
+        isRepo: true,
+        filter: []
+      });
+      receive({
+        command: "loadCommits",
+        token: 0,
+        commits: [],
+        head: null,
+        moreCommitsAvailable: false,
+        hard: false
+      });
     });
 
     it.each(["checkoutBranch", "checkoutAndPullBranch", "moveBranch"] as const)(
@@ -774,6 +793,10 @@ describe("the desktop side views", () => {
         expect(sideViewPosts()).toEqual([
           { command: "sideViewSwitchToHoldingWorktree", path: HOLDER }
         ]);
+        // The graph is refreshed as a dismissal would refresh it: a switch
+        // the host refuses, or one that focuses another Tab, leaves this
+        // page standing, after an action its watcher was muted for.
+        expect(mock.sentOf("loadBranches")).not.toEqual([]);
       }
     );
 
@@ -790,6 +813,7 @@ describe("the desktop side views", () => {
       expect(sideViewPosts()).toEqual([
         { command: "sideViewSwitchToHoldingWorktree", path: HOLDER }
       ]);
+      expect(mock.sentOf("loadBranches")).not.toEqual([]);
     });
 
     it("offers nothing for any other failure, and asks nothing when dismissed", () => {
