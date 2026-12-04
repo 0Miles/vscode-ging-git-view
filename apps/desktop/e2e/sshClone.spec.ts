@@ -179,7 +179,11 @@ test("with another Tab in front, ssh's question marks the clone's new tab on the
 
   const electronApp = await launch("--repo", opened.path);
   const window = await windowPage(electronApp);
-  await expect.poll(async () => (await stripTabs(window)).length).toBe(1);
+  // The repository's Tab, in place of the new tab the window started on —
+  // not that new tab, which a Clone started in it would keep (#501).
+  await expect
+    .poll(async () => (await stripTabs(window)).map(({ title }) => title))
+    .toEqual([path.basename(opened.path)]);
   await answerFolderDialog(electronApp, parent);
   await clickMenu(electronApp, "ging.cloneRepository");
   const welcome = await focusedNewTabPage(electronApp, 2);

@@ -417,9 +417,11 @@ test("with another Tab in front, the clone goes on in its new tab, marked on the
   const electronApp = await launch();
   const window = await windowPage(electronApp);
   await launchAgainWith(fixture.path);
+  // The repository's Tab, in place of the new tab the window started on —
+  // not that new tab, which a Clone started in it would keep (#501).
   await expect
-    .poll(async () => (await stripTabs(window)).map(({ focused }) => focused))
-    .toEqual([true]);
+    .poll(async () => (await stripTabs(window)).map(({ title, focused }) => [title, focused]))
+    .toEqual([[opened, true]]);
   await answerFolderDialog(electronApp, parent);
   await answerMessageBoxes(electronApp);
   await clickMenu(electronApp, CLONE_REPOSITORY);
