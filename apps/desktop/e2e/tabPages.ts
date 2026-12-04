@@ -59,10 +59,14 @@ export async function stripTabs(
   );
 }
 
-/** The focused Tab's page, once the strip shows `count` Tabs. */
+/** The focused Tab's page, once the strip shows `count` Tabs and the focused
+ *  one is a repository's: a repository a launch names takes the place of the
+ *  new tab the window starts on (#501), so until it does, that new tab is the
+ *  one in front. */
 export async function focusedTabPage(app: ElectronApplication, count = 1): Promise<Page> {
   const window = await windowPage(app);
   await expect(window.locator("#tabStrip .tab")).toHaveCount(count);
+  await expect(window.locator("#tabStrip .tab.focused")).not.toHaveClass(/newTab/);
   const id = Number(await window.locator("#tabStrip .tab.focused").getAttribute("data-tab-id"));
   return tabPage(app, id);
 }
