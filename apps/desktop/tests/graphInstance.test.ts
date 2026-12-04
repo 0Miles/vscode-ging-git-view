@@ -55,17 +55,27 @@ vi.mock("@ging/core/extension/stashWatch", async (importOriginal) => {
 /** Git paths that answer as set here instead of running a git: one that
  *  cannot start, or one that ran and failed, the way no real git on the test
  *  machine can be made to on cue (#523). Every other git path runs git. */
-const fakedGits = vi.hoisted(() => new Map<string, GitSpawnResult>());
+const fakedGits = vi.hoisted(() => new Map<string, GitSpawnResult | { rejects: unknown }>());
 vi.mock("@ging/core/backend/gitSpawn", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@ging/core/backend/gitSpawn")>();
   return {
     ...actual,
     spawnGit: (options: GitSpawnOptions) => {
       const faked = fakedGits.get(options.gitPath);
-      return faked === undefined ? actual.spawnGit(options) : Promise.resolve(faked);
+      if (faked === undefined) return actual.spawnGit(options);
+      return "rejects" in faked ? Promise.reject(faked.rejects) : Promise.resolve(faked);
     }
   };
 });
+
+/** A git path that runs through a file, which `spawn` itself throws for
+ *  (ENOTDIR on POSIX): the file goes when the test finishes. */
+function gitPathThroughFile(): string {
+  const dir = makeTempDir("ngg-git-through-file-");
+  onTestFinished(() => rmrf(dir));
+  fs.writeFileSync(path.join(dir, "file"), "");
+  return toRepoPath(path.join(dir, "file", "git"));
+}
 
 const EMAIL = "alice@example.com";
 
@@ -398,7 +408,7 @@ describe("a graph instance", () => {
   describe("keeps its own repository when git could not say it is none (#523)", () => {
     /** A git path set up in `fakedGits` to answer `result`, until the test
      *  ends. */
-    const fakeGit = (result: GitSpawnResult) => {
+    const fakeGit = (result: GitSpawnResult | { rejects: unknown }) => {
       const gitPath = `/fake/git-${fakedGits.size}`;
       fakedGits.set(gitPath, result);
       onTestFinished(() => void fakedGits.delete(gitPath));
@@ -411,6 +421,13 @@ describe("a graph instance", () => {
 
     it.each([
       ["a git path naming no git", () => "/no/such/folder/git", "ENOENT"],
+      // The real spawnGit, which rejects here: Node's spawn throws.
+      ["a git path running through a file (ENOTDIR)", gitPathThroughFile, "could not be run"],
+      [
+        "git failing to start with no pipes, as for EMFILE",
+        () => fakeGit({ rejects: new TypeError("Cannot read properties of undefined") }),
+        "could not be run"
+      ],
       ["git failing to start: ENOENT", () => spawnFails("ENOENT"), "ENOENT"],
       ["git failing to start: EBUSY", () => spawnFails("EBUSY"), "EBUSY"],
       ["git failing to start: EMFILE", () => spawnFails("EMFILE"), "EMFILE"],

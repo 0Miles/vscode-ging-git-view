@@ -11,15 +11,16 @@ import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/h
 // The real git, except for a git path named in `faked`: that one answers as
 // set there, the way a git that cannot start, or one that ran and failed,
 // would — what no real git on the test machine can be made to do on cue.
-const faked = vi.hoisted(() => new Map<string, GitSpawnResult>());
+const faked = vi.hoisted(() => new Map<string, GitSpawnResult | { rejects: unknown }>());
 vi.mock("@ging/core/backend/gitSpawn", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@ging/core/backend/gitSpawn")>();
   return {
     ...actual,
-    spawnGit: (options: GitSpawnOptions) =>
-      faked.has(options.gitPath)
-        ? Promise.resolve(faked.get(options.gitPath)!)
-        : actual.spawnGit(options)
+    spawnGit: (options: GitSpawnOptions) => {
+      const answer = faked.get(options.gitPath);
+      if (answer === undefined) return actual.spawnGit(options);
+      return "rejects" in answer ? Promise.reject(answer.rejects) : Promise.resolve(answer);
+    }
   };
 });
 
@@ -102,6 +103,27 @@ describe("repoPresence", () => {
     expect(await repoPresence(dir, spawnFails(code))).toEqual({
       kind: "unknown",
       why: expect.stringMatching(new RegExp(`^git could not be run for ${dir}: .*${code}`))
+    });
+  });
+
+  it("is unknown when the real spawnGit rejects: a git path under a file (ENOTDIR)", async () => {
+    const dir = repo();
+    // `f` is a file of the repository: Node's spawn throws, and spawnGit
+    // rejects, where a path into it is spawned (ENOTDIR on POSIX).
+    const gitPath = `${dir}/f/git`;
+    expect(await repoPresence(dir, gitPath)).toEqual({
+      kind: "unknown",
+      why: expect.stringMatching(new RegExp(`^git could not be run for ${dir}: `))
+    });
+  });
+
+  it("is unknown when spawnGit rejects as it does for EMFILE, a child with no pipes", async () => {
+    const dir = repo();
+    const error = new TypeError("Cannot read properties of undefined (reading 'on')");
+    faked.set("/fake/git-no-pipes", { rejects: error });
+    expect(await repoPresence(dir, "/fake/git-no-pipes")).toEqual({
+      kind: "unknown",
+      why: `git could not be run for ${dir}: ${String(error)}`
     });
   });
 

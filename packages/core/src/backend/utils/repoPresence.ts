@@ -91,12 +91,16 @@ export async function repoPresence(repo: string, gitPath: string): Promise<RepoP
   const unreachable = await unreachableGitDir(repo);
   if (unreachable !== null) return { kind: "unknown", why: unreachable };
 
+  // `spawnGit` reports most git that cannot start as `error`, but rejects for
+  // some: Node throws from `spawn` itself for `ENOTDIR` and `EBUSY`, and
+  // hands back a child with no pipes for `EMFILE` (#523 review). Either way
+  // git could not be asked.
   const ran = await spawnGit({
     gitPath,
     cwd: repo,
     args: ["rev-parse", "--is-inside-work-tree"],
     timeoutMs: ANSWER_WITHIN_MS
-  });
+  }).catch((error: unknown) => ({ kind: "error" as const, error }));
   if (ran.kind === "error") {
     return { kind: "unknown", why: `git could not be run for ${repo}: ${String(ran.error)}` };
   }
