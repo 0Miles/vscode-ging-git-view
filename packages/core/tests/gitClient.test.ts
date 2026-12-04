@@ -67,10 +67,7 @@ describe("gitClientFactory (real git)", () => {
     // prefix, which a localised git translates (#533). Only the messages are
     // pinned; the user's other locale categories pass through.
     it("pins git's messages to English whatever the user's locale", async () => {
-      git(
-        ["config", "alias.nggecholocale", '!printf %s "$LC_MESSAGES|$LANGUAGE|$LC_TIME"'],
-        repo
-      );
+      git(["config", "alias.nggecholocale", '!printf %s "$LC_MESSAGES|$LANGUAGE|$LC_TIME"'], repo);
       setEnv("LC_TIME", "zh_TW.UTF-8");
       const client = gitClientFactory(repo, "git");
       expect(await client.getInstance().raw(["nggecholocale"])).toBe("C|C|zh_TW.UTF-8");
