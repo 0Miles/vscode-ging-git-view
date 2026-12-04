@@ -26,6 +26,11 @@ const MARKER = "ging-desktop-entry";
 const MONACO_MARKER = "monaco-diff-editor";
 const isMonaco = (path: string) => path.includes("monaco-editor/");
 
+// The desktop entry's worktree items in the graph's menus (#513, ADR-0035):
+// under `src/desktop/`, so the boundary read covers them; named all the same,
+// with what they ask of the host, so the criterion has a check of its own.
+const isGraphWorktreeMenu = (path: string) => path.endsWith("src/desktop/graphWorktreeMenu.ts");
+
 type Bundle = { text: string; inputs: string[] };
 let bundles: { vscode: Bundle; desktop: Bundle };
 let editors: Bundle;
@@ -102,6 +107,18 @@ describe("the webview entries' bundles", () => {
 
   it("keep the marker in the desktop entry's bundle", () => {
     expect(bundles.desktop.text).toContain(MARKER);
+  });
+
+  it("leave the graph's worktree items out of the extension's bundle (#513)", () => {
+    // The module that makes them, and what choosing each asks of the host:
+    // the graph's menus take them only from the entry that hands them in
+    // (ADR-0035), and the VS Code entry hands in none.
+    const asks = ['"sideViewAddWorktree"', '"sideViewAddWorktreeAtCommit"'];
+    expect(bundles.vscode.inputs.filter(isGraphWorktreeMenu)).toEqual([]);
+    for (const ask of asks) expect(bundles.vscode.text).not.toContain(ask);
+    // The control: the same reads find them in the desktop entry's.
+    expect(bundles.desktop.inputs.filter(isGraphWorktreeMenu)).toHaveLength(1);
+    for (const ask of asks) expect(bundles.desktop.text).toContain(ask);
   });
 
   it("bring no Monaco into the extension's bundle (#404)", () => {

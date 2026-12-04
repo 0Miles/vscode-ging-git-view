@@ -379,6 +379,69 @@ describe("add", () => {
   });
 });
 
+// Adding a worktree from a commit (#513): the graph's commit menu's, on a new
+// branch made at that commit unless the start point asked is changed.
+
+describe("addAtCommit", () => {
+  it("makes a new branch at the commit, offered as the start point, without asking which branch", async () => {
+    const r = repo();
+    const first = out(["rev-parse", "HEAD"], r);
+    git(["commit", "--allow-empty", "-m", "second"], r);
+    const target = path.join(place(), "from-first");
+    const h = harness(r);
+    // The start point's answer is what it offered.
+    h.answer("from-first", first, target);
+
+    expect(await h.commands.addAtCommit(r, first)).toBe(toRepoPath(target));
+    expect(h.picks()).toEqual([]);
+    expect(h.inputs().map(({ prompt, value }) => [prompt, value])).toEqual([
+      ["worktree.add.newBranchPrompt", undefined],
+      ["worktree.add.startPointPrompt|from-first", first],
+      ["worktree.add.pathPrompt|from-first", expect.stringMatching(/-from-first$/)]
+    ]);
+    expect(out(["symbolic-ref", "--short", "HEAD"], target)).toBe("from-first");
+    expect(out(["rev-parse", "from-first"], r)).toBe(first);
+    expect(out(["rev-parse", "HEAD"], r)).not.toBe(first);
+  });
+
+  it("makes it where the start point was changed to", async () => {
+    const r = repo();
+    const first = out(["rev-parse", "HEAD"], r);
+    git(["commit", "--allow-empty", "-m", "second"], r);
+    const target = path.join(place(), "moved");
+    const h = harness(r);
+    h.answer("moved", "main", target);
+
+    expect(await h.commands.addAtCommit(r, first)).toBe(toRepoPath(target));
+    expect(out(["rev-parse", "moved"], r)).toBe(out(["rev-parse", "main"], r));
+  });
+
+  it("refuses a branch name taken, never resetting it", async () => {
+    const r = repo();
+    const first = out(["rev-parse", "HEAD"], r);
+    const h = harness(r);
+    h.answer("main");
+
+    expect(await h.commands.addAtCommit(r, first)).toBeNull();
+    expect(h.inputs()[0].validate?.("main")).toBe("worktree.add.branchExists|main");
+    expect(worktreePaths(r)).toHaveLength(1);
+    expect(h.mutated()).toBe(false);
+  });
+
+  it("starts nothing while another worktree command is under way", async () => {
+    const r = repo();
+    git(["branch", "feat"], r);
+    const first = out(["rev-parse", "HEAD"], r);
+    const h = harness(r);
+    h.answer(path.join(place(), "feat"));
+
+    const running = h.commands.add(r, "feat");
+    expect(await h.commands.addAtCommit(r, first)).toBeNull();
+    await running;
+    expect(h.inputs()).toHaveLength(1);
+  });
+});
+
 // Lock, Unlock and Prune (#511), against real git as Add is: whether each went
 // through is read off `git worktree list --porcelain` here, as the command
 // itself reads it (ADR-0030).

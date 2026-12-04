@@ -323,6 +323,13 @@ function setUp(
             worktrees.push(entry);
             return entry.path;
           },
+          addAtCommit: async (commit) => {
+            addAsked.push(`commit ${commit}`);
+            const entry = adds(commit);
+            if (entry === null) return null;
+            worktrees.push(entry);
+            return entry.path;
+          },
           // As git would: what is listed from then on changes.
           lock: async (target) => {
             worktreeChanges.push(`lock ${target}`);
@@ -1208,6 +1215,44 @@ describe("the desktop Worktrees view's host half", () => {
       expect(switched).toEqual([]);
     });
 
+    it("reads the branches again before refusing one it has not read: the graph's Refresh may have (#513)", async () => {
+      const { views, settled, switched, addAsked, reads } = setUp(
+        {},
+        { worktrees: listed(), adds: added }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await settled();
+      // Made after the side views last read the branches, as only the
+      // graph's own Refresh saw.
+      reads.mockImplementation(async () => {
+        const now = facts();
+        return { ...now, branches: [...now.branches, "fresh"] };
+      });
+      reads.mockClear();
+
+      await views.receive({ command: "sideViewAddWorktree", branch: "fresh" });
+
+      expect(reads.mock.calls).toEqual([[REPO, { hard: true }]]);
+      expect(addAsked).toEqual(["fresh"]);
+      expect(switched).toEqual([ADDED]);
+    });
+
+    it("adds one on a branch the tree's toggles hide: the graph's menu names it too (#513)", async () => {
+      const { views, sent, settled, switched, addAsked } = setUp(
+        { showInactiveBranches: false },
+        { worktrees: listed(), adds: added }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await settled();
+      // Not in the tree the page was sent.
+      expect(JSON.stringify(sent.at(-1)?.branches?.roots)).not.toContain('"old"');
+
+      await views.receive({ command: "sideViewAddWorktree", branch: "old" });
+
+      expect(addAsked).toEqual(["old"]);
+      expect(switched).toEqual([ADDED]);
+    });
+
     it("does not switch when none was added", async () => {
       const { views, settled, switched, addAsked } = setUp(
         {},
@@ -1234,6 +1279,78 @@ describe("the desktop Worktrees view's host half", () => {
 
       expect(addAsked).toEqual([]);
       expect(switched).toEqual([]);
+    });
+
+    describe("from a commit (#513)", () => {
+      const SHA1 = "0123456789abcdef0123456789abcdef01234567";
+      const SHA256 = "0123456789abcdef".repeat(4);
+
+      it.each([SHA1, SHA256])(
+        "adds one on a new branch at %s, a full hash, then switches to it",
+        async (commit) => {
+          const { views, settled, switched, addAsked } = setUp(
+            {},
+            { worktrees: listed(), adds: added }
+          );
+          await views.receive({ command: "sideViewReady" });
+          await settled();
+
+          await views.receive({ command: "sideViewAddWorktreeAtCommit", commit });
+
+          expect(addAsked).toEqual([`commit ${commit}`]);
+          expect(switched).toEqual([ADDED]);
+        }
+      );
+
+      it.each([
+        ["an abbreviated hash", SHA1.slice(0, 7)],
+        ["a ref", "main"],
+        ["an option", "--orphan"],
+        ["an upper-case hash", SHA1.toUpperCase()]
+      ])("adds none from %s", async (_case, commit) => {
+        const { views, settled, switched, addAsked } = setUp(
+          {},
+          { worktrees: listed(), adds: added }
+        );
+        await views.receive({ command: "sideViewReady" });
+        await settled();
+
+        await views.receive({ command: "sideViewAddWorktreeAtCommit", commit });
+
+        expect(addAsked).toEqual([]);
+        expect(switched).toEqual([]);
+      });
+
+      it("adds none in a standalone worktree Tab (#516)", async () => {
+        const { views, settled, addAsked } = setUp(
+          {},
+          { standalone: true, worktrees: listed(), adds: added }
+        );
+        await views.receive({ command: "sideViewReady" });
+        await settled();
+
+        await views.receive({ command: "sideViewAddWorktreeAtCommit", commit: SHA1 });
+
+        expect(addAsked).toEqual([]);
+      });
+
+      it("words the graph's commit menu's item", async () => {
+        const { views, settled } = setUp({}, { worktrees: listed() });
+        await views.receive({ command: "sideViewReady" });
+        const { strings } = await settled();
+
+        expect(strings.createWorktreeFromCommit).toBe("desktop.graph.createWorktreeFromCommit");
+      });
+
+      it("takes the page's ask only well formed", () => {
+        expect(isSideViewRequest({ command: "sideViewAddWorktreeAtCommit", commit: SHA1 })).toBe(
+          true
+        );
+        expect(isSideViewRequest({ command: "sideViewAddWorktreeAtCommit", commit: 1 })).toBe(
+          false
+        );
+        expect(isSideViewRequest({ command: "sideViewAddWorktreeAtCommit" })).toBe(false);
+      });
     });
 
     it("words both entries, and why the branch menu's is greyed out", async () => {
