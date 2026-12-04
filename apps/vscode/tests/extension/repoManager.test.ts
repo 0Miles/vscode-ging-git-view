@@ -6,9 +6,9 @@ import { Config } from "@ging/vscode/config";
 import { createRepoManager } from "@ging/vscode/extension/repoManager";
 import { StatusBarItem } from "@ging/vscode/statusBarItem";
 
-import { rmrf } from "@ging/core/tests/helpers";
+import { makeTempDir, rmrf } from "@ging/core/tests/helpers";
 
-import { useSeededRepo } from "./helpers";
+import { useSharedRepo } from "./helpers";
 
 function makeManager(initialRepos: GitRepoSet = {}) {
   const store = { repos: { ...initialRepos } };
@@ -232,10 +232,19 @@ suite("repoManager", () => {
   });
 
   suite("checkReposExist", () => {
+    // One repo for the suite, only read: a repo that still exists. The others
+    // are folders made and removed again, with no repo copied and refreshed
+    // before each test only for it to be deleted (#536).
     let repo: string;
-    useSeededRepo((dir) => {
+    useSharedRepo((dir) => {
       repo = dir;
     });
+    /** A folder that existed, and no longer does. */
+    const gone = () => {
+      const dir = makeTempDir("ngg-gone-");
+      rmrf(dir);
+      return dir;
+    };
 
     test("returns false and keeps repos when all repos still exist", async () => {
       const { manager, store } = makeManager({ [repo]: { columnWidths: null } });
@@ -245,16 +254,15 @@ suite("repoManager", () => {
     });
 
     test("returns true and removes repos that no longer exist", async () => {
-      rmrf(repo);
-      const { manager, store } = makeManager({ [repo]: { columnWidths: null } });
+      const removed = gone();
+      const { manager, store } = makeManager({ [removed]: { columnWidths: null } });
       const changed = await manager.checkReposExist();
       assert.strictEqual(changed, true);
-      assert.ok(!Object.keys(store.repos).includes(repo));
+      assert.ok(!Object.keys(store.repos).includes(removed));
     });
 
     test("calls sendRepos when repos are removed", async () => {
-      rmrf(repo);
-      const { manager, statusBar } = makeManager({ [repo]: { columnWidths: null } });
+      const { manager, statusBar } = makeManager({ [gone()]: { columnWidths: null } });
       await manager.checkReposExist();
       assert.ok(statusBar.lastCount >= 0);
     });

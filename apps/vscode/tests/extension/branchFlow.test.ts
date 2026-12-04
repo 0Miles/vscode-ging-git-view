@@ -33,6 +33,20 @@ import { useSharedRepo } from "./helpers";
 // expectations are read from git, not written in.
 const noop = () => {};
 
+/**
+ * Mocha budgets for the two dispatch tests here that timed out at Mocha's
+ * 2000ms default beside a vitest run (#438, #459), by how many times they spawn
+ * git. Measured in the extension host on macOS, 10 cores (#536): commitDetails
+ * for HEAD, four spawns, 35–58ms over ten idle runs and 278ms beside vitest and
+ * 80 busy loops (a load average near 100); the stash's readers, seven spawns
+ * and three editors opened, 144–174ms idle and 560ms so loaded. Neither comes
+ * near 2000ms there, and neither body has a spawn to spare. On Windows one
+ * spawn has taken 2.6s under load (workspaceSearch.test.ts, #425): each budget
+ * is its spawns at that.
+ */
+const FOUR_SPAWN_TIMEOUT_MS = 10_000;
+const STASH_READERS_TIMEOUT_MS = 20_000;
+
 const resolveShowRemote = () => true;
 
 /** Dependency slices a test may want to *observe* or steer rather than take
@@ -173,7 +187,8 @@ suite("branchFlow (integration)", () => {
       }
     });
 
-    test("selectRepo then commitDetails posts non-null details for HEAD", async () => {
+    test("selectRepo then commitDetails posts non-null details for HEAD", async function () {
+      this.timeout(FOUR_SPAWN_TIMEOUT_MS);
       const head = cp
         .execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoPath })
         .toString()
@@ -389,7 +404,8 @@ suite("a stash's untracked file opens with its contents (integration)", () => {
   const textOf = async (uri: vscode.Uri) =>
     (await vscode.workspace.openTextDocument(uri)).getText();
 
-  test("each reader of the CDV row reads the stashed file", async () => {
+  test("each reader of the CDV row reads the stashed file", async function () {
+    this.timeout(STASH_READERS_TIMEOUT_MS);
     const send = await dispatch();
 
     const [details] = await send({
