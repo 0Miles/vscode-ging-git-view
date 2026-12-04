@@ -97,5 +97,37 @@ describe("the desktop Watcher", () => {
     const s = subject();
     s.watcher.start(`${s.repo("a")}/no-such-folder`);
     expect(s.errors).toEqual([expect.stringContaining("no-such-folder")]);
+    expect(s.watcher.isWatching(`${s.repo("a")}/no-such-folder`)).toBe(false);
+  });
+
+  it("watches nothing once stopped", () => {
+    const s = subject();
+    const repo = s.repo("a");
+    s.watcher.start(repo);
+    s.watcher.stop();
+    expect(s.watcher.isWatching(repo)).toBe(false);
+  });
+
+  it("watches its folder no longer once it went away, nor once it came back (#523)", async () => {
+    const s = subject();
+    const repo = s.repo("a");
+    s.watcher.start(repo);
+    // The folder away — a disk taken out — and another back at its path: the
+    // disk mounted again.
+    const away = `${repo}-away`;
+    fs.renameSync(repo, away);
+    onTestFinished(() => rmrf(away));
+    expect(s.watcher.isWatching(repo)).toBe(false);
+    fs.cpSync(away, repo, { recursive: true });
+    expect(s.watcher.isWatching(repo)).toBe(false);
+    await s.settle();
+
+    // Started again, it watches the folder there now.
+    const before = s.refreshes();
+    s.watcher.start(repo);
+    expect(s.watcher.isWatching(repo)).toBe(true);
+    await s.write(repo, "f");
+    await s.settle();
+    expect(s.refreshes()).toBeGreaterThan(before);
   });
 });

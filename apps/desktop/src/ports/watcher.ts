@@ -54,6 +54,19 @@ export function watchOneOnDisk(onError: (message: string) => void): WatchOne {
   };
 }
 
+/** Which folder a path names now — a folder gone and come back is another
+ *  one, though at the same path — or null when it names none. The time it was
+ *  made as well as its inode: a file system may give a new folder the inode
+ *  of one just deleted. */
+function folderIdentity(repo: string): string | null {
+  try {
+    const stat = fs.statSync(repo, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
 /** `onRepoChange` is the graph refresh: called once the watched repository
  *  has changed and gone quiet again, never for a change made while muted. */
 export function createDesktopWatcher(
@@ -65,6 +78,8 @@ export function createDesktopWatcher(
   }: DesktopWatcherOptions = {}
 ): DesktopWatcher {
   let fsWatcher: fs.FSWatcher | null = null;
+  /** What `fsWatcher` watches: the path, and the folder it named then. */
+  let watched: { repo: string; folder: string | null } | null = null;
   let pending: NodeJS.Timeout | null = null;
   /** Changes are ignored until then: forever while muted, and for the grace
    *  after `unmute`. */
@@ -78,6 +93,7 @@ export function createDesktopWatcher(
   const stop = () => {
     fsWatcher?.close();
     fsWatcher = null;
+    watched = null;
     cancelPending();
   };
 
@@ -97,15 +113,27 @@ export function createDesktopWatcher(
     start(repo) {
       stop();
       try {
+        const folder = folderIdentity(repo);
         const watcher = fs.watch(repo, { recursive: true }, (_event, file) => changed(file));
         watcher.on("error", (e) => {
           onError(`Stopped watching ${repo}: ${String(e)}`);
           if (fsWatcher === watcher) stop();
         });
         fsWatcher = watcher;
+        watched = { repo, folder };
       } catch (e) {
         onError(`Cannot watch ${repo}: ${String(e)}`);
       }
+    },
+    // A watch on a folder that went away watches what is gone, though its path
+    // names a folder again (#523): a disk mounted again, a clone made anew.
+    isWatching(repo) {
+      return (
+        fsWatcher !== null &&
+        watched?.repo === repo &&
+        watched.folder !== null &&
+        folderIdentity(repo) === watched.folder
+      );
     },
     mute() {
       resumeAt = Infinity;

@@ -520,6 +520,31 @@ describe("a graph instance", () => {
     ]);
   });
 
+  it("watches its folder again once it went away and came back, when its repository is selected again (#523)", async () => {
+    const { repos, open, logged } = setUp();
+    const repo = repos[0];
+    const page = open(repo);
+    await page.receive({ command: "selectRepo", repo });
+    // The folder away — a disk taken out — and another back at its path: the
+    // disk mounted again.
+    const away = `${repo}-away`;
+    fs.renameSync(repo, away);
+    onTestFinished(() => rmrf(away));
+    fs.cpSync(away, repo, { recursive: true });
+    // Whatever the copy itself made the old watch do is over.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    await page.receive({ command: "selectRepo", repo });
+    const before = sentOf(page.posted, "refresh").length;
+    git(["commit", "-q", "--allow-empty", "-m", "outside"], repo);
+
+    await vi.waitFor(() => expect(sentOf(page.posted, "refresh").length).toBeGreaterThan(before), {
+      timeout: 5000,
+      interval: 50
+    });
+    expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
+  });
+
   it("stops watching its folder when disposed of, even when another part of it throws (#510)", async () => {
     const { shared, repos, open } = setUp();
     // An earlier test's watches, closed as it ended, are gone once the loop

@@ -122,7 +122,10 @@ describe("the desktop RepoSource", () => {
       [
         "git failing to start: EBUSY",
         () =>
-          fakeGit({ kind: "error", error: Object.assign(new Error("spawn EBUSY"), { code: "EBUSY" }) })
+          fakeGit({
+            kind: "error",
+            error: Object.assign(new Error("spawn EBUSY"), { code: "EBUSY" })
+          })
       ],
       [
         "git failing to start: EMFILE",

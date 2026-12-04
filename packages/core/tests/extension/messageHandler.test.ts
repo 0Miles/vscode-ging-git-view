@@ -33,7 +33,7 @@ import {
 const HASH = "0123456789abcdef0123456789abcdef01234567";
 
 function harness(depOverrides: Partial<MessageHandlerDeps> = {}) {
-  const { ports, calls, answers } = fakePorts();
+  const { ports, calls, answers, watcherStops } = fakePorts();
   const { webview, posted, receive } = fakeWebview();
   const bridge = webviewBridgeFactory(webview, ports.watcher, () => calls.push(["repoMutated"]));
   const filterListeners: ((change: BranchFilterChange) => void)[] = [];
@@ -81,6 +81,7 @@ function harness(depOverrides: Partial<MessageHandlerDeps> = {}) {
     posted,
     handlers,
     fireFilterChange: (change: BranchFilterChange) => filterListeners.forEach((l) => l(change)),
+    watcherStops,
     send: receive
   };
 }
@@ -105,6 +106,21 @@ describe("selectRepo", () => {
   it("does nothing for the repo it is already on", async () => {
     const h = harness();
     await h.send({ command: "selectRepo", repo });
+    h.calls.length = 0;
+    await h.send({ command: "selectRepo", repo });
+    expect(h.calls).toEqual([]);
+  });
+
+  it("watches the repo it is already on again once its watcher stopped, and nothing more (#523)", async () => {
+    const h = harness();
+    await h.send({ command: "selectRepo", repo });
+    // Its folder went away and came back: the watcher watches it no longer.
+    h.watcherStops();
+    h.calls.length = 0;
+    await h.send({ command: "selectRepo", repo });
+    expect(h.calls).toEqual([["watcher.start", repo]]);
+
+    // Watching it again: left as it is.
     h.calls.length = 0;
     await h.send({ command: "selectRepo", repo });
     expect(h.calls).toEqual([]);

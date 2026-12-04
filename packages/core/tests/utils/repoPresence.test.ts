@@ -170,7 +170,10 @@ describe("repoPresence", () => {
   it("is unknown for a linked worktree whose common dir alone cannot be reached now", async () => {
     const { linked } = linkedWorktree();
     // Its own Git folder there, the common dir it names elsewhere and gone.
-    const gitDir = fs.readFileSync(path.join(linked, ".git"), "utf8").replace(/^gitdir: /, "").trim();
+    const gitDir = fs
+      .readFileSync(path.join(linked, ".git"), "utf8")
+      .replace(/^gitdir: /, "")
+      .trim();
     const away = toRepoPath(path.join(folder("ngg-presence-common-"), "gone"));
     fs.writeFileSync(path.join(gitDir, "commondir"), `${away}\n`);
 

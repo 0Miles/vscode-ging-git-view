@@ -308,6 +308,9 @@ export interface Clipboard {
 export interface Watcher {
   /** Watch `repo` instead of whatever was watched before. */
   start(repo: string): void;
+  /** Whether it watches `repo` now: started on it, and not stopped since —
+   *  by an error, or by the folder it watched going away (#523). */
+  isWatching(repo: string): boolean;
   /** Ignore changes until `unmute` — GING's own git commands are about to make
    *  some, and their effect is reported by other means (ADR-0013). */
   mute(): void;

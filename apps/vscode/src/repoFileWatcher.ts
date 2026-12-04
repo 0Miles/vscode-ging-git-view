@@ -32,6 +32,11 @@ export class RepoFileWatcher {
     this.fsWatcher.onDidDelete((uri) => this.refresh(uri));
   }
 
+  public isWatching(repo: string) {
+    // VS Code's own watcher follows a folder that goes and comes back.
+    return this.fsWatcher !== null && this.repo === repo;
+  }
+
   public stop() {
     if (this.fsWatcher !== null) {
       this.fsWatcher.dispose();

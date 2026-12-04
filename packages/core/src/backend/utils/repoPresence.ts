@@ -10,7 +10,10 @@ import { isUsableRepoPathAsync } from "./repoPath";
  * repository — git ran and said so; or unknown, `why` saying what kept it
  * from being told. A host drops a known repository on `notRepo` alone.
  */
-export type RepoPresence = { kind: "repo" } | { kind: "notRepo" } | { kind: "unknown"; why: string };
+export type RepoPresence =
+  | { kind: "repo" }
+  | { kind: "notRepo" }
+  | { kind: "unknown"; why: string };
 
 /** How long git may take to answer before the answer is unknown: a network
  *  share gone away may hold it. */

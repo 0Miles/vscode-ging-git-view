@@ -713,7 +713,13 @@ export function registerMessageHandlers(
   bridge.onMessage(
     "selectRepo",
     (msg) => {
-      if (msg.repo === currentRepo) return;
+      if (msg.repo === currentRepo) {
+        // Its folder went away and came back, or the watch failed: watched
+        // again, or changes made outside GING would refresh nothing (#523).
+        // A watcher still watching it is left as it is.
+        if (!watcher.isWatching(msg.repo)) watcher.start(msg.repo);
+        return;
+      }
       // A falsy path is not a selection, and it is the one input that fails
       // *quietly*: simple-git treats an empty `baseDir` as absent and falls
       // back to `process.cwd()`, which reads as a repository whenever VS Code
