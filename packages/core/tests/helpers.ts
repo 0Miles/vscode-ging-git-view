@@ -42,30 +42,9 @@ export function git(args: string[], cwd: string) {
   cp.execFileSync("git", args, { cwd, stdio: "pipe" });
 }
 
-/** Run git in `cwd` and return what it printed, trimmed. For output whose
- *  leading or trailing whitespace is part of what is asserted, `rawOut`. */
-export function out(cwd: string, ...args: string[]): string {
-  return rawOut(cwd, ...args).trim();
-}
-
-/** Run git in `cwd` and return what it printed, exactly. */
-export function rawOut(cwd: string, ...args: string[]): string {
-  return cp.execFileSync("git", args, { cwd, stdio: "pipe" }).toString();
-}
-
-/** Run git in `cwd` where it is expected to fail — a merge or rebase stopped
- *  by a conflict — and carry on either way. */
-export function gitMayFail(args: string[], cwd: string): void {
-  try {
-    cp.execFileSync("git", args, { cwd, stdio: "pipe" });
-  } catch {
-    /* expected: the conflict is what the caller wanted */
-  }
-}
-
 /** What `git rev-parse <revision>` prints in `repo`, trimmed. */
 export function rev(repo: string, revision: string): string {
-  return out(repo, "rev-parse", revision);
+  return cp.execFileSync("git", ["rev-parse", revision], { cwd: repo }).toString().trim();
 }
 
 /** Run git against a bare repo (which has no working tree) and capture stdout.
@@ -230,27 +209,6 @@ export function pushTwoStashes(repo: string): { older: string; newer: string } {
   fs.writeFileSync(path.join(repo, "f"), "newer");
   git(["stash", "push", "-m", "newer"], repo);
   return { older, newer: rev(repo, "stash@{0}") };
-}
-
-/**
- * A `makeRepo()` in the middle of a merge that conflicts on every name in
- * `names`: main and side both change each of them from "base", so merging side
- * into main leaves each one unmerged at stages 1, 2 and 3. The caller removes
- * it, as it would a `makeRepo()`.
- */
-export function makeMergeConflict(names: readonly string[]): string {
-  const repo = makeRepo();
-  for (const name of names) fs.writeFileSync(path.join(repo, name), "base\n");
-  git(["add", "-A"], repo);
-  git(["commit", "-m", "base"], repo);
-  git(["checkout", "-b", "side"], repo);
-  for (const name of names) fs.writeFileSync(path.join(repo, name), "side\n");
-  git(["commit", "-am", "side"], repo);
-  git(["checkout", "main"], repo);
-  for (const name of names) fs.writeFileSync(path.join(repo, name), "main\n");
-  git(["commit", "-am", "main"], repo);
-  gitMayFail(["merge", "side"], repo);
-  return repo;
 }
 
 /**
