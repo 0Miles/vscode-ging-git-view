@@ -11,6 +11,9 @@
  *                               it is answered
  *   git log                     the `git log` that answer runs, from its
  *                               spawn until its output closed
+ *   page to first commit row    the page starting, until its graph drew its
+ *                               first commit row, as the page tells it
+ *                               (`firstCommitRowDrawn`)
  *
  * Once per page load: a page loaded anew times its first graph again. */
 
@@ -26,6 +29,9 @@ export type FirstGraphTimes = {
   answered(message: { command: string }): void;
   /** The graph's git client's command handler. */
   spawned: GitCommandHandler;
+  /** The page drew its first commit row `ms` after it started, by its own
+   *  clock. */
+  drawn(ms: number): void;
 };
 
 /** The requests whose first answer is a step of the first graph. */
@@ -43,12 +49,14 @@ export function createFirstGraphTimes(
   /** Whether this page load's git log has been spawned. */
   let logSpawned = false;
 
-  /** Log `step` once per page load, as the time since `from`. */
-  const timed = (step: string, from: number) => {
+  /** Log `step` once per page load, as taking `ms`. */
+  const took = (step: string, ms: number) => {
     if (logged.has(step)) return;
     logged.add(step);
-    log(`firstGraph step ${((now() - from) / 1000).toFixed(1)}s: ${step}`);
+    log(`firstGraph step ${(ms / 1000).toFixed(1)}s: ${step}`);
   };
+  /** Log `step` once per page load, as the time since `from`. */
+  const timed = (step: string, from: number) => took(step, now() - from);
 
   return {
     pageLoading() {
@@ -78,6 +86,9 @@ export function createFirstGraphTimes(
       void ended.then(() => {
         if (steps === logged) timed("git log", spawnedAt);
       });
+    },
+    drawn(ms) {
+      took("page to first commit row", ms);
     }
   };
 }

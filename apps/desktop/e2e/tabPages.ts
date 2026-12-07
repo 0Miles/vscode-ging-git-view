@@ -75,7 +75,7 @@ export async function focusedTabPage(app: ElectronApplication, count = 1): Promi
  * Loading… after 5 s in 5 of 60 tests (#490), and on a Windows machine with
  * every core busy a graph took 3.8–8.5 s to draw a reload, the same two git
  * loads (`AMEND_DRAWN_BUDGET_MS`, workingTree.spec.ts). Measured since with
- * each step written out (`firstGraph step`): on macOS (Apple silicon, 10
+ * each step written out (`firstGraph step`, firstGraphTimes.ts): on macOS (Apple silicon, 10
  * cores) idle, the first row 0.3–0.4 s after the page started, each step at
  * most 0.2 s; on the same machine at 88–98% CPU (12 busy processes, the
  * listed tests three times each, 24 first graphs) 0.4–1.1 s, `loadBranches`
@@ -101,35 +101,13 @@ export const GIT_PROMPT_BUDGET_MS = 30_000;
 
 /**
  * Wait for `page`'s first graph: its first commit row, or `commits` rows, drawn
- * within `FIRST_GRAPH_BUDGET_MS`. How long the page took to draw its first row,
- * from its start, is written to the output (`firstGraph step`), beside the
- * app's own steps (launch.ts), to measure the budget against. Read by the
- * page's own clock as it drew the row, not when the wait saw it.
+ * within `FIRST_GRAPH_BUDGET_MS`. How long each step of it took — the page's
+ * own to its first row included — the app writes to its log and launch.ts to
+ * the output (`firstGraph step`), whether this wait passes or not.
  */
 export async function firstGraphDrawn(page: Page, commits?: number): Promise<void> {
-  const drawnAt = page.evaluate(
-    () =>
-      new Promise<number>((resolve) => {
-        const row = "#commitTable tr.commit";
-        if (document.querySelector(row) !== null) {
-          resolve(performance.now());
-          return;
-        }
-        const observer = new MutationObserver(() => {
-          if (document.querySelector(row) === null) return;
-          observer.disconnect();
-          resolve(performance.now());
-        });
-        observer.observe(document, { childList: true, subtree: true });
-      })
-  );
-  // A wait that fails first leaves it to the page's end, and nothing to say.
-  drawnAt.catch(() => {});
   const rows = page.locator("#commitTable tr.commit");
   const budget = { timeout: FIRST_GRAPH_BUDGET_MS };
   if (commits === undefined) await expect(rows.first()).toBeVisible(budget);
   else await expect(rows).toHaveCount(commits, budget);
-  const seconds = ((await drawnAt) / 1000).toFixed(1);
-  // eslint-disable-next-line no-console -- the run's output is where CI keeps it
-  console.log(`firstGraph step ${seconds}s: page to first commit row`);
 }

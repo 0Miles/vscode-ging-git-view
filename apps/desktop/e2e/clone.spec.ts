@@ -170,7 +170,10 @@ test("a remote that asks for credentials asks on the Welcome page, and a clone i
   await expect(panel).toBeVisible();
   await expect(panel.locator(".cloneTitle")).toHaveText(`Cloning ${remote.url}`);
   const input = window.locator("#hostPromptInput");
-  await expect(window.locator("#hostPromptTitle")).toHaveText(`GING: http://${host}`);
+  // git's first question, its title drawn with its field (askpass).
+  await expect(window.locator("#hostPromptTitle")).toHaveText(`GING: http://${host}`, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
   // git's whole prompt, `Username for '<url>': ` (#445).
   await expect(input).toHaveAttribute("placeholder", /^Username for '/, {
     timeout: GIT_PROMPT_BUDGET_MS

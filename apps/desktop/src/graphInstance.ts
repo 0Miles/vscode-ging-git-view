@@ -54,6 +54,7 @@ import {
   type FileHistoryHostMessage,
   isFileHistoryRequest
 } from "@ging/webview/desktop/fileHistory/protocol";
+import { isFirstCommitRowDrawn } from "@ging/webview/desktop/firstCommitRow";
 import type { SideViewMessage, SideViewRequest } from "@ging/webview/desktop/sideViews/protocol";
 import {
   isWorkingTreeRequest,
@@ -252,6 +253,8 @@ export function createGraphInstance(
         if (isDiffHunkRequest(posted)) return applyHunk(posted);
         if (isFileHistoryRequest(message)) return fileHistory.receive(message);
         if (isFileBlameRequest(posted)) return fileBlame.receive(posted);
+        // Its first commit row's time, for the log (#490).
+        if (isFirstCommitRowDrawn(posted)) return firstGraph.drawn(posted.ms);
         if (message.command === "markResolved") return markResolvedAsked(message, listener);
         if (message.command === "selectRepo" && message.repo !== repo) {
           if (!message.repo) return;

@@ -125,4 +125,18 @@ describe("a Tab page's first graph timed", () => {
       "firstGraph step 0.3s: loadBranches"
     ]);
   });
+
+  it("logs the page's own time to its first commit row, once per page load", () => {
+    const { times, logged } = setUp();
+
+    times.drawn(2_480);
+    times.drawn(2_900);
+    times.pageLoading();
+    times.drawn(640);
+
+    expect(logged).toEqual([
+      "firstGraph step 2.5s: page to first commit row",
+      "firstGraph step 0.6s: page to first commit row"
+    ]);
+  });
 });
