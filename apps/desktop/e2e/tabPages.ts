@@ -65,3 +65,71 @@ export async function focusedTabPage(app: ElectronApplication, count = 1): Promi
   const id = Number(await window.locator("#tabStrip .tab.focused").getAttribute("data-tab-id"));
   return tabPage(app, id);
 }
+
+/**
+ * How long a Tab's first graph may take to draw, from the app's start or a
+ * clone's end: the page starting, then its first git (`loadBranches`, then
+ * `loadCommits` and its `git log`). Not Playwright's 5 s default, which it
+ * once used by omission: on Windows 11 with every core busy (other E2E runs
+ * and dev servers beside it, about 59 node processes), the page still said
+ * Loading… after 5 s in 5 of 60 tests (#490), and on a Windows machine with
+ * every core busy a graph took 3.8–8.5 s to draw a reload, the same two git
+ * loads (`AMEND_DRAWN_BUDGET_MS`, workingTree.spec.ts). Measured since with
+ * each step written out (`firstGraph step`): on macOS (Apple silicon, 10
+ * cores) idle, the first row 0.3–0.4 s after the page started, each step at
+ * most 0.2 s; on the same machine at 88–98% CPU (12 busy processes, the
+ * listed tests three times each, 24 first graphs) 0.4–1.1 s, `loadBranches`
+ * the slowest step at 0.2–0.5 s, none near 5 s. Which step takes Windows past
+ * 5 s is to be read off the same lines there (#490's status record). About
+ * three and a half times the Windows reload's worst; the same budget as a
+ * page's first diff (`FIRST_DIFF_BUDGET`).
+ */
+export const FIRST_GRAPH_BUDGET_MS = 30_000;
+
+/**
+ * How long a question git asks once it has started — a credential, ssh's
+ * host key — may take to be asked in the page: git starting, reaching the
+ * remote, starting the askpass helper (the app's own binary run as Node), and
+ * the helper reaching the page. Not Playwright's 5 s default, which it once
+ * used by omission (#490, from #470's review). On a Windows machine at 85%
+ * CPU, other E2E runs beside it, an askpass question took 2 s to be asked, a
+ * clone with its two questions 6–11 s, and the default 5 s ran out in 4 of 10
+ * runs; on CI's ubuntu runner the clone took 0.9 s (phaseC.spec.ts's
+ * `GIT_WORK`, measured for #473). The same budget as `GIT_WORK`.
+ */
+export const GIT_PROMPT_BUDGET_MS = 30_000;
+
+/**
+ * Wait for `page`'s first graph: its first commit row, or `commits` rows, drawn
+ * within `FIRST_GRAPH_BUDGET_MS`. How long the page took to draw its first row,
+ * from its start, is written to the output (`firstGraph step`), beside the
+ * app's own steps (launch.ts), to measure the budget against. Read by the
+ * page's own clock as it drew the row, not when the wait saw it.
+ */
+export async function firstGraphDrawn(page: Page, commits?: number): Promise<void> {
+  const drawnAt = page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        const row = "#commitTable tr.commit";
+        if (document.querySelector(row) !== null) {
+          resolve(performance.now());
+          return;
+        }
+        const observer = new MutationObserver(() => {
+          if (document.querySelector(row) === null) return;
+          observer.disconnect();
+          resolve(performance.now());
+        });
+        observer.observe(document, { childList: true, subtree: true });
+      })
+  );
+  // A wait that fails first leaves it to the page's end, and nothing to say.
+  drawnAt.catch(() => {});
+  const rows = page.locator("#commitTable tr.commit");
+  const budget = { timeout: FIRST_GRAPH_BUDGET_MS };
+  if (commits === undefined) await expect(rows.first()).toBeVisible(budget);
+  else await expect(rows).toHaveCount(commits, budget);
+  const seconds = ((await drawnAt) / 1000).toFixed(1);
+  // eslint-disable-next-line no-console -- the run's output is where CI keeps it
+  console.log(`firstGraph step ${seconds}s: page to first commit row`);
+}

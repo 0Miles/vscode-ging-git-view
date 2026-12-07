@@ -17,7 +17,13 @@ import {
   messageBoxes
 } from "./mainProcess";
 import { startStallingRemote, type StallingRemote } from "./stallingRemote";
-import { focusedTabPage, stripTabs, windowPage } from "./tabPages";
+import {
+  firstGraphDrawn,
+  focusedTabPage,
+  GIT_PROMPT_BUDGET_MS,
+  stripTabs,
+  windowPage
+} from "./tabPages";
 import { startUnauthorizedRemote, type UnauthorizedRemote } from "./unauthorizedRemote";
 
 // Clone Repository (#395), end to end: from the Welcome page's button or the
@@ -116,7 +122,7 @@ test("Clone Repository clones a file:// remote into the folder chosen and opens 
 
   // The repository, in a folder named after it, in a Tab of its own.
   const page = await focusedTabPage(electronApp);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(fixture.commits.length);
+  await firstGraphDrawn(page, fixture.commits.length);
   expect((await stripTabs(window)).map(({ title }) => title)).toEqual(["project"]);
   const folder = path.join(parent, "project");
   const cloned = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: folder, env })
@@ -166,10 +172,14 @@ test("a remote that asks for credentials asks on the Welcome page, and a clone i
   const input = window.locator("#hostPromptInput");
   await expect(window.locator("#hostPromptTitle")).toHaveText(`GING: http://${host}`);
   // git's whole prompt, `Username for '<url>': ` (#445).
-  await expect(input).toHaveAttribute("placeholder", /^Username for '/);
+  await expect(input).toHaveAttribute("placeholder", /^Username for '/, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
   await window.keyboard.type("alice");
   await window.keyboard.press("Enter");
-  await expect(input).toHaveAttribute("placeholder", /^Password for '/);
+  await expect(input).toHaveAttribute("placeholder", /^Password for '/, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
   await expect(input).toHaveAttribute("type", "password");
   await window.keyboard.type("s3cret");
   await window.keyboard.press("Enter");
@@ -331,7 +341,7 @@ test("with a Tab open, Clone Repository brings the Welcome page forward and open
       ["project", true]
     ]);
   const page = await focusedTabPage(electronApp, 2);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(fixture.commits.length);
+  await firstGraphDrawn(page, fixture.commits.length);
   expect(await viewsInWindow(electronApp)).toBe(1);
 
   const logged = await closeAndReadLog();
@@ -387,7 +397,9 @@ test("with a Tab in front, a credential the clone needs brings the Welcome page 
   // The Username prompt, git's whole prompt (#445), brings the Welcome page
   // forward over the Tab.
   const input = window.locator("#hostPromptInput");
-  await expect(input).toHaveAttribute("placeholder", /^Username for '/);
+  await expect(input).toHaveAttribute("placeholder", /^Username for '/, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
   await expect(window.locator("#hostPrompt")).toBeVisible();
   await expect(panel).toBeVisible();
   await expect.poll(() => viewsInWindow(electronApp)).toBe(0);
@@ -395,7 +407,9 @@ test("with a Tab in front, a credential the clone needs brings the Welcome page 
   await expect(window.locator("#tabStrip .tab[data-tab-id].focused")).toHaveCount(0);
   await window.keyboard.type("alice");
   await window.keyboard.press("Enter");
-  await expect(input).toHaveAttribute("placeholder", /^Password for '/);
+  await expect(input).toHaveAttribute("placeholder", /^Password for '/, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
   await window.keyboard.type("s3cret");
   await window.keyboard.press("Enter");
 

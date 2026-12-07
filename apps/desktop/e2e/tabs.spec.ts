@@ -12,7 +12,7 @@ import { TAB_STRIP_HEIGHT } from "@ging/webview/desktop/window/protocol";
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, ELECTRON, launchApp } from "./launch";
 import { answerMessageBoxes, clickMenu, menuEnabled } from "./mainProcess";
-import { focusedTabPage, stripTabs, tabPage, windowPage } from "./tabPages";
+import { firstGraphDrawn, focusedTabPage, stripTabs, tabPage, windowPage } from "./tabPages";
 
 // The desktop window's Tabs (#393): a repository per Tab, at most one Tab per
 // repository, the list kept across restarts, and each Tab's prompts asked in
@@ -152,7 +152,7 @@ test("the Tabs come back after a restart, in order, the focused one in front", a
       { title: path.basename(second.path), focused: false }
     ]);
   const page = await focusedTabPage(electronApp, 2);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(first.commits.length);
+  await firstGraphDrawn(page, first.commits.length);
   const logged = await closeAndReadLog();
   expect(logged).toContain(`tabs: restoring ${spelled(first)}`);
   expect(logged).not.toContain("ERROR:");
@@ -317,10 +317,10 @@ test("two Tabs fetching from servers that ask for credentials each ask in their 
     await answerMessageBoxes(electronApp);
     const window = await windowPage(electronApp);
     const firstPage = await focusedTabPage(electronApp);
-    await expect(firstPage.locator("#commitTable tr.commit")).toHaveCount(repos[0].commits.length);
+    await firstGraphDrawn(firstPage, repos[0].commits.length);
     await launchAgain("--repo", repos[1].path);
     const secondPage = await focusedTabPage(electronApp, 2);
-    await expect(secondPage.locator("#commitTable tr.commit")).toHaveCount(repos[1].commits.length);
+    await firstGraphDrawn(secondPage, repos[1].commits.length);
     const [firstTab, secondTab] = await window.locator("#tabStrip .tab").all();
 
     // The menu's fetch runs in the focused Tab: the first, then the second,
@@ -368,7 +368,7 @@ test("closing a Tab while its git waits on a prompt lets that git go", async () 
     await answerMessageBoxes(electronApp);
     const window = await windowPage(electronApp);
     const page = await focusedTabPage(electronApp);
-    await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+    await firstGraphDrawn(page, repo.commits.length);
     const tab = window.locator("#tabStrip .tab");
     await fetchAsking(electronApp, tab, page, server.asking);
     expect(server.openConnections()).toBeGreaterThan(0);

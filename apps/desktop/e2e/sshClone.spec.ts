@@ -8,7 +8,13 @@ import { type ElectronApplication, expect, type Page, test } from "@playwright/t
 import { isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
 import { answerFolderDialog, answerMessageBoxes, messageBoxes } from "./mainProcess";
-import { focusedTabPage, stripTabs, windowPage } from "./tabPages";
+import {
+  firstGraphDrawn,
+  focusedTabPage,
+  GIT_PROMPT_BUDGET_MS,
+  stripTabs,
+  windowPage
+} from "./tabPages";
 
 // ssh's own prompt through askpass (#470): cloning an `ssh://` URL of a host
 // ssh has not seen asks, without a tty, whether to trust the host's key. ssh
@@ -120,7 +126,8 @@ test("cloning from a host ssh has not seen asks to trust its key, and trusting i
   // ssh's question, as a choice, its fingerprint on the page.
   const overlay = window.locator("#hostPrompt");
   await expect(overlay.locator(".hostPromptMessage")).toHaveText(
-    "The authenticity of host 'fake.example (192.0.2.1)' can't be established."
+    "The authenticity of host 'fake.example (192.0.2.1)' can't be established.",
+    { timeout: GIT_PROMPT_BUDGET_MS }
   );
   await expect(overlay.locator(".hostPromptDetail")).toContainText(FINGERPRINT);
   await expect(window.locator("#hostPromptInput")).toHaveCount(0);
@@ -129,7 +136,7 @@ test("cloning from a host ssh has not seen asks to trust its key, and trusting i
   await buttons.first().click();
 
   const page = await focusedTabPage(electronApp);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(commits);
+  await firstGraphDrawn(page, commits);
   expect((await stripTabs(window)).map(({ title }) => title)).toEqual(["project"]);
   expect(existsSync(path.join(parent, "project", ".git"))).toBe(true);
 
@@ -151,7 +158,9 @@ test("cancelling the host key question fails the clone with ssh's words, leaving
   await typeUrl(window, url);
 
   const overlay = window.locator("#hostPrompt");
-  await expect(overlay.locator(".hostPromptDetail")).toContainText(FINGERPRINT);
+  await expect(overlay.locator(".hostPromptDetail")).toContainText(FINGERPRINT, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
   await overlay.getByRole("button", { name: "Cancel" }).click();
 
   await expect
