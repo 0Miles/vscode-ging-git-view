@@ -18,8 +18,10 @@ import {
 } from "./mainProcess";
 import { startStallingRemote, type StallingRemote } from "./stallingRemote";
 import {
+  firstGraphDrawn,
   focusedNewTabPage,
   focusedTabPage,
+  GIT_PROMPT_BUDGET_MS,
   newTabPage,
   stripTabs,
   tabPage,
@@ -173,7 +175,7 @@ test("Clone Repository clones a file:// remote into the folder chosen, the new t
 
   // The repository, in a folder named after it, in the new tab's place.
   const page = await focusedTabPage(electronApp);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(fixture.commits.length);
+  await firstGraphDrawn(page, fixture.commits.length);
   expect(await stripTabs(window)).toEqual([{ id: newTab.id, title: "project", focused: true }]);
   const folder = path.join(parent, "project");
   const cloned = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: folder, env })
@@ -221,12 +223,19 @@ test("a remote that asks for credentials asks in the new tab, and a clone it tur
   await expect(panel).toBeVisible();
   await expect(panel.locator(".cloneTitle")).toHaveText(`Cloning ${remote.url}`);
   const input = welcome.locator("#hostPromptInput");
-  await expect(welcome.locator("#hostPromptTitle")).toHaveText(`GING: http://${host}`);
+  // git's first question, its title drawn with its field (askpass).
+  await expect(welcome.locator("#hostPromptTitle")).toHaveText(`GING: http://${host}`, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
   // git's whole prompt, `Username for '<url>': ` (#445).
-  await expect(input).toHaveAttribute("placeholder", /^Username for '/);
+  await expect(input).toHaveAttribute("placeholder", /^Username for '/, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
   await welcome.keyboard.type("alice");
   await welcome.keyboard.press("Enter");
-  await expect(input).toHaveAttribute("placeholder", /^Password for '/);
+  await expect(input).toHaveAttribute("placeholder", /^Password for '/, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
   await expect(input).toHaveAttribute("type", "password");
   await welcome.keyboard.type("s3cret");
   await welcome.keyboard.press("Enter");
@@ -395,7 +404,7 @@ test("with a Tab open, Clone Repository opens a new tab for it, which becomes th
     ]);
   expect((await stripTabs(window))[1].id).toBe(newTab.id);
   const page = await tabPage(electronApp, newTab.id);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(fixture.commits.length);
+  await firstGraphDrawn(page, fixture.commits.length);
   expect(await viewsInWindow(electronApp)).toBe(1);
 
   const logged = await closeAndReadLog();
@@ -440,12 +449,15 @@ test("with another Tab in front, the clone goes on in its new tab, marked on the
   remote.release();
 
   // git's Username prompt (#445), asked in the new tab behind: the strip
-  // marks it, and the Tab in front stays in front.
-  await expect(newEntry.locator(".tabAsking")).toHaveCount(1);
+  // marks it, and the Tab in front stays in front. The mark is the first
+  // sign of git's question.
+  await expect(newEntry.locator(".tabAsking")).toHaveCount(1, { timeout: GIT_PROMPT_BUDGET_MS });
   await expect(repoEntry).toHaveClass(/focused/);
   expect(await viewsInWindow(electronApp)).toBe(1);
   const input = welcome.locator("#hostPromptInput");
-  await expect(input).toHaveAttribute("placeholder", /^Username for '/);
+  await expect(input).toHaveAttribute("placeholder", /^Username for '/, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
 
   // Focusing the new tab shows the question, over its clone.
   await newEntry.click();
@@ -455,7 +467,9 @@ test("with another Tab in front, the clone goes on in its new tab, marked on the
   await expect(panel).toBeVisible();
   await welcome.keyboard.type("alice");
   await welcome.keyboard.press("Enter");
-  await expect(input).toHaveAttribute("placeholder", /^Password for '/);
+  await expect(input).toHaveAttribute("placeholder", /^Password for '/, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
   await welcome.keyboard.type("s3cret");
   await welcome.keyboard.press("Enter");
 

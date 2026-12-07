@@ -22,6 +22,7 @@ import { createDiffPanel } from "./diff/diffPanel";
 import { type DiffHunkRequest, isShowDiffMessage, isShowFileMessage } from "./diff/protocol";
 import type { EditorFactory } from "./editors";
 import { startFileHistoryPanel } from "./fileHistory/fileHistoryPanel";
+import { reportFirstCommitRow } from "./firstCommitRow";
 import { createGraphWorktreeMenu } from "./graphWorktreeMenu";
 import { type HostPromptReply, isHostPromptMessage } from "./hostPrompt";
 import { createHostPromptOverlay } from "./hostPromptOverlay";
@@ -143,6 +144,8 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
       } else {
         // Its branch and commit menus carry the worktree items (#513).
         const graph = startGitGraphView(graphWorktreeMenu());
+        // When it draws its first commit row, for the host's log (#490).
+        reportFirstCommitRow(document, postToHost);
         // The side views sit beside the graph, in this page (#399).
         startSideViews(graph, servedSideViewLayout());
         // A graph page is one with a host instance behind it, and the instance

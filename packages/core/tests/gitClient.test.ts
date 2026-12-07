@@ -117,6 +117,27 @@ describe("gitClientFactory (real git)", () => {
     });
   });
 
+  // What a host times a command by (#490): its handler hears it spawned, and
+  // is told when its output has closed — not before git is done writing it.
+  it("tells the command handler when a command's output has closed", async () => {
+    git(["config", "alias.nggslowecho", "!sleep 0.4; printf done"], repo);
+    const heard: { args: string[]; spawnedAt: number; endedAt: number | null }[] = [];
+    const client = gitClientFactory(repo, "git", (_command, args, ended) => {
+      const entry = { args, spawnedAt: Date.now(), endedAt: null as number | null };
+      heard.push(entry);
+      void ended?.then(() => {
+        entry.endedAt = Date.now();
+      });
+    });
+
+    expect(await client.getInstance().raw(["nggslowecho"])).toBe("done");
+    await expect.poll(() => heard[0]?.endedAt ?? null).not.toBeNull();
+
+    expect(heard).toHaveLength(1);
+    expect(heard[0].args).toContain("nggslowecho");
+    expect(heard[0].endedAt! - heard[0].spawnedAt).toBeGreaterThanOrEqual(400);
+  });
+
   it("leaves the client usable after setRepo throws", async () => {
     // Regression:兩個 setter 原本是 mutate-then-throw —— `setRepo` 先把閉包裡的
     // `repoPath` 寫成新路徑,才呼叫 `create()`。`create()` 拋出後 `git` 還是舊

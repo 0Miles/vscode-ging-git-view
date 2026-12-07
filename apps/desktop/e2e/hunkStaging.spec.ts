@@ -15,7 +15,7 @@ import { type ElectronApplication, expect, type Page, test } from "@playwright/t
 import { diffShown, keepTraceIfFailed, startTrace } from "./diffViewerPage";
 import { datedGit, type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
-import { focusedTabPage } from "./tabPages";
+import { firstGraphDrawn, focusedTabPage } from "./tabPages";
 
 // Hunk staging (#406): a file opened from the working tree panel in the diff
 // viewer (#460), one of its hunks staged there and unstaged again, and a hunk
@@ -84,7 +84,7 @@ async function launch(repoPath: string): Promise<Page> {
   );
   await startTrace(app);
   const page = await focusedTabPage(app);
-  await expect(page.locator("#commitTable tr.commit").first()).toBeVisible();
+  await firstGraphDrawn(page);
   // The working tree panel, from the graph's Open Source Control View.
   await page.locator("#commitTable tr.unsavedChanges").click({ button: "right" });
   await page.locator("#contextMenu").getByText("Open Source Control View").click();

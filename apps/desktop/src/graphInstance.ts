@@ -29,6 +29,7 @@ import { createWorkingTreeService } from "@ging/core/extension/workingTreeServic
 import { createWorktreeCommands } from "@ging/core/extension/worktreeCommands";
 import type { Prompts, RepoSource } from "@ging/core/host/ports";
 import { createShowDiff, createShowFile, type ShowFile } from "@ging/desktop/diffViewer";
+import { createFirstGraphTimes } from "@ging/desktop/firstGraphTimes";
 import { createDesktopOpener } from "@ging/desktop/ports/opener";
 import { createDesktopWatcher, watchOneOnDisk } from "@ging/desktop/ports/watcher";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
@@ -52,6 +53,7 @@ import {
   type FileHistoryHostMessage,
   isFileHistoryRequest
 } from "@ging/webview/desktop/fileHistory/protocol";
+import { isFirstCommitRowDrawn } from "@ging/webview/desktop/firstCommitRow";
 import type { SideViewMessage, SideViewRequest } from "@ging/webview/desktop/sideViews/protocol";
 import {
   isWorkingTreeRequest,
@@ -202,14 +204,23 @@ export function createGraphInstance(
   // and nothing more is said in its page. Its own, so another Tab's git runs
   // on.
   const disposed = new AbortController();
+  // How long its page's first graph took, step by step, in the log (#490).
+  const firstGraph = createFirstGraphTimes(logger.log);
   // Its page, silent once it is disposed of: a switch loads the next
   // worktree's page in the same view (#506), and an answer of this one's
   // still under way — its branches, its commits — would be taken there as
   // that worktree's (a fresh page's tokens start over).
   const page: WebviewChannel = {
-    postMessage: (message) =>
-      disposed.signal.aborted ? Promise.resolve(false) : pageChannel.postMessage(message),
-    onDidReceiveMessage: (listener) => pageChannel.onDidReceiveMessage(listener)
+    postMessage: (message) => {
+      if (disposed.signal.aborted) return Promise.resolve(false);
+      firstGraph.answered(message);
+      return pageChannel.postMessage(message);
+    },
+    onDidReceiveMessage: (listener) =>
+      pageChannel.onDidReceiveMessage((message) => {
+        firstGraph.asked(message);
+        return listener(message);
+      })
   };
   const postSideView = (message: SideViewMessage) => {
     if (!disposed.signal.aborted) postSideViewToPage(message);
@@ -241,6 +252,8 @@ export function createGraphInstance(
         if (isDiffHunkRequest(posted)) return applyHunk(posted);
         if (isFileHistoryRequest(message)) return fileHistory.receive(message);
         if (isFileBlameRequest(posted)) return fileBlame.receive(posted);
+        // Its first commit row's time, for the log (#490).
+        if (isFirstCommitRowDrawn(posted)) return firstGraph.drawn(posted.ms);
         if (message.command === "markResolved") return markResolvedAsked(message, listener);
         if (message.command === "selectRepo" && message.repo !== repo) {
           if (!message.repo) return;
@@ -274,7 +287,7 @@ export function createGraphInstance(
       void ended.finally(() => networkRuns--);
     }
   };
-  const ownClient = gitClientFactory(repo, shared.gitPath(), undefined, gitEnv);
+  const ownClient = gitClientFactory(repo, shared.gitPath(), firstGraph.spawned, gitEnv);
   // The dispatch's: the graph's Fetch button and its pushes reach git through
   // it, so its network commands go through `networkGit` too.
   const gitClient: GitClient = {
@@ -696,6 +709,7 @@ export function createGraphInstance(
     pageViewState: () =>
       buildGraphViewState({ config, repoSource, extensionState: shared.extensionState }),
     pageLoading: () => {
+      firstGraph.pageLoading();
       dispatch.onPanelShown();
       sideViews.pageLoading();
     },
