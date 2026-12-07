@@ -123,6 +123,15 @@ export type TabWindowDeps<V, P extends TabPageLike> = {
   onChange(): void;
 };
 
+/** An open asked for before its repository is known (`TabWindow.ask`). */
+export type AskedOpen<V, P extends TabPageLike> = {
+  /** Open `worktree` as `TabWindow.openRepo` does, as asked. */
+  open(worktree: string): Promise<RepoTab<V, P>>;
+  /** Nothing is opened after all. Once `open` is called, nothing to drop;
+   *  `open` after `drop`, or a second `open`, is asked anew. */
+  drop(): void;
+};
+
 export type TabWindow<V, P extends TabPageLike> = {
   tabs: Tabs<TabContent<V, P>>;
   /** `repo` — a working tree, checked — as an open Tab or the known set
@@ -138,8 +147,15 @@ export type TabWindow<V, P extends TabPageLike> = {
    *  there already, that one is focused and the new tab closed. Settles once
    *  it shows, after any open, switch or restore asked before. */
   openRepo(worktree: string, options?: { into?: number }): Promise<RepoTab<V, P>>;
+  /** An open asked for now — from new tab `into`, or with no new tab — whose
+   *  repository is known only later: once a folder is chosen in a dialog, or
+   *  checked (#502). From now until it is opened and has settled, or dropped,
+   *  `into` is no empty new tab for `emptyNewTab`, and the Tab in front now
+   *  is what tells whether the user has moved on, as `openRepo` asked now
+   *  would. */
+  ask(into?: number): AskedOpen<V, P>;
   /** A new tab with nothing under way in it (`TabPageLike.busy`) and no
-   *  repository being opened into it (`openRepo`'s `into`, #502), focused:
+   *  repository asked to open into it (`ask`, `openRepo`'s `into`, #502), focused:
    *  the focused Tab when it is one, else the first such along the strip,
    *  else a new tab opened after the others (#501). */
   emptyNewTab(): Tab<NewTabContent<V, P>>;
@@ -390,17 +406,49 @@ export function createTabWindow<V, P extends TabPageLike>(
     return tab;
   };
 
-  /** The new tabs a repository is being opened into (`openRepo`'s `into`),
-   *  until that open settles: none is empty for `emptyNewTab` (#502). */
-  const openingInto = new Set<number>();
+  /** The new tabs a repository is asked to open into (`ask`), by how many
+   *  opens, until each settles or is dropped: none is empty for
+   *  `emptyNewTab` (#502). */
+  const openingInto = new Map<number, number>();
+  const claim = (id: number) => openingInto.set(id, (openingInto.get(id) ?? 0) + 1);
+  const unclaim = (id: number) => {
+    const left = (openingInto.get(id) ?? 0) - 1;
+    if (left > 0) openingInto.set(id, left);
+    else openingInto.delete(id);
+  };
 
-  const openRepo = (worktree: string, { into }: { into?: number } = {}) => {
-    if (into !== undefined) openingInto.add(into);
+  const ask = (into?: number): AskedOpen<V, P> => {
+    if (into !== undefined) claim(into);
     /** The Tab in front when it was asked for, as earlier steps in turn left
      *  it: another there once it settles, the user has moved on (#502). */
     const asked = { inFront: focusedId() };
     waitingOpens.add(asked);
-    const settled = inTurn(async () => {
+    let held = true;
+    const letGo = () => {
+      if (!held) return;
+      held = false;
+      waitingOpens.delete(asked);
+      if (into !== undefined) unclaim(into);
+    };
+    return {
+      open: (worktree) => {
+        // Dropped, or opened already: asked again, as things stand now.
+        if (!held) return ask(into).open(worktree);
+        // From now on it is the open's to let go, once it settles.
+        held = false;
+        const opening = openAsked(worktree, into, asked);
+        return into === undefined ? opening : opening.finally(() => unclaim(into));
+      },
+      drop: letGo
+    };
+  };
+
+  const openAsked = (
+    worktree: string,
+    into: number | undefined,
+    asked: { inFront: number | null }
+  ): Promise<OpenTab> =>
+    inTurn(async () => {
       waitingOpens.delete(asked);
       const { key, repository, identified } = await identityOf(worktree);
       // The window went while git was asked (a launch forwarded as the app
@@ -442,9 +490,10 @@ export function createTabWindow<V, P extends TabPageLike>(
         }
         // Saved and told, focused or not: what it shows may have changed.
         // Asked from a new tab, it is not brought forward once the user has
-        // gone to another Tab meanwhile (#502).
+        // gone to another Tab meanwhile (#502) — unless they went back to
+        // that new tab, which goes: its repository's Tab takes its place.
         byStep(() => {
-          if (movedOn() || tabs.focused() === existing) changed();
+          if ((movedOn() && tabs.focused() !== blank) || tabs.focused() === existing) changed();
           else tabs.focus(existing.id);
           // At most one Tab on a repository: the new tab it was asked from goes.
           if (blank !== null) {
@@ -480,9 +529,8 @@ export function createTabWindow<V, P extends TabPageLike>(
       deps.load(tab.content.view, tab.id);
       return tab as OpenTab;
     });
-    if (into === undefined) return settled;
-    return settled.finally(() => openingInto.delete(into));
-  };
+
+  const openRepo = (worktree: string, { into }: { into?: number } = {}) => ask(into).open(worktree);
 
   const emptyNewTab = (): NewTab => {
     const empty = (tab: Tab<TabContent<V, P>>) => isEmptyNewTab(tab) && !openingInto.has(tab.id);
@@ -663,5 +711,5 @@ export function createTabWindow<V, P extends TabPageLike>(
       });
     });
 
-  return { tabs, resolve, openRepo, emptyNewTab, switchWorktree, openStandalone, restore };
+  return { tabs, resolve, openRepo, ask, emptyNewTab, switchWorktree, openStandalone, restore };
 }

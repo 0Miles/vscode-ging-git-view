@@ -89,7 +89,7 @@ import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./
 import { keepPageInPlace } from "./pageGuard";
 import { createRecentRepos, type RecentRepos } from "./recentRepos";
 import { createRepoCloning, type RepoCloning } from "./repoCloning";
-import { createRepoOpening, type RepoOpening } from "./repoOpening";
+import { type AskedRepoOpen, createRepoOpening, type RepoOpening } from "./repoOpening";
 import { type RepoToOpen, repoToOpen } from "./repoToOpen";
 import { DESKTOP_SETTINGS_SCHEMA } from "./settings/schema";
 import {
@@ -622,17 +622,28 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
    *  repository goes first in the recent list: the main worktree's path, not
    *  a linked worktree's. Named on a command line or chosen in the app alike
    *  (GLOSSARY.md's Known repository). */
-  const openInTab = (repo: string, into?: number) => {
+  const openInTab = (repo: string, into?: number) => askOpen(into).open(repo);
+
+  /** An open asked for now, from new tab `into` or with none, whose
+   *  repository is known later (`TabWindow.ask`, #502): what it opens is
+   *  shown as `openInTab` shows it. */
+  const askOpen = (into?: number): AskedRepoOpen => {
     const window = tabWindow;
-    if (window === null) return;
-    window.openRepo(window.resolve(repo), { into }).then(
-      (tab) => {
-        recent?.opened(tab.content.repository);
-        // Open Recent's order changed after the Tabs' did, which rebuilt the menu.
-        syncMenu();
+    if (window === null) return { open: () => {}, drop: () => {} };
+    const asked = window.ask(into);
+    return {
+      open: (repo) => {
+        asked.open(window.resolve(repo)).then(
+          (tab) => {
+            recent?.opened(tab.content.repository);
+            // Open Recent's order changed after the Tabs' did, which rebuilt the menu.
+            syncMenu();
+          },
+          (e: unknown) => logger.logError(`tabs: opening ${repo} failed: ${String(e)}`)
+        );
       },
-      (e: unknown) => logger.logError(`tabs: opening ${repo} failed: ${String(e)}`)
-    );
+      drop: () => asked.drop()
+    };
   };
 
   /** Take `repo` off the recent list — unless a Tab has it open: the Tab's
@@ -1087,6 +1098,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       /** Open `repo` in this new tab's place — or, open in a Tab already,
        *  focus that one and close this (tabWindow.ts). */
       const openHere = (repo: string) => openInTab(repo, tabOf(view.webContents)?.id);
+      /** An open asked from this new tab, before what it opens is known. */
+      const askHere = () => askOpen(tabOf(view.webContents)?.id);
       // A failed `git init` is said in a box over the window
       // (`Prompts.showError` is a system dialog either way).
       const repoInit = createRepoInitCommand({
@@ -1100,7 +1113,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         logger,
         check: (folder) => repoToOpen(folder, desktopGitPath()),
         initRepo: (folder) => repoInit.initRepo(folder),
-        openRepo: openHere,
+        ask: askHere,
         resolve: (repo) => tabWindow?.resolve(repo) ?? repo
       });
       /** Show what it says now, once it listens. */
@@ -1300,7 +1313,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       logger,
       check: (folder) => repoToOpen(folder, desktopGitPath()),
       initRepo: (folder) => menuInit.initRepo(folder),
-      openRepo: (repo) => openInTab(repo, emptyFocusedNewTab()),
+      // The empty new tab in front when the command is clicked, not once its
+      // folder is checked: one the user opens meanwhile is theirs (#502).
+      ask: () => askOpen(emptyFocusedNewTab()),
       resolve: (repo) => tabWindow?.resolve(repo) ?? repo
     });
 
