@@ -13,7 +13,7 @@ import type { CloneProgress } from "@ging/core/backend/actions/clone";
 import type { RepoCloneCommand } from "@ging/core/extension/repoCloneCommand";
 import type { HostLogger, L10n, Prompts } from "@ging/core/host/ports";
 import type { NativeDialogs } from "@ging/desktop/ports/prompts";
-import type { ClonePanel } from "@ging/webview/desktop/window/protocol";
+import type { ClonePanel } from "@ging/webview/desktop/welcome/protocol";
 
 import { pickFolder } from "./repoOpening";
 
@@ -50,7 +50,8 @@ export type RepoCloning = {
   clone(): Promise<void>;
   /** Cancel the clone running: git is sent a kill, and what it made removed. */
   cancel(): void;
-  /** A clone is being asked for or running. */
+  /** A clone is being asked for or running, or the one that ended has not
+   *  yet been handed to `openRepo` (its credentials being taken out). */
   busy(): boolean;
   /** What the Welcome page shows of the clone running, or `null` with none. */
   panel(): ClonePanel | null;
@@ -77,6 +78,11 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
   /** Asking for the URL or the folder: no second clone meanwhile. */
   let asking = false;
   let running: Running | null = null;
+  /** The clone has ended and what follows it is under way: taking the
+   *  credentials out, until the repository is handed to `openRepo`. Its new
+   *  tab is not empty meanwhile (#501): what took its place would dispose of
+   *  it, and the cloned repository would never open. */
+  let finishing = false;
   /** Settles once the clone running has ended, removed what it made included. */
   let ended: Promise<void> = Promise.resolve();
   let disposed = false;
@@ -152,12 +158,22 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
       });
     } finally {
       route.dispose();
+      finishing = true;
       running = null;
       deps.onChange();
     }
-    // Taken out even from a clone the window is gone before opening: it is
-    // on the disk all the same.
-    if (cloned !== undefined && removeCredentials) await stripRemoteCredentials(cloned.repo, url);
+    try {
+      // Taken out even from a clone the window is gone before opening: it is
+      // on the disk all the same.
+      if (cloned !== undefined && removeCredentials) {
+        await stripRemoteCredentials(cloned.repo, url);
+      }
+    } finally {
+      // Idle again as the repository is handed over: its own new tab is the
+      // one that becomes its Tab, and `openRepo` asks that the new tab be
+      // idle (tabWindow.ts). Its request is in line before any made after.
+      finishing = false;
+    }
     if (cloned !== undefined && !disposed) {
       logger.log(`clone: cloned ${cloned.repo}`);
       deps.openRepo(cloned.repo);
@@ -168,7 +184,7 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
 
   return {
     clone: async () => {
-      if (asking || running !== null || disposed) {
+      if (asking || running !== null || finishing || disposed) {
         logger.log("clone: one is already being asked for or running");
         return;
       }
@@ -193,7 +209,7 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
       deps.onChange();
     },
 
-    busy: () => asking || running !== null,
+    busy: () => asking || running !== null || finishing,
 
     panel: () => {
       if (running === null) return null;

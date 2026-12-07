@@ -778,8 +778,8 @@
       "default": false,
       "description": {
         "en": "Fetch avatars of commit authors and committers. By enabling this setting, you consent to commit author and committer email addresses being sent GitHub, GitLab or Gravatar, depending on the repositories remote origin.",
-        "zh-cn": "Fetch commit 作者和 committer 的头像。启用此设置即表示您同意将 commit 作者和 committer 的电子邮件地址发送到 GitHub、GitLab 或 Gravatar（取决于仓库的 remote 源）。",
-        "zh-tw": "Fetch commit 作者和 committer 的頭像。啟用此設定即表示您同意將 commit 作者和 committer 的電子郵件地址傳送到 GitHub、GitLab 或 Gravatar（取決於存放庫的 remote 來源）。"
+        "zh-cn": "获取 commit 作者和 committer 的头像。启用此设置即表示您同意将 commit 作者和 committer 的电子邮件地址发送到 GitHub、GitLab 或 Gravatar（取决于仓库的 remote 源）。",
+        "zh-tw": "取得 commit 作者和 committer 的頭像。啟用此設定即表示您同意將 commit 作者和 committer 的電子郵件地址傳送到 GitHub、GitLab 或 Gravatar（取決於存放庫的 remote 來源）。"
       },
       "descriptionFormat": "plain"
     },
@@ -917,7 +917,7 @@
       "description": {
         "en": "A regular expression matching issue numbers in commit messages (e.g. \"#(\\\\d+)\"). Capture groups can be referenced in issueLinkingUrl as $1, $2, etc. Leave empty to disable issue linking.",
         "zh-cn": "匹配 commit 消息中议题编号的正则表达式（例如 \"#(\\\\d+)\"）。捕获组可在 issueLinkingUrl 中以 $1、$2 等引用。留空以禁用议题链接。",
-        "zh-tw": "比對 commit 訊息中議題編號的正規表示式（例如 \"#(\\\\d+)\"）。 fetch 群組可在 issueLinkingUrl 中以 $1、$2 等參考。留空以停用議題連結。"
+        "zh-tw": "比對 commit 訊息中議題編號的正規表示式（例如 \"#(\\\\d+)\"）。擷取群組可在 issueLinkingUrl 中以 $1、$2 等參考。留空以停用議題連結。"
       },
       "descriptionFormat": "plain"
     },
@@ -929,7 +929,7 @@
       "description": {
         "en": "The URL template that issue references link to, with $1, $2, ... substituted from the issueLinkingRegex capture groups (e.g. \"https://github.com/owner/repo/issues/$1\").",
         "zh-cn": "议题引用所链接到的 URL 模板，其中 $1、$2…由 issueLinkingRegex 的捕获组替换（例如 \"https://github.com/owner/repo/issues/$1\"）。",
-        "zh-tw": "議題參考所連結到的 URL 範本，其中 $1、$2…由 issueLinkingRegex 的 fetch 群組替換（例如 \"https://github.com/owner/repo/issues/$1\"）。"
+        "zh-tw": "議題參考所連結到的 URL 範本，其中 $1、$2…由 issueLinkingRegex 的擷取群組替換（例如 \"https://github.com/owner/repo/issues/$1\"）。"
       },
       "descriptionFormat": "plain"
     },

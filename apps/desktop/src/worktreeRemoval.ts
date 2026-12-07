@@ -17,7 +17,7 @@ import type {
 import type { HostLogger, L10n } from "@ging/core/host/ports";
 
 import type { Tab } from "./tabs";
-import type { TabContent, TabPageLike, TabWindow } from "./tabWindow";
+import { isRepoTab, type TabContent, type TabPageLike, type TabWindow } from "./tabWindow";
 
 type Prompting = WorktreeRemovalRequest["prompts"];
 
@@ -61,13 +61,15 @@ export function createWorktreeRemover<V, P extends TabPageLike>(
   return {
     async remove(id, listed, main, signal) {
       const window = deps.window();
-      const tab = window?.tabs.list().find((t) => t.id === id);
+      /** The repositories' Tabs: a new tab shows no worktree (#501). */
+      const repoTabs = () => window?.tabs.list().filter(isRepoTab) ?? [];
+      const tab = repoTabs().find((t) => t.id === id);
       if (window === null || tab === undefined || tab.content.standalone) return null;
       // As the Tabs spell it: a working tree is in one Tab at a time.
       const worktree = window.resolve(listed);
       /** The standalone worktree Tab on it, if any (#516). */
       const holder = () =>
-        window.tabs.list().find((t) => t !== tab && t.content.worktree === worktree) ?? null;
+        repoTabs().find((t) => t !== tab && t.content.worktree === worktree) ?? null;
       const current = tab.content.worktree === worktree;
       const shownIn = current ? tab : holder();
       if (shownIn !== null && deps.asking(shownIn)) {
