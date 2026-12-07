@@ -513,6 +513,11 @@ test("the Worktrees view locks a worktree with its reason, prunes the one whose 
 });
 
 test("a Tab on a linked worktree follows its commits, the branches it shares and the worktrees beside it, all made outside the app (#514)", async () => {
+  // An identity of its own for the commits below, which both worktrees share:
+  // git is kept off the developer's configuration, and a CI runner has none
+  // to fall back on.
+  git("config", "user.name", "Alice");
+  git("config", "user.email", "alice@example.com");
   const linked = path.join(scratch, "linked-wt");
   git("worktree", "add", "-b", "side", linked);
   const listed = realpathSync.native(linked).replace(/\\/g, "/");
