@@ -56,6 +56,19 @@ status: accepted
 - **pull 不殺。** `pull` 抓完之後會在工作目錄裡 merge 或 rebase;在那一段用 `/F` 殺掉,rebase 的 pull 會留下 `.git/rebase-merge` 與 detached HEAD,merge 的 pull 會留下 staged 一半、沒有 `MERGE_HEAD` 的合併(review 在 git 2.40.1 上實測)。所以 `pull` 不在 `stoppableNetworkCommands` 改走的子命令裡，照舊在 git client 上跑完。代價：卡在永遠不回應的 server 上的 pull,關 Tab 或結束 app 之後仍會留著,跟 #450 之前一樣。不改成「fetch 再 merge / rebase」:要重現 `pull.rebase`、`pull.ff`、`branch.<name>.rebase` 與 upstream 的解析，風險比留著一個卡住的 pull 大。測試:`packages/core/tests/extension/fetchAbort.test.ts` 用 hook 把 pull 停在合併中、abort signal、再放行，斷言 pull 完成、沒有進行中的 merge 或 rebase。
 - **仍然是盡力而為。** 上面三個缺口照樣適用;程式碼註解寫的是「送出 kill」,不是「保證收掉」。
 
+## 補記(2026-12-04,#539)
+
+**#450 補記說「graph 自己的 Fetch 鈕與 bridge 的 push 也在內」,在 VS Code 上原本不成立:面板的 git client 沒有包 `stoppableNetworkCommands`。現在包上了;另外記下兩條仍不中止的路。**
+
+- **VS Code 面板的 client。** `apps/vscode/src/hostShutdown.ts` 的 `createShutDownFetching` 多交出 `stoppable`,`extension.ts` 用它包面板的 client:網路命令跟 fetch 服務走同一個 `deactivate` 會 abort 的 signal,`deactivate` 一樣等它走(`DEACTIVATE_WAITS_FOR_GIT_MS`)。面板的 client 會隨 `selectRepo` 換 repo(`gitClient.setRepo`),所以 repo 用 getter 取(core 的 `GitClient.getRepo`),在 `getInstance` 時讀當下綁的那個，並固定給那個 instance:一個動作拿到的 instance,網路命令與本機命令都留在同一個 repo,動作進行中的 `selectRepo` 不會把它拆成兩個 repo(review 實測過拆開時 push 與刪除遠端分支會落到另一個 repo 的 remote)。測試:`apps/vscode/tests/backend/hostShutdown.test.ts`「the graph panel's git client」,經 message dispatch 先 `selectRepo` 到另一個 repo,再從 Fetch 鈕與 push 對永遠不回應的本機 HTTP server 發出,`deactivate` 之後斷言連線歸零、git 與 `git-remote-http(s)` 的行程都不在(POSIX 上用 `ps` 找;Windows 上看連線);同檔「moved while an action runs」斷言先拿 instance、再 `setRepo`,網路命令仍在原本的 repo 跑。
+- **隱式的網路 git 不經 `NetworkGit`、不中止。** 本機命令自己會連上 remote 的兩種:partial clone 的 promisor lazy fetch(checkout、show、diff、blame 等讀到缺的物件時,git 自己再跑一個 fetch)與 git-lfs 的 smudge filter(checkout、merge、reset 時下載 LFS 物件)。理由:
+  1. **事先看不出來。** 一個命令會不會走網路,取決於 repo 當下缺哪些物件、哪些檔案是 LFS pointer;要把它們都納進來,就得讓每個本機命令都掛在這個 signal 上,關 Tab 時連單純的讀取也一起殺。
+  2. **會寫入的那些不能殺。** checkout、merge、reset 在更新工作目錄與 index 的途中被 `/F` 殺掉,會留下 `index.lock`、改到一半的工作目錄或沒有 `MERGE_HEAD` 的半套 merge,跟 pull 不殺是同一個理由。
+  3. **讀取的那些已經有自己的 kill。** blame、find 等走 `spawnGit` 的 timeout 或 abort;它們不用 `ownProcessGroup`,所以 POSIX 上只殺到 git 本身,底下的 lazy fetch 與它的 remote helper 會不會跟著走沒有量測過。
+     代價:卡在永遠不回應的 server 上的 lazy fetch 或 LFS 下載,關 Tab、結束 app、`deactivate` 之後仍會留著,跟 #450 之前一樣。使用者端的出路是 git 自己的 `http.lowSpeedLimit` / `http.lowSpeedTime` 與 git-lfs 的 `lfs.activitytimeout`。有真實回報(這種行程擋住了使用者的操作)就照條件 1 重開。
+- **pull 仍不拆。** 維持 #450 補記的取捨(#539 的 ruling 1):要拆成可中止的 fetch 與不中止的 merge / rebase,得照 `pull.rebase`、`pull.ff`、`branch.<name>.rebase` 與 upstream 決定第二段,另開票處理。
+- **等待期間的啟動。** 桌面版 `will-quit` 等被中止的 git(最多 `QUIT_WAITS_FOR_GIT_MS`)與被取消的 clone 時,視窗已關、single-instance lock 仍握著;這段時間的啟動原本被轉給這個正要結束的行程而落空。現在 `second-instance` 在結束途中只記下那次的命令列,storage flush、log 關閉之後以 `app.relaunch` 帶它重新啟動再結束;lock 不提早放,因為分頁清單在等待中才寫出,提早放會讓新的行程讀到舊的。參數取自那次啟動自己的命令列(`launchArgs.ts` 的 `relaunchArgs`),它指名的存放庫與未打包時的 app 路徑以它自己的工作目錄解析，因為新的行程在這個行程的工作目錄啟動。測試:`apps/desktop/e2e/tabs.spec.ts`「a launch while quitting waits on a stopped git…」用一個忽略 SIGTERM、握著 git stderr 的 credential helper 讓等待撐滿，在等待中啟動並指名另一個存放庫，斷言 app 結束後自己再起來並開啟它(改動前那個存放庫從未被開啟)。
+
 ## 補記(2026-11-18,#484)
 
 **`streamGit`(#408 的檔案歷史用)的 `kill` 先關掉 stdout 的讀取端,再 `killTree`。** 它不是 `killTree` 的缺口(git 確實被殺了),是串流讀者自己的:Node 的 child `close` 要等 stdout 關閉。child 結束時 Node 會把暫停的 stdout 放開一次,但檔案歷史的讀者每拿到一段、手上有一頁就再暫停,git 死前已經寫進 pipe 的其餘部分就永遠讀不到結尾 —— `close` 不來,`ended` 不 settle,pipe 的 handle 也留著。剩下的輸出若剛好一次讀完(連同結尾)就沒事,所以它時紅時綠,Windows 的 pipe 一次讀到的量不同,更常紅:Windows CI 上「stops git when closed」逾時 30 秒就是這個(#484)。在本機以 4 MiB 的 blob 讓 git 卡在滿的 pipe 上再殺,舊的 `kill` 每次都卡住(`packages/core/tests/gitSpawn.test.ts` 的 `streamGit` 一組)。

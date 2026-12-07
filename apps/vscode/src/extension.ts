@@ -126,12 +126,6 @@ export function activate(context: vscode.ExtensionContext) {
   const sequenceEditor = new SequenceEditorManager(__dirname);
   context.subscriptions.push(sequenceEditor);
   const gitEnv = () => ({ ...askpassManager.getEnv(), ...sequenceEditor.getEnv() });
-  const gitClient = gitClientFactory(
-    extensionState.getLastActiveRepo() ?? "",
-    config.gitPath(),
-    logger.logCmd,
-    gitEnv()
-  );
   const repoManager = createRepoManager(extensionState, statusBarItem, config);
   const repoSearch = createRepoSearch(repoManager, config);
   const scmRepoTracker = createScmRepoTracker();
@@ -225,7 +219,7 @@ export function activate(context: vscode.ExtensionContext) {
   // its bridge mutes and refreshes around them.
   // Both stopped on deactivate (#450, hostShutdown.ts).
   const currentRepo = () => extensionState.getLastActiveRepo();
-  const { runRepoMutation, fetchService } = createShutDownFetching({
+  const { runRepoMutation, fetchService, stoppable } = createShutDownFetching({
     watcher: () => currentWatcher,
     afterMutation: () => refreshAfterRemoteChange(),
     // Every fetch, and the auto-fetch timer.
@@ -240,6 +234,16 @@ export function activate(context: vscode.ExtensionContext) {
     },
     networkGit: { gitPath: config.gitPath, gitEnv: gitEnv(), onCommand: logger.logCmd }
   });
+  // The graph panel's: its Fetch button and its pushes are stopped on
+  // deactivate too (#539), in whichever repository the panel has moved it to.
+  const gitClient = stoppable(
+    gitClientFactory(
+      extensionState.getLastActiveRepo() ?? "",
+      config.gitPath(),
+      logger.logCmd,
+      gitEnv()
+    )
+  );
   fetchService.restartAutoFetch();
   context.subscriptions.push(fetchService);
   // Remote management, from the Remotes side-view and the command palette.
