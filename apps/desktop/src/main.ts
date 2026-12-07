@@ -212,6 +212,12 @@ function dialogsFor(owner: BrowserWindow): NativeDialogs {
   };
 }
 
+/** Electron's message box attached to no window: for what is said once the
+ *  window has gone (#528), looked up when called as `dialogsFor`'s are. */
+const windowlessDialogs: Pick<NativeDialogs, "showMessageBox"> = {
+  showMessageBox: (options) => dialog.showMessageBox(options)
+};
+
 /** What the system opens things with, each looked up when called — Electron's
  *  `shell` and Node's `spawn` — so the E2E can stand in for them and start no
  *  program, browser or terminal (ADR-0032). */
@@ -1131,6 +1137,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       const cloning = createRepoCloning({
         prompts,
         dialogs: dialogsFor(owner),
+        // Credentials it could not take out once its new tab or the window
+        // has gone are said all the same (#528): quitting waits for it.
+        windowlessDialogs,
         l10n: host.l10n,
         logger,
         // A failed clone is said in a box over the window, as a failed init is.

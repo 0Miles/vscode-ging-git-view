@@ -26,6 +26,9 @@ export type RepoCloningDeps = {
    *  credentials in it. */
   prompts: Pick<Prompts, "input" | "choose" | "showWarning">;
   dialogs: Pick<NativeDialogs, "showOpenDialog">;
+  /** The system's message box over no window: what is said once the window
+   *  the clone was asked in has gone (#528). */
+  windowlessDialogs: Pick<NativeDialogs, "showMessageBox">;
   l10n: L10n;
   logger: Pick<HostLogger, "log">;
   /** Core's Clone Repository. */
@@ -125,21 +128,33 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
   };
 
   /** Take the credentials out of `repo`'s remote URL, cloned from `url`; when
-   *  that fails, say they are still there. Neither says what they are. */
+   *  that fails, say they are still there. Neither says what they are. Said
+   *  over the window, or, once it has gone, in a box of its own, waited for:
+   *  the app quitting waits for the clone's end (#528). */
   const stripRemoteCredentials = async (repo: string, url: string): Promise<void> => {
     const removed = await command.removeCredentials(repo, url);
     logger.log(
       `clone: ${removed ? "removed" : "could not remove"} the credentials from the remote URL of ${repo}`
     );
-    if (!removed && !disposed) {
-      prompts.showWarning(l10n.t("desktop.clone.credentials.notRemoved", repo));
+    if (removed) return;
+    const message = l10n.t("desktop.clone.credentials.notRemoved", repo);
+    if (!disposed) {
+      prompts.showWarning(message);
+      return;
     }
+    await deps.windowlessDialogs
+      .showMessageBox({ type: "warning", message })
+      .catch((e: unknown) =>
+        logger.log(`clone: could not say the credentials are still in ${repo}: ${String(e)}`)
+      );
   };
 
   const run = async ({ url, folder, removeCredentials }: Target): Promise<void> => {
     const abort = new AbortController();
     const clone: Running = { url, folder, progress: null, abort };
+    // Running before it is no longer asked for: never idle between (#527).
     running = clone;
+    asking = false;
     deps.onChange();
     const route = deps.askpassRoute();
     logger.log(`clone: ${command.shownUrl(url)} into ${folder}`);
@@ -190,12 +205,16 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
       }
       asking = true;
       deps.onChange();
-      let target: Target | null;
+      let target: Target | null = null;
       try {
         target = await ask();
       } finally {
-        asking = false;
-        deps.onChange();
+        // Asked for until it runs (`run`): a launch waiting for it, or what
+        // takes the place of an idle new tab, would come in between (#527).
+        if (target === null) {
+          asking = false;
+          deps.onChange();
+        }
       }
       if (target === null) return;
       ended = run(target);
