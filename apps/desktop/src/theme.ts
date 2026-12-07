@@ -72,6 +72,8 @@ const COLORS: Record<string, readonly [dark: string, light: string]> = {
   "--vscode-focusBorder": ["#0078d4", "#005fb8"],
   "--vscode-foreground": ["#cccccc", "#3b3b3b"],
   "--vscode-gitDecoration-addedResourceForeground": ["#81b88b", "#587c0c"],
+  // The git extension's default (VS Code 1.148.0); neither Modern theme sets it.
+  "--vscode-gitDecoration-conflictingResourceForeground": ["#e4676b", "#ad0707"],
   "--vscode-gitDecoration-deletedResourceForeground": ["#c74e39", "#ad0707"],
   "--vscode-gitDecoration-modifiedResourceForeground": ["#e2c08d", "#895503"],
   "--vscode-gitDecoration-untrackedResourceForeground": ["#73c991", "#007100"],
