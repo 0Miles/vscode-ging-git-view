@@ -205,18 +205,24 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
       }
       asking = true;
       deps.onChange();
-      let target: Target | null = null;
+      /** Asked for no longer, and nothing to run. */
+      const dropped = () => {
+        asking = false;
+        deps.onChange();
+      };
+      let target: Target | null;
       try {
         target = await ask();
-      } finally {
-        // Asked for until it runs (`run`): a launch waiting for it, or what
-        // takes the place of an idle new tab, would come in between (#527).
-        if (target === null) {
-          asking = false;
-          deps.onChange();
-        }
+      } catch (e: unknown) {
+        dropped();
+        throw e;
       }
-      if (target === null) return;
+      if (target === null) {
+        dropped();
+        return;
+      }
+      // Asked for until it runs (`run`): a launch waiting for it, or what
+      // takes the place of an idle new tab, would come in between (#527).
       ended = run(target);
       await ended;
     },
