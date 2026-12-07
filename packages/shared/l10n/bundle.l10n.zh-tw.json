@@ -553,6 +553,7 @@
   "clone.folderNotEmpty": "{0} 已經存在，而且不是空資料夾。",
   "clone.noParent": "{0} 所在的資料夾不存在。",
   "clone.leftBehind": "複製停止後無法移除 {0}：裡面是沒有完成的內容。",
+  "clone.leftBehindWithCredentials": "複製停止後無法移除 {0}：裡面是沒有完成的內容，而且 URL 裡的帳密仍以明文留在它的 .git/config。",
   "desktop.folderNotFound": "無法開啟 {0}：找不到這個資料夾，它所在的磁碟可能沒有連接。",
   "desktop.noWorkTree": "無法開啟 {0}：它是 bare 存放庫或 .git 資料夾，沒有 working tree 可以顯示。",
   "desktop.menu.openFolder": "開啟資料夾...",
