@@ -131,11 +131,17 @@ function sortedChildren(folder: GitFolder): GitFolderOrFile[] {
  * `enhancedAccessibility` is true, each file is prefixed with a textual
  * indicator of its change type (A/M/D/R/U) so the meaning isn't conveyed by
  * colour/icon alone.
+ *
+ * `revisionActions` false leaves out the row buttons that need the files'
+ * revision to be a real commit — view the diff with the working file, view the
+ * file at the revision, open it: a selection with holes is diffed against a
+ * tree no commit in history points at (#553).
  */
 export function generateGitFileTreeHtml(
   folder: GitFolder,
   gitFiles: GitFileChange[],
-  enhancedAccessibility: boolean
+  enhancedAccessibility: boolean,
+  revisionActions = true
 ): string {
   let html =
     (folder.name !== ""
@@ -156,22 +162,30 @@ export function generateGitFileTreeHtml(
         "<li" +
         (!child.open ? ' class="closed"' : "") +
         ">" +
-        generateGitFileTreeHtml(child, gitFiles, enhancedAccessibility) +
+        generateGitFileTreeHtml(child, gitFiles, enhancedAccessibility, revisionActions) +
         "</li>";
     } else {
-      html += renderGitFileRow(gitFiles[child.index], child.name, enhancedAccessibility);
+      html += renderGitFileRow(
+        gitFiles[child.index],
+        child.name,
+        enhancedAccessibility,
+        revisionActions
+      );
     }
   }
   return html + "</ul>";
 }
 
 /** Render a single file row `<li>` for the Commit Details file tree/list. `label`
- *  is the displayed text (a file name in tree view, the full path in list view). */
+ *  is the displayed text (a file name in tree view, the full path in list view).
+ *  `revisionActions`: see {@link generateGitFileTreeHtml}. */
 function renderGitFileRow(
   gitFile: GitFileChange,
   label: string,
-  enhancedAccessibility: boolean
+  enhancedAccessibility: boolean,
+  revisionActions: boolean
 ): string {
+  const revisionButtons = revisionActions && gitFile.type !== "D";
   return (
     '<li class="gitFile ' +
     gitFile.type +
@@ -218,7 +232,7 @@ function renderGitFileRow(
         gitFile.deletions +
         "</span>)</span>"
       : "") +
-    (gitFile.type !== "D"
+    (revisionButtons
       ? '<span class="gitFileDiffWorking" title="' +
         l10n.viewDiffWithWorking +
         '" data-filepath="' +
@@ -227,7 +241,7 @@ function renderGitFileRow(
         svgIcons.compare +
         "</span>"
       : "") +
-    (gitFile.type !== "D"
+    (revisionButtons
       ? '<span class="gitFileViewRev" title="' +
         l10n.viewFileAtRevision +
         '" data-filepath="' +
@@ -236,7 +250,7 @@ function renderGitFileRow(
         svgIcons.viewRevision +
         "</span>"
       : "") +
-    (gitFile.type !== "D"
+    (revisionButtons
       ? '<span class="gitFileOpen" title="' +
         l10n.openFile +
         '" data-filepath="' +
@@ -257,17 +271,19 @@ function renderGitFileRow(
 }
 
 /** Render the file changes as a flat, path-sorted list (the "File List" view)
- *  instead of a nested folder tree. */
+ *  instead of a nested folder tree. `revisionActions`: see
+ *  {@link generateGitFileTreeHtml}. */
 export function generateGitFileListHtml(
   gitFiles: GitFileChange[],
-  enhancedAccessibility: boolean
+  enhancedAccessibility: boolean,
+  revisionActions = true
 ): string {
   const sorted = gitFiles.toSorted((a, b) =>
     a.newFilePath < b.newFilePath ? -1 : a.newFilePath > b.newFilePath ? 1 : 0
   );
   let html = '<ul class="gitFileList">';
   for (const gitFile of sorted) {
-    html += renderGitFileRow(gitFile, gitFile.newFilePath, enhancedAccessibility);
+    html += renderGitFileRow(gitFile, gitFile.newFilePath, enhancedAccessibility, revisionActions);
   }
   return html + "</ul>";
 }

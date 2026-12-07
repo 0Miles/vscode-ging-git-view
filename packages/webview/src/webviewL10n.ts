@@ -416,7 +416,10 @@ export function getWebviewLocalizedStrings(t: Translate) {
     detailCommitDate: t("detail.commitDate"),
     detailTagger: t("detail.tagger"),
     detailTagObject: t("detail.tagObject"),
-    comparingCommits: t("detail.comparingCommits"),
+    selectedCommits: t("detail.selectedCommits"),
+    selectionNoOuter: t("detail.selectionNoOuter"),
+    selectionNeedsGit240: t("detail.selectionNeedsGit240"),
+    dependsOnUnselected: t("detail.dependsOnUnselected"),
 
     uncommittedChanges: t("uncommittedChanges"),
 

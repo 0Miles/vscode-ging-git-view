@@ -118,19 +118,28 @@ function rangeBetween(a: string, b: string, rows: SelectionRows): string[] {
 /** What the Commit Details View shows for a selection, and the row it hangs
  *  under; null for an empty selection, which has no view.
  *
- *  One row shows that commit. More than one compare the bottommost (oldest on
- *  screen) with the topmost — what CTRL-clicking two commits always showed;
- *  what a selection with holes shows is #553's to change. */
+ *  One row shows that commit. More than one show the diff of the selection
+ *  itself (#553): `compare` is every selected commit, top to bottom on screen.
+ *  Which of them are the outer ones, and whether the selection has holes, is
+ *  ancestry, and the host's to work out. */
 export function selectionView(
   sel: CommitSelection,
   rows: SelectionRows
-): { panel: string; compare: { from: string; to: string } | null } | null {
+): { panel: string; compare: string[] | null } | null {
   const members = rows.order.filter((h) => sel.hashes.includes(h));
   if (members.length === 0) return null;
   const top = members[0];
-  const bottom = members[members.length - 1];
   // The main row while it is selected; once it is not, the topmost selected
   // row — "newest" read off the screen, not off ancestry (ruling 5).
   const panel = sel.primary !== null && members.includes(sel.primary) ? sel.primary : top;
-  return { panel, compare: members.length === 1 ? null : { from: bottom, to: top } };
+  return { panel, compare: members.length === 1 ? null : members };
+}
+
+/** Whether two lists name the same commits, in whatever order: how an answer
+ *  about a selection is matched with the selection on screen. */
+export function sameCommits(a: readonly string[] | null, b: readonly string[] | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.length !== b.length) return false;
+  const set = new Set(a);
+  return b.every((h) => set.has(h));
 }

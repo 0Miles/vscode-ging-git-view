@@ -596,12 +596,8 @@ export function registerMessageHandlers(
     async (msg) => {
       bridge.post({
         command: "compareCommits",
-        fromHash: msg.fromHash,
-        toHash: msg.toHash,
-        ...(await compareCommits(gitClient.getInstance(), {
-          fromHash: msg.fromHash,
-          toHash: msg.toHash
-        }))
+        hashes: msg.hashes,
+        ...(await compareCommits(gitClient.getInstance(), { hashes: msg.hashes }))
       });
     },
     { mutatesRepo: false }

@@ -30,6 +30,8 @@ import type {
   GitResetMode,
   GitTagDetails,
   RedundancyCommit,
+  SelectionConflict,
+  SelectionDiff,
   StashApplyFailure
 } from "@ging/shared/backend/types";
 import { displayRef, REMOTE_PREFIX } from "@ging/shared/backend/utils/branchRef";
@@ -49,6 +51,7 @@ import {
   applySelectionGesture,
   effectiveGesture,
   emptySelection,
+  sameCommits,
   selectionGesture,
   selectionView,
   selectOnly,
@@ -310,9 +313,25 @@ function deserializeExpandedCommit(
 ): ExpandedCommit | null {
   if (!expandedCommit) return null;
   // A state saved before the selection was a set (#552) carries the compared
-  // commit's hash; the selection holds it now (see restoreSelection).
-  const { compareWithHash: _with, ...rest } = expandedCommit;
-  return { ...rest, srcElem: null, fileTree: deserializeGitFileTree(expandedCommit.fileTree) };
+  // commit's hash; the selection holds it now (see restoreSelection). One saved
+  // before the selection's own diff (#553) carries a comparison of its two
+  // ends, which is not what the selection shows now: it is asked for again.
+  const {
+    compareWithHash: _with,
+    compareFromHash: _from,
+    compareToHash: _to,
+    compareFileChanges: _files,
+    compareHashes,
+    comparison,
+    ...rest
+  } = expandedCommit;
+  return {
+    ...rest,
+    srcElem: null,
+    compareHashes: compareHashes ?? null,
+    comparison: comparison ?? null,
+    fileTree: deserializeGitFileTree(expandedCommit.fileTree)
+  };
 }
 
 /** The selection a saved state restores to. A state saved before the
@@ -2948,8 +2967,7 @@ class GitGraphView {
       const sameView =
         view !== null &&
         view.panel === expanded.hash &&
-        (view.compare?.from ?? null) === expanded.compareFromHash &&
-        (view.compare?.to ?? null) === expanded.compareToHash;
+        sameCommits(view.compare, expanded.compareHashes);
       // A stash's details, which stand with nothing selected.
       const stashView = view === null && elem !== null && !rows.selectable(expanded.hash);
       if (elem !== null && (sameView || stashView)) {
@@ -2957,12 +2975,11 @@ class GitGraphView {
         expanded.srcElem = elem;
         this.paintSelection();
         this.saveState();
-        if (expanded.compareFromHash !== null && expanded.compareToHash !== null) {
-          if (expanded.compareFileChanges !== null && expanded.fileTree !== null) {
+        if (expanded.compareHashes !== null) {
+          if (expanded.comparison !== null && expanded.fileTree !== null) {
             this.showCommitComparison(
-              expanded.compareFromHash,
-              expanded.compareToHash,
-              expanded.compareFileChanges,
+              expanded.compareHashes,
+              expanded.comparison,
               expanded.fileTree
             );
           } else {
@@ -6392,11 +6409,10 @@ class GitGraphView {
   }
 
   /** Bring the Commit Details View in line with the selection: closed for none,
-   *  one commit's details for one, and the comparison of the bottommost with
-   *  the topmost for more — hung under the main row while it is selected, and
-   *  under the topmost selected row once it is not ({@link selectionView}).
-   *  A view already showing what the selection asks for is left alone, so
-   *  CTRL-clicking a row between the two ends asks the host nothing. */
+   *  one commit's details for one, and the diff of the selection itself for
+   *  more (#553) — hung under the main row while it is selected, and under the
+   *  topmost selected row once it is not ({@link selectionView}). A view
+   *  already showing what the selection asks for is left alone. */
   private showSelection() {
     const view = selectionView(this.selection, this.selectionRows());
     if (view === null) {
@@ -6406,14 +6422,11 @@ class GitGraphView {
     }
     const row = this.graphRowByHash(view.panel);
     if (row === null) return;
-    const from = view.compare?.from ?? null;
-    const to = view.compare?.to ?? null;
     const expanded = this.expandedCommit;
     const sameContent =
       expanded !== null &&
-      expanded.compareFromHash === from &&
-      expanded.compareToHash === to &&
-      (from !== null || expanded.hash === view.panel);
+      sameCommits(expanded.compareHashes, view.compare) &&
+      (view.compare !== null || expanded.hash === view.panel);
     if (expanded !== null && sameContent) {
       const moved = expanded.hash !== view.panel;
       expanded.id = parseInt(row.dataset.id!);
@@ -6424,8 +6437,12 @@ class GitGraphView {
       // The same comparison, under another row: the main row left the
       // selection. Redrawn from what is already here when it has arrived;
       // otherwise the panel goes, and comes back under the new row with it.
-      if (expanded.compareFileChanges !== null && expanded.fileTree !== null) {
-        this.showCommitComparison(from!, to!, expanded.compareFileChanges, expanded.fileTree);
+      if (
+        expanded.compareHashes !== null &&
+        expanded.comparison !== null &&
+        expanded.fileTree !== null
+      ) {
+        this.showCommitComparison(expanded.compareHashes, expanded.comparison, expanded.fileTree);
       } else {
         document.getElementById("commitDetails")?.remove();
         this.renderGraph();
@@ -6437,9 +6454,8 @@ class GitGraphView {
       // what it shows now stays up until that arrives.
       expanded.id = parseInt(row.dataset.id!);
       expanded.srcElem = row;
-      expanded.compareFromHash = view.compare.from;
-      expanded.compareToHash = view.compare.to;
-      expanded.compareFileChanges = null;
+      expanded.compareHashes = view.compare;
+      expanded.comparison = null;
       expanded.fileTree = null;
       this.paintSelection();
       this.requestCdv();
@@ -6449,8 +6465,9 @@ class GitGraphView {
   }
 
   /** Open a Commit Details View under `row`: one commit's details, or the
-   *  comparison `compare` names. Whatever view was open goes first. */
-  private openCdv(row: HTMLElement, compare: { from: string; to: string } | null) {
+   *  diff of the selected commits `compare` names. Whatever view was open goes
+   *  first. */
+  private openCdv(row: HTMLElement, compare: string[] | null) {
     // A docked panel is coming straight back, so the space it takes stays
     // reserved until it does — see `clearExpandedCommit`.
     this.hideCommitDetails(true);
@@ -6460,9 +6477,8 @@ class GitGraphView {
       srcElem: row,
       commitDetails: null,
       fileTree: null,
-      compareFromHash: compare?.from ?? null,
-      compareToHash: compare?.to ?? null,
-      compareFileChanges: null
+      compareHashes: compare,
+      comparison: null
     };
     this.paintSelection();
     this.saveState();
@@ -6474,12 +6490,11 @@ class GitGraphView {
   private requestCdv() {
     const expanded = this.expandedCommit;
     if (expanded === null) return;
-    if (expanded.compareFromHash !== null && expanded.compareToHash !== null) {
+    if (expanded.compareHashes !== null) {
       sendMessage({
         command: "compareCommits",
         repo: this.currentRepo!,
-        fromHash: expanded.compareFromHash,
-        toHash: expanded.compareToHash
+        hashes: expanded.compareHashes
       });
       return;
     }
@@ -6492,8 +6507,8 @@ class GitGraphView {
       isStash
     });
   }
-  /** What the open CDV is showing: the row it hangs under, plus the two ends of
-   *  the comparison when there is one. Two renders sharing an identity are the
+  /** What the open CDV is showing: the row it hangs under, plus the selected
+   *  commits when it shows their diff. Two renders sharing an identity are the
    *  same view drawn twice, which is what {@link renderCommitDetailsPanel} uses
    *  to tell a redraw from an opening.
    *
@@ -6502,8 +6517,8 @@ class GitGraphView {
    *  left the loaded set. */
   private cdvIdentity(): string | null {
     if (this.expandedCommit === null) return null;
-    const { hash, compareFromHash, compareToHash } = this.expandedCommit;
-    return hash + "|" + (compareFromHash ?? "") + "|" + (compareToHash ?? "");
+    const { hash, compareHashes } = this.expandedCommit;
+    return hash + "|" + (compareHashes ?? []).join(",");
   }
   /** The host could not load the expanded commit's details: close the view.
    *  If Find, or a locate, was leaving the centring of its row to this view's
@@ -6563,29 +6578,41 @@ class GitGraphView {
     return this.config.commitDetailsViewLocation === "Docked to Bottom";
   }
 
-  /** The revision the Commit Details View's file actions act on: the "to"
-   *  commit while comparing, otherwise the expanded commit. */
+  /** The diff of the selection the Commit Details View shows, when it has one
+   *  to show files of; null for a single commit, a diff not yet arrived, and a
+   *  selection with no diff to show. */
+  private get cdvSelectionDiff(): Extract<SelectionDiff, { kind: "range" | "holes" }> | null {
+    const comparison = this.expandedCommit?.comparison ?? null;
+    return comparison !== null && (comparison.kind === "range" || comparison.kind === "holes")
+      ? comparison
+      : null;
+  }
+
+  /** The revision the Commit Details View's file actions act on: while it
+   *  shows a selection's diff, the diff's `tip` — `T` for a whole range, and
+   *  for a selection with holes the temporary commit the diff ends at, which
+   *  only View Diff and Copy Path are offered on (#553). Otherwise the
+   *  expanded commit. */
   private get cdvHash(): string {
     if (this.expandedCommit === null) return "";
-    return this.expandedCommit.compareToHash ?? this.expandedCommit.hash;
+    return this.cdvSelectionDiff?.tip ?? this.expandedCommit.hash;
   }
 
-  /** The base revision for view-diff while comparing commits; undefined for a
-   *  single-commit view (diffs against the commit's parent). */
+  /** The base revision for view-diff while showing a selection's diff — `L^`,
+   *  or the empty tree for a root `L`; undefined for a single-commit view
+   *  (diffs against the commit's parent). */
   private get cdvFromHash(): string | undefined {
-    return this.expandedCommit?.compareFromHash ?? undefined;
+    return this.cdvSelectionDiff?.base;
   }
 
-  /** The two commits the comparison is between — the bottommost and topmost
-   *  selected — or null while the Commit Details View is showing a single
-   *  commit, or none. With two commits selected these are the two that were
-   *  CTRL-clicked. Unordered as far as callers go: each resolves the order its
-   *  own operation needs. */
+  /** The bottommost and topmost selected commits, or null while the Commit
+   *  Details View is showing a single commit, or none. With two commits
+   *  selected these are the two that were CTRL-clicked. Unordered as far as
+   *  callers go: each resolves the order its own operation needs. */
   private comparedCommitPair(): [string, string] | null {
-    const expanded = this.expandedCommit;
-    if (expanded === null || expanded.compareFromHash === null || expanded.compareToHash === null)
-      return null;
-    return [expanded.compareToHash, expanded.compareFromHash];
+    const compared = this.expandedCommit?.compareHashes ?? null;
+    if (compared === null) return null;
+    return [compared[0], compared[compared.length - 1]];
   }
 
   /* Find Widget */
@@ -7613,8 +7640,8 @@ class GitGraphView {
       this.expandedCommit === null ||
       this.expandedCommit.srcElem === null ||
       this.expandedCommit.hash !== commitDetails.hash ||
-      // A late answer for a view that has since become a comparison.
-      this.expandedCommit.compareFromHash !== null
+      // A late answer for a view that has since become a selection's diff.
+      this.expandedCommit.compareHashes !== null
     )
       return;
     let elem = document.getElementById("commitDetails");
@@ -7732,37 +7759,46 @@ class GitGraphView {
     return html + body.replace(/\n/g, "<br>");
   }
 
-  /** Show the comparison of the two commits referenced by the expanded commit's
-   *  `compareFromHash` → `compareToHash`. Builds a summary line and the
-   *  same file tree/list + actions as the single-commit details view. */
-  public showCommitComparison(
-    fromHash: string,
-    toHash: string,
-    fileChanges: GitFileChange[],
-    fileTree: GitFolder
-  ) {
+  /** Show the diff of the selected commits `hashes` (#553): what the host
+   *  answered for them, under the title "N selected commits". A whole range
+   *  and a selection with holes list their files; a selection with holes also
+   *  lists, apart from them, the files that depend on unselected commits, each
+   *  with the selected commits that changed it. A selection with no diff to
+   *  show — no single outer commit, or a git too old for holes — says why, and
+   *  lists nothing. An answer for any other selection than the one on screen
+   *  is dropped. */
+  public showCommitComparison(hashes: string[], comparison: SelectionDiff, fileTree: GitFolder) {
     if (
       this.expandedCommit === null ||
       this.expandedCommit.srcElem === null ||
-      this.expandedCommit.compareFromHash === null ||
-      this.expandedCommit.compareToHash === null ||
-      // Ignore a stale response that no longer matches the open comparison.
-      this.expandedCommit.compareFromHash !== fromHash ||
-      this.expandedCommit.compareToHash !== toHash
+      // A stale answer, for a selection that is no longer the one on screen.
+      !sameCommits(this.expandedCommit.compareHashes, hashes)
     )
       return;
     let elem = document.getElementById("commitDetails");
     if (typeof elem === "object" && elem !== null) elem.remove();
 
     if (this.config.fileTreeCompactFolders) compactGitFileTree(fileTree);
-    this.expandedCommit.compareFileChanges = fileChanges;
+    this.expandedCommit.comparison = comparison;
     this.expandedCommit.fileTree = fileTree;
     this.paintSelection();
     this.saveState();
 
-    const html = l10n.comparingCommits
-      .replace("{0}", "<b>" + abbrevCommit(this.expandedCommit.compareFromHash) + "</b>")
-      .replace("{1}", "<b>" + abbrevCommit(this.expandedCommit.compareToHash) + "</b>");
+    let html =
+      '<b class="cdvSelectionTitle">' +
+      escapeHtml(fillTemplate(l10n.selectedCommits, String(hashes.length))) +
+      "</b>";
+    const notice =
+      comparison.kind === "noOuter"
+        ? l10n.selectionNoOuter
+        : comparison.kind === "unsupported"
+          ? l10n.selectionNeedsGit240
+          : null;
+    if (notice !== null) {
+      html += '<p class="cdvSelectionNotice">' + escapeHtml(notice) + "</p>";
+    }
+    const fileChanges =
+      comparison.kind === "range" || comparison.kind === "holes" ? comparison.fileChanges : [];
     this.renderCommitDetailsPanel(html, fileChanges, fileTree);
   }
 
@@ -7863,7 +7899,7 @@ class GitGraphView {
       summaryHtml +
       "</div>" +
       '<div id="commitDetailsFiles">' +
-      this.generateCdvFilesHtml(fileChanges, fileTree, fileViewType) +
+      this.cdvFilesHtml(fileChanges, fileTree, fileViewType) +
       "</table></div>" +
       // Draggable summary/files divider and bottom height grip (inline only).
       '<div id="detailsDivider"></div>' +
@@ -8112,6 +8148,19 @@ class GitGraphView {
         origin
       });
     });
+    this.addCdvListenerToClass("cdvSelectionConflictCommit", "click", (e) => {
+      const sourceElem = <HTMLElement>(<Element>e.target).closest(".cdvSelectionConflictCommit")!;
+      // That commit's own change to the file: no `fromHash`, so the host diffs
+      // it against its first parent.
+      sendMessage({
+        command: "viewDiff",
+        repo: this.currentRepo!,
+        commitHash: sourceElem.dataset.hash!,
+        oldFilePath: decodeURIComponent(sourceElem.dataset.oldfilepath!),
+        newFilePath: decodeURIComponent(sourceElem.dataset.newfilepath!),
+        type: <GitFileChangeType>sourceElem.dataset.type
+      });
+    });
     this.addCdvListenerToClass("gitFileCopyPath", "click", (e) => {
       e.stopPropagation(); // don't also trigger the file's view-diff click
       let sourceElem = <HTMLElement>(<Element>e.target).closest(".gitFileCopyPath")!;
@@ -8130,7 +8179,11 @@ class GitGraphView {
       const fileType = sourceElem.dataset.type;
       const fromHash = this.cdvFromHash;
       const oldFilePath = decodeURIComponent(sourceElem.dataset.oldfilepath!);
-      const notDeleted = fileType !== "D";
+      // A selection's diff with holes ends at a tree no commit in history
+      // points at, so nothing that needs a real commit is offered on it — the
+      // host's own items included, which are all about the revision (#553).
+      const realRevision = this.expandedCommit.comparison?.kind !== "holes";
+      const revisionActions = fileType !== "D" && realRevision;
       // Per-action visibility; each action can be hidden via config.
       const v = viewState.contextMenuActionsVisibility.commitDetailsViewFile;
       const menu: ContextMenuElement[] = [];
@@ -8153,22 +8206,23 @@ class GitGraphView {
         });
       }
       // Open File / View File at Revision / View Diff with Working don't apply
-      // to files deleted at this commit (mirrors the hover-button availability).
-      if (notDeleted && v.viewFileAtThisRevision) {
+      // to files deleted at this commit, nor to a diff with holes (mirrors the
+      // hover-button availability).
+      if (revisionActions && v.viewFileAtThisRevision) {
         menu.push({
           title: l10n.viewFileAtRevision,
           icon: "viewRevision",
           onClick: () => sendMessage({ command: "viewFileAtRevision", ...file })
         });
       }
-      if (notDeleted && v.viewDiffWithWorkingFile) {
+      if (revisionActions && v.viewDiffWithWorkingFile) {
         menu.push({
           title: l10n.viewDiffWithWorking,
           icon: "compare",
           onClick: () => sendMessage({ command: "viewDiffWithWorking", ...file })
         });
       }
-      if (notDeleted && v.openFile) {
+      if (revisionActions && v.openFile) {
         menu.push({
           title: l10n.openFile,
           icon: "openFile",
@@ -8178,7 +8232,7 @@ class GitGraphView {
       }
       // Resetting a deleted file's revision would just re-create it; offer it
       // only for files that still exist at this commit.
-      if (notDeleted && v.resetFileToThisRevision) {
+      if (revisionActions && v.resetFileToThisRevision) {
         menu.push({
           title: l10n.resetFileToRevision + ELLIPSIS,
           icon: "history",
@@ -8205,7 +8259,9 @@ class GitGraphView {
       }
       // What the rest of the page adds (`GraphInPage.addCdvFileMenuItems`):
       // the VS Code entry adds nothing, so its menu is as it was.
-      const extra = cdvFileMenuItems?.({ ...file, oldFilePath, type: <GitFileChangeType>fileType });
+      const extra = realRevision
+        ? cdvFileMenuItems?.({ ...file, oldFilePath, type: <GitFileChangeType>fileType })
+        : undefined;
       if (extra !== undefined && extra.length > 0) {
         if (menu.length > 0) menu.push(null);
         menu.push(...extra);
@@ -8323,11 +8379,76 @@ class GitGraphView {
   private generateCdvFilesHtml(
     fileChanges: GitFileChange[],
     fileTree: GitFolder,
+    fileViewType: GG.FileViewType,
+    revisionActions = true
+  ): string {
+    const a11y = this.config.enhancedAccessibility;
+    return fileViewType === "File List"
+      ? generateGitFileListHtml(fileChanges, a11y, revisionActions)
+      : generateGitFileTreeHtml(fileTree, fileChanges, a11y, revisionActions);
+  }
+
+  /** The Commit Details View's own file section, for what it shows now. A
+   *  selection's diff with holes is diffed against a tree no commit points at,
+   *  so its rows offer nothing that needs a real commit, and the files that
+   *  depend on unselected commits follow them in a group of their own (#553).
+   *  A selection with no diff to show has no files at all. */
+  private cdvFilesHtml(
+    fileChanges: GitFileChange[],
+    fileTree: GitFolder,
     fileViewType: GG.FileViewType
   ): string {
-    return fileViewType === "File List"
-      ? generateGitFileListHtml(fileChanges, this.config.enhancedAccessibility)
-      : generateGitFileTreeHtml(fileTree, fileChanges, this.config.enhancedAccessibility);
+    const comparison = this.expandedCommit?.comparison ?? null;
+    if (comparison?.kind === "noOuter" || comparison?.kind === "unsupported") return "";
+    if (comparison?.kind !== "holes") {
+      return this.generateCdvFilesHtml(fileChanges, fileTree, fileViewType);
+    }
+    return (
+      this.generateCdvFilesHtml(fileChanges, fileTree, fileViewType, false) +
+      this.selectionConflictsHtml(comparison.conflicts)
+    );
+  }
+
+  /** The files of a selection with holes that depend on unselected commits,
+   *  each with the selected commits that changed it, parent before child. Each
+   *  commit opens its own change to the file — `C^..C` — since there is no
+   *  diff of the selection to show for it (ruling 553-1 (b)). */
+  private selectionConflictsHtml(conflicts: SelectionConflict[]): string {
+    if (conflicts.length === 0) return "";
+    let html =
+      '<div class="cdvSelectionConflicts"><div class="cdvSelectionConflictsTitle">' +
+      escapeHtml(l10n.dependsOnUnselected) +
+      "</div><ul>";
+    for (const conflict of conflicts) {
+      html +=
+        '<li class="cdvSelectionConflict" data-path="' +
+        encodeURIComponent(conflict.path) +
+        '"><span class="gitFileIcon">' +
+        svgIcons.file +
+        "</span>" +
+        escapeHtml(conflict.path) +
+        "<ul>";
+      for (const commit of conflict.commits) {
+        const idx = this.commitLookup[commit.hash];
+        const subject = idx !== undefined ? this.commits[idx].message : "";
+        html +=
+          '<li><button type="button" class="cdvSelectionConflictCommit" data-hash="' +
+          escapeHtml(commit.hash) +
+          '" data-oldfilepath="' +
+          encodeURIComponent(commit.oldFilePath) +
+          '" data-newfilepath="' +
+          encodeURIComponent(commit.newFilePath) +
+          '" data-type="' +
+          commit.type +
+          '"><b>' +
+          abbrevCommit(commit.hash) +
+          "</b>" +
+          (subject !== "" ? " " + escapeHtml(subject) : "") +
+          "</button></li>";
+      }
+      html += "</ul></li>";
+    }
+    return html + "</ul></div>";
   }
 
   /** Switch the open Commit Details View between the tree and list file
@@ -8353,9 +8474,12 @@ class GitGraphView {
     const expanded = this.expandedCommit;
     const filesElem = document.getElementById("commitDetailsFiles");
     if (expanded === null || expanded.fileTree === null || filesElem === null) return;
-    const fileChanges = expanded.compareFileChanges ?? expanded.commitDetails?.fileChanges;
+    const fileChanges =
+      expanded.compareHashes !== null
+        ? (this.cdvSelectionDiff?.fileChanges ?? [])
+        : expanded.commitDetails?.fileChanges;
     if (fileChanges === undefined) return;
-    filesElem.innerHTML = this.generateCdvFilesHtml(fileChanges, expanded.fileTree, fileViewType);
+    filesElem.innerHTML = this.cdvFilesHtml(fileChanges, expanded.fileTree, fileViewType);
     this.attachCdvFileListeners();
     const buttons = document.getElementsByClassName("cdvFileViewBtn");
     for (let i = 0; i < buttons.length; i++) {
@@ -9754,17 +9878,18 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
       }
       break;
     case "compareCommits":
-      if (msg.fileChanges === null) {
-        // Close the (not-yet-rendered) comparison so the second row doesn't stay
-        // highlighted with no panel, mirroring the commitDetails error path.
+      if (msg.result === null) {
+        // Close the (not-yet-rendered) comparison so the selected rows don't
+        // stay highlighted with no panel, mirroring the commitDetails error path.
         gitGraph.hideCommitDetails();
         raiseAnswerError(l10n.unableToLoadCommitDetails);
       } else {
         gitGraph.showCommitComparison(
-          msg.fromHash,
-          msg.toHash,
-          msg.fileChanges,
-          generateGitFileTree(msg.fileChanges)
+          msg.hashes,
+          msg.result,
+          generateGitFileTree(
+            msg.result.kind === "range" || msg.result.kind === "holes" ? msg.result.fileChanges : []
+          )
         );
       }
       break;
