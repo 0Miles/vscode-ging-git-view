@@ -246,9 +246,8 @@ describe("keyboard focus in the Commit Details View's file list", () => {
       graphRow("bbb222").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
       receive({
         command: "compareCommits",
-        fromHash: "bbb222",
-        toHash: "aaa111",
-        fileChanges: comparisonChanges
+        hashes: ["aaa111", "bbb222"],
+        result: { kind: "range", base: "bbb222^", tip: "aaa111", fileChanges: comparisonChanges }
       });
       expect(fileRows().map((f) => filePathOf(f))).toEqual(["src/c.ts", "CHANGELOG.md"]);
 

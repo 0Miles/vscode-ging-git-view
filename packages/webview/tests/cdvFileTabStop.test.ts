@@ -308,9 +308,13 @@ describe("the Commit Details View file list's tab stop across a redraw", () => {
       graphRow("aaa111").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
       receive({
         command: "compareCommits",
-        fromHash: "bbb222",
-        toHash: "aaa111",
-        fileChanges: ["src/y.ts", "CHANGELOG.md"].map(change)
+        hashes: ["aaa111", "bbb222"],
+        result: {
+          kind: "range",
+          base: "bbb222^",
+          tip: "aaa111",
+          fileChanges: ["src/y.ts", "CHANGELOG.md"].map(change)
+        }
       });
       expect(fileRows().map((f) => filePathOf(f))).toEqual(["src/y.ts", "CHANGELOG.md"]);
       tabStopsOnComparison = fileTabStopPaths();
@@ -336,13 +340,17 @@ describe("the Commit Details View file list's tab stop across a redraw", () => {
       fileRow("CHANGELOG.md").focus();
       graphRow("bbb222").focus();
 
-      // CTRL adds ccc333 to the selection (#552), so the comparison now runs
-      // from it, the bottommost, to aaa111, the topmost.
+      // CTRL adds ccc333 to the selection (#552), so the diff is now of all
+      // three selected commits (#553).
       receive({
         command: "compareCommits",
-        fromHash: "ccc333",
-        toHash: "aaa111",
-        fileChanges: ["src/z.ts", "CHANGELOG.md"].map(change)
+        hashes: ["aaa111", "bbb222", "ccc333"],
+        result: {
+          kind: "range",
+          base: "ccc333^",
+          tip: "aaa111",
+          fileChanges: ["src/z.ts", "CHANGELOG.md"].map(change)
+        }
       });
       expect(fileRows().map((f) => filePathOf(f))).toEqual(["src/z.ts", "CHANGELOG.md"]);
       tabStopsOnNewComparison = fileTabStopPaths();

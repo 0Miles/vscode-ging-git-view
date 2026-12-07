@@ -90,8 +90,8 @@ function start(hash: string) {
 }
 
 /** Answer whatever the view asked the host for since the last clear: the
- *  details of one commit, or the comparison of two. The pair is echoed back
- *  rather than restated, so a guess at the order cannot be dropped as stale. */
+ *  details of one commit, or the diff of the selected commits. The selection
+ *  is echoed back rather than restated, so a guess cannot be dropped as stale. */
 function answer() {
   for (const msg of mock.sentMessages.splice(0)) {
     if (msg.command === "commitDetails") {
@@ -99,9 +99,8 @@ function answer() {
     } else if (msg.command === "compareCommits") {
       receive({
         command: "compareCommits",
-        fromHash: msg.fromHash,
-        toHash: msg.toHash,
-        fileChanges: []
+        hashes: msg.hashes,
+        result: { kind: "range", base: "base", tip: msg.hashes[0], fileChanges: [] }
       });
     }
   }

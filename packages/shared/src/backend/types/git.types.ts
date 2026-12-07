@@ -102,6 +102,47 @@ export type GitCommitDetails = {
   fileChanges: GitFileChange[];
 };
 
+/** What the Commit Details View shows for a selection of two or more commits
+ *  (#553, ADR-0037): the diff of the selection itself, not of the two ends.
+ *
+ *  The selection's outer commits are read off ancestry: `L`, the one every
+ *  other selected commit descends from, and `T`, the one every other selected
+ *  commit is an ancestor of. `base` is `L^` — `L`'s first parent, or the empty
+ *  tree when `L` is a root commit — so both ends are in the diff.
+ *
+ *  - `range`: the selection is exactly what `L^..T` lists, and the diff is
+ *    `diff-tree base T`; `tip` is `T`, a real commit.
+ *  - `holes`: there are outer commits but the selection skips some of what lies
+ *    between them. Each selected commit is applied onto `L^` in ancestry
+ *    order, and the diff is from `base` to the result; `tip` is the last of the
+ *    temporary commits the application wrote, which no ref points at.
+ *    `fileChanges` leaves out every file in `conflicts`: a file a selected
+ *    commit could not be applied to without a skipped one, listed with the
+ *    selected commits that changed it, to be shown one commit at a time.
+ *  - `noOuter`: no single `L` or `T` — commits on two unrelated lines of
+ *    history, say — so there is no diff to show.
+ *  - `unsupported`: a selection with holes needs `merge-tree --merge-base`,
+ *    git 2.40 or later, and this git could not run it. */
+export type SelectionDiff =
+  | { kind: "range"; base: string; tip: string; fileChanges: GitFileChange[] }
+  | {
+      kind: "holes";
+      base: string;
+      tip: string;
+      fileChanges: GitFileChange[];
+      conflicts: SelectionConflict[];
+    }
+  | { kind: "noOuter" }
+  | { kind: "unsupported" };
+
+/** A file of a selection with holes that depends on a commit the selection
+ *  skips, and the selected commits that changed it, in ancestry order (parent
+ *  before child), each with its own change to the file. */
+export type SelectionConflict = {
+  path: string;
+  commits: { hash: string; oldFilePath: string; newFilePath: string; type: GitFileChangeType }[];
+};
+
 export type GitTagDetails = {
   tagHash: string;
   commitHash: string;
