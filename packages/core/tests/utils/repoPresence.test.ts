@@ -208,10 +208,12 @@ describe("repoPresence", () => {
   it("follows a relative gitdir from the worktree's own folder", async () => {
     const { main, linked } = linkedWorktree();
     const gitDir = toRepoPath(path.join(main, ".git", "worktrees", "wt"));
-    fs.writeFileSync(
-      path.join(linked, ".git"),
-      `gitdir: ${toRepoPath(path.relative(linked, gitDir))}\n`
-    );
+    // Replaced, not written over: Git for Windows hides a worktree's `.git`
+    // file (core.hideDotFiles), and Windows refuses to open a hidden file for
+    // a write that would make it anew (EPERM).
+    const dotGit = path.join(linked, ".git");
+    fs.rmSync(dotGit);
+    fs.writeFileSync(dotGit, `gitdir: ${toRepoPath(path.relative(linked, gitDir))}\n`);
     expect(await repoPresence(linked, "git")).toEqual({ kind: "repo" });
 
     fs.renameSync(main, `${main}-unmounted`);
