@@ -85,13 +85,28 @@ function isGit(command: string): boolean {
   return /^git(-|$)/.test(path.basename(command.split(" ")[0]));
 }
 
+/** Whether `pid` is still running. A zombie is not: it has exited, closed
+ *  everything it held — its connection included — and waits only to be
+ *  reaped. That is the remote helper's lot whenever git, its parent, dies
+ *  first: it is orphaned to PID 1 (or the nearest subreaper), which reaps it
+ *  on its own time, and no deactivate can do that for a process it did not
+ *  start. `kill(pid, 0)` answers for a zombie as for a running process, so on
+ *  Linux this read the helper as alive in the instant before PID 1 got to it
+ *  (state `Z`, parent 1; reproduced in #554's fix round). */
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
   }
+  let state: string;
+  try {
+    state = cp.execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  } catch {
+    // `ps` exits non-zero for a pid it no longer finds: reaped in between.
+    return false;
+  }
+  return !state.trim().startsWith("Z");
 }
 
 describe("the extension's deactivate", () => {
