@@ -89,7 +89,7 @@ import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./
 import { keepPageInPlace } from "./pageGuard";
 import { createRecentRepos, type RecentRepos } from "./recentRepos";
 import { createRepoCloning, type RepoCloning } from "./repoCloning";
-import { createRepoOpening, type RepoOpening } from "./repoOpening";
+import { type AskedRepoOpen, createRepoOpening, type RepoOpening } from "./repoOpening";
 import { type RepoToOpen, repoToOpen } from "./repoToOpen";
 import { DESKTOP_SETTINGS_SCHEMA } from "./settings/schema";
 import {
@@ -211,6 +211,12 @@ function dialogsFor(owner: BrowserWindow): NativeDialogs {
     showOpenDialog: (options) => dialog.showOpenDialog(owner, options)
   };
 }
+
+/** Electron's message box attached to no window: for what is said once the
+ *  window has gone (#528), looked up when called as `dialogsFor`'s are. */
+const windowlessDialogs: Pick<NativeDialogs, "showMessageBox"> = {
+  showMessageBox: (options) => dialog.showMessageBox(options)
+};
 
 /** What the system opens things with, each looked up when called — Electron's
  *  `shell` and Node's `spawn` — so the E2E can stand in for them and start no
@@ -401,6 +407,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       };
     return {
       openSettings: () => settingsWindow?.open(),
+      newTab: () => openNewTab(),
       fetch: onGraph((c) => c.fetch()),
       fetchRemote: onGraph((c) => c.fetchRemote()),
       manageRemotes: onGraph((c) => c.manageRemotes()),
@@ -515,7 +522,11 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
                     : content.worktree,
               (tab) => tab.content.standalone
             ),
-      strings: { closeTab: l10n.t("desktop.tab.close") }
+      strings: {
+        closeTab: l10n.t("desktop.tab.close"),
+        // The menu's words: the same command (#502).
+        newTab: l10n.t("desktop.menu.newTab")
+      }
     };
     owner.webContents.send(CHANNELS.hostMessage, message);
   };
@@ -568,6 +579,15 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     if (focusedTab()?.content.newTab) recent?.check();
   };
 
+  /** New Tab (#502): the strip's + button, the menu's entry and its
+   *  CmdOrCtrl+T alike. An empty new tab is focused — one there is already,
+   *  rather than another beside it (ruling 502-1), or else one opened after
+   *  the others (`TabWindow.emptyNewTab`). */
+  const openNewTab = () => {
+    if (tabWindow === null || tabWindow.tabs.disposed()) return;
+    tabWindow.emptyNewTab();
+  };
+
   /** What `request` names, checked: a repository, a path that is none, or
    *  `null` when it names nothing. */
   const check = (request: LaunchRequest): Promise<RepoToOpen | null> =>
@@ -608,17 +628,28 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
    *  repository goes first in the recent list: the main worktree's path, not
    *  a linked worktree's. Named on a command line or chosen in the app alike
    *  (GLOSSARY.md's Known repository). */
-  const openInTab = (repo: string, into?: number) => {
+  const openInTab = (repo: string, into?: number) => askOpen(into).open(repo);
+
+  /** An open asked for now, from new tab `into` or with none, whose
+   *  repository is known later (`TabWindow.ask`, #502): what it opens is
+   *  shown as `openInTab` shows it. */
+  const askOpen = (into?: number): AskedRepoOpen => {
     const window = tabWindow;
-    if (window === null) return;
-    window.openRepo(window.resolve(repo), { into }).then(
-      (tab) => {
-        recent?.opened(tab.content.repository);
-        // Open Recent's order changed after the Tabs' did, which rebuilt the menu.
-        syncMenu();
+    if (window === null) return { open: () => {}, drop: () => {} };
+    const asked = window.ask(into);
+    return {
+      open: (repo) => {
+        asked.open(window.resolve(repo)).then(
+          (tab) => {
+            recent?.opened(tab.content.repository);
+            // Open Recent's order changed after the Tabs' did, which rebuilt the menu.
+            syncMenu();
+          },
+          (e: unknown) => logger.logError(`tabs: opening ${repo} failed: ${String(e)}`)
+        );
       },
-      (e: unknown) => logger.logError(`tabs: opening ${repo} failed: ${String(e)}`)
-    );
+      drop: () => asked.drop()
+    };
   };
 
   /** Take `repo` off the recent list — unless a Tab has it open: the Tab's
@@ -649,6 +680,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       case "closeTab":
         // The last one closed, a new tab takes its place (tabs.ts).
         tabWindow?.tabs.close(message.id);
+        break;
+      case "newTab":
+        openNewTab();
         break;
     }
   };
@@ -1070,6 +1104,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       /** Open `repo` in this new tab's place — or, open in a Tab already,
        *  focus that one and close this (tabWindow.ts). */
       const openHere = (repo: string) => openInTab(repo, tabOf(view.webContents)?.id);
+      /** An open asked from this new tab, before what it opens is known. */
+      const askHere = () => askOpen(tabOf(view.webContents)?.id);
       // A failed `git init` is said in a box over the window
       // (`Prompts.showError` is a system dialog either way).
       const repoInit = createRepoInitCommand({
@@ -1083,7 +1119,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         logger,
         check: (folder) => repoToOpen(folder, desktopGitPath()),
         initRepo: (folder) => repoInit.initRepo(folder),
-        openRepo: openHere,
+        ask: askHere,
         resolve: (repo) => tabWindow?.resolve(repo) ?? repo
       });
       /** Show what it says now, once it listens. */
@@ -1101,6 +1137,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       const cloning = createRepoCloning({
         prompts,
         dialogs: dialogsFor(owner),
+        // Credentials it could not take out once its new tab or the window
+        // has gone are said all the same (#528): quitting waits for it.
+        windowlessDialogs,
         l10n: host.l10n,
         logger,
         // A failed clone is said in a box over the window, as a failed init is.
@@ -1283,7 +1322,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       logger,
       check: (folder) => repoToOpen(folder, desktopGitPath()),
       initRepo: (folder) => menuInit.initRepo(folder),
-      openRepo: (repo) => openInTab(repo, emptyFocusedNewTab()),
+      // The empty new tab in front when the command is clicked, not once its
+      // folder is checked: one the user opens meanwhile is theirs (#502).
+      ask: () => askOpen(emptyFocusedNewTab()),
       resolve: (repo) => tabWindow?.resolve(repo) ?? repo
     });
 

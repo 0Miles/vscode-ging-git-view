@@ -34,7 +34,8 @@ export type TabStripEntry = {
 export type WindowStateMessage = {
   command: "windowState";
   tabs: TabStripEntry[];
-  strings: { closeTab: string };
+  /** `newTab`: the strip's + button's tooltip and accessible name (#502). */
+  strings: { closeTab: string; newTab: string };
 };
 
 /** Page → host. */
@@ -43,7 +44,9 @@ export type WindowRequest =
    *  state back rather than send it into nothing. */
   | { command: "windowReady" }
   | { command: "focusTab"; id: number }
-  | { command: "closeTab"; id: number };
+  | { command: "closeTab"; id: number }
+  /** The strip's + button (#502): a new tab, focused — the menu's New Tab. */
+  | { command: "newTab" };
 
 /** Checked by the compiler: the window's messages share the page's `message`
  *  event and the host's channel with the graph's (ADR-0031). */
@@ -68,6 +71,7 @@ export function isWindowRequest(data: unknown): data is WindowRequest {
   if (!isRecord(data)) return false;
   switch (data.command) {
     case "windowReady":
+    case "newTab":
       return true;
     case "focusTab":
     case "closeTab":

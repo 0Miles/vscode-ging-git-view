@@ -66,8 +66,16 @@ export function createRepoCloneCommand({
     const problem = cloneUrlProblem(url);
     return problem === null ? undefined : l10n.t(URL_PROBLEMS[problem]);
   };
-  /** Say that what the clone made in `folder` is still there. */
-  const sayLeftBehind = (folder: string) => prompts.showWarning(l10n.t("clone.leftBehind", folder));
+  /** Say that what the clone of `url` made in `folder` is still there: with
+   *  the credentials in `url`, which git wrote into its `.git/config` as it
+   *  started (#528). Not what they are. */
+  const sayLeftBehind = (folder: string, url: string) =>
+    prompts.showWarning(
+      l10n.t(
+        urlHasCredentials(url) ? "clone.leftBehindWithCredentials" : "clone.leftBehind",
+        folder
+      )
+    );
 
   return {
     /** Why `url` is not one to clone, in the app's words, or `undefined`
@@ -104,11 +112,11 @@ export function createRepoCloneCommand({
         return await cloneRepository({ gitPath: gitPath(), url, folder, onCommand, ...run });
       } catch (e: unknown) {
         if (e instanceof CloneCancelledError) {
-          if (e.leftBehind) sayLeftBehind(folder);
+          if (e.leftBehind) sayLeftBehind(folder, url);
           return undefined;
         }
         void prompts.showError(l10n.t("clone.unableTo") + ": " + reason(e, folder));
-        if (e instanceof CloneFailedError && e.leftBehind) sayLeftBehind(folder);
+        if (e instanceof CloneFailedError && e.leftBehind) sayLeftBehind(folder, url);
         return undefined;
       }
     }

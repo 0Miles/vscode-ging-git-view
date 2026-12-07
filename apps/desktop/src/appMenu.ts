@@ -18,6 +18,8 @@ export const MENU_IDS = {
   appMenu: "ging.appMenu",
   hide: "ging.hide",
   fileMenu: "ging.fileMenu",
+  /** #502's: the tab strip's + button. */
+  newTab: "ging.newTab",
   /** #394's three: offered once their handlers are (`AppMenuCommands`). */
   openFolder: "ging.openFolder",
   openRecent: "ging.openRecent",
@@ -61,6 +63,8 @@ export function openRecentId(repo: string): string {
 export type AppMenuCommands = {
   /** Open the settings window, or bring it forward (#397). */
   openSettings(): void;
+  /** A new tab, focused: the tab strip's + button (#502). */
+  newTab(): void;
   // The focused Tab's graph: core's command services on its repository.
   fetch(): void;
   fetchRemote(): void;
@@ -134,7 +138,8 @@ export const GRAPH_SHORTCUT_KEYS = ["F", "R", "H", "S"] as const;
  *   run on its repository.
  * - Set Git User Details and Manage Pull Request Providers ask, and need a
  *   page that listens: a graph's or the Welcome page's, not a notice's.
- * - Settings… and Version Information always.
+ * - Settings… and Version Information always, and New Tab (#502), the
+ *   strip's + button.
  * - Clone Repository… and #394's entries always, whatever is in front: a
  *   clone runs in a new tab of its own (#501), its progress and credential
  *   prompts there, and opening a repository covers nothing of it. Open
@@ -203,8 +208,10 @@ export function appMenuTemplate(
       ? [item(MENU_IDS.initRepository, "desktop.menu.initRepository", initRepository)]
       : [])
   ];
-  // A separator between each group there is.
+  // A separator between each group there is. New Tab first, as a browser's
+  // File menu has it (#502).
   const fileGroups: MenuItemConstructorOptions[][] = [
+    [item(MENU_IDS.newTab, "desktop.menu.newTab", commands.newTab, { accelerator: "CmdOrCtrl+T" })],
     opening,
     mac ? [] : [settings],
     // Electron's `fileMenu` role: Close Window on macOS, Quit elsewhere.

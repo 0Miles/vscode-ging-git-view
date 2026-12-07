@@ -1,4 +1,5 @@
-/* The desktop window's own page (#393): the tab strip along the top. Each
+/* The desktop window's own page (#393): the tab strip along the top — the
+ * Tabs, then a + button for a new tab (#502). Each
  * Tab's page is a view of its own the host lays out below the strip — a new
  * tab's (#501) the Welcome page (welcome/welcomePage.ts) — so this page shows
  * only the strip. A new tab is on it as any Tab is, told apart by its class,
@@ -18,10 +19,13 @@ import {
 /** Only the desktop bundle carries these, so they live here rather than in
  *  `media/main.css`, which ships in the extension too (ADR-0031). The strip is
  *  `TAB_STRIP_HEIGHT` tall whatever it holds: the host lays the Tabs' views
- *  out by that number, not by measuring the page. Too many Tabs to fit, it
- *  scrolls along but draws no scrollbar, which would take its height from the
- *  Tabs (#500): the wheel moves it, and the Tab in front is kept in view
- *  (`startWindowPage`). Nor does the page keep the document scrollbar
+ *  out by that number, not by measuring the page. Too many Tabs to fit, their
+ *  list scrolls along but draws no scrollbar, which would take its height
+ *  from the Tabs (#500): the wheel moves it, and the Tab in front is kept in
+ *  view (`startWindowPage`). The + button stands after the list, not in it
+ *  (#502): right after the last Tab while they fit, and at the strip's right
+ *  end once they do not — the list giving up its width, never the button,
+ *  which no scrolling takes away. Nor does the page keep the document scrollbar
  *  `main.css` holds open on `<html>` for the graph: this page never scrolls,
  *  and it would stand beside the strip. */
 const STYLES = `
@@ -29,11 +33,23 @@ html { overflow: hidden; }
 body.windowPage { margin: 0; padding: 0; overflow: hidden; }
 #tabStrip {
   position: fixed; top: 0; left: 0; right: 0; height: ${TAB_STRIP_HEIGHT}px; box-sizing: border-box;
-  display: flex; align-items: stretch; overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  display: flex; align-items: stretch; overflow: hidden;
   background: var(--vscode-editorWidget-background); border-bottom: 1px solid var(--vscode-panel-border);
   user-select: none;
 }
 #tabStrip[hidden] { display: none; }
+#tabList {
+  position: relative; display: flex; align-items: stretch; flex: 0 1 auto; min-width: 0;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+}
+.newTabButton {
+  display: flex; align-items: center; justify-content: center; align-self: center; flex: 0 0 auto;
+  width: 28px; height: 26px; margin: 0 4px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--vscode-descriptionForeground); cursor: pointer;
+}
+.newTabButton svg { fill: currentColor; width: 16px; height: 16px; }
+.newTabButton:hover { background: var(--vscode-toolbar-hoverBackground); color: var(--vscode-foreground); }
+.newTabButton:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .tab {
   display: flex; align-items: center; gap: 6px; max-width: 220px; min-width: 80px; padding: 0 6px 0 12px;
   border-right: 1px solid var(--vscode-panel-border); color: var(--vscode-descriptionForeground);
@@ -97,12 +113,11 @@ function tabEntry(existing: HTMLElement | undefined, tab: TabStripEntry, closeTa
   return entry;
 }
 
-/** Draw the strip's entries for `state` in place: an entry is never drawn
- *  anew while it stays, since the strip comes again whenever a Tab's asking
- *  changes, and the entry being pressed must be the one still there when the
- *  press ends. */
+/** Draw the strip's entries for `state` in place, in its tab list: an entry
+ *  is never drawn anew while it stays, since the strip comes again whenever a
+ *  Tab's asking changes, and the entry being pressed must be the one still
+ *  there when the press ends. */
 function renderStrip(strip: HTMLElement, state: WindowStateMessage): void {
-  strip.hidden = state.tabs.length === 0;
   const byId = new Map<string, HTMLElement>();
   strip.querySelectorAll<HTMLElement>(".tab[data-tab-id]").forEach((entry) => {
     byId.set(entry.dataset.tabId!, entry);
@@ -117,10 +132,11 @@ function renderStrip(strip: HTMLElement, state: WindowStateMessage): void {
   while (strip.children.length > entries.length) strip.lastElementChild!.remove();
 }
 
-/** Move the strip along just far enough to show `entry` whole (#500). */
+/** Move the strip's tab list along just far enough to show `entry` whole
+ *  (#500). */
 function scrollIntoStrip(strip: HTMLElement, entry: HTMLElement): void {
-  // The strip is the entries' offset parent (it is fixed), and their offsets
-  // do not count its scrolling.
+  // The list is the entries' offset parent (it is positioned), and their
+  // offsets do not count its scrolling.
   const left = entry.offsetLeft;
   const right = left + entry.offsetWidth;
   if (left < strip.scrollLeft) strip.scrollLeft = left;
@@ -155,19 +171,45 @@ function entryRequest(target: EventTarget | null): WindowRequest | null {
   return id === null ? null : { command: "focusTab", id };
 }
 
+/** The strip's parts: the strip, its list of Tabs, and its + button (#502). */
+type StripParts = { strip: HTMLElement; list: HTMLElement; newTab: HTMLButtonElement };
+
+/** The tab list and the + button, made once in `strip`. */
+function createStripParts(strip: HTMLElement): StripParts {
+  const list = document.createElement("div");
+  list.id = "tabList";
+  list.setAttribute("role", "tablist");
+  const newTab = elementOf(
+    `<button class="newTabButton" type="button">${svgIcons.add}</button>`
+  ) as HTMLButtonElement;
+  strip.replaceChildren(list, newTab);
+  return { strip, list, newTab };
+}
+
+/** Draw `state`: the strip, hidden when there is no Tab — its Tabs in the
+ *  list, and its + button named in the host's words (#502). */
+function render({ strip, list, newTab }: StripParts, state: WindowStateMessage): void {
+  strip.hidden = state.tabs.length === 0;
+  renderStrip(list, state);
+  newTab.title = state.strings.newTab;
+  newTab.setAttribute("aria-label", state.strings.newTab);
+}
+
 /**
  * Start the window's page in `strip`: draw what the host sends, and tell it
- * which Tab was clicked or closed. A click on a Tab only asks for it; the
- * strip changes when the host says it has.
+ * which Tab was clicked or closed, or that + was (#502). A click only asks;
+ * the strip changes when the host says it has.
  */
 export function startWindowPage(strip: HTMLElement): void {
   const style = document.createElement("style");
   style.textContent = STYLES;
   document.head.appendChild(style);
   document.body.classList.add("windowPage");
-  strip.setAttribute("role", "tablist");
+  const parts = createStripParts(strip);
+  const { list } = parts;
 
-  strip.addEventListener("click", (event) => {
+  parts.newTab.addEventListener("click", () => post({ command: "newTab" }));
+  list.addEventListener("click", (event) => {
     const request = entryRequest(event.target);
     if (request === null) return;
     const closing = event.target instanceof Element && event.target.closest(".tabClose") !== null;
@@ -175,25 +217,26 @@ export function startWindowPage(strip: HTMLElement): void {
       closing && request.command === "focusTab" ? { command: "closeTab", id: request.id } : request
     );
   });
-  // The wheel turned as most mice only turn moves the strip along: with no
-  // scrollbar (#500), it has no other handle. A sideways turn, from a
-  // trackpad or a tilting wheel, the browser moves it by itself.
+  // The wheel turned as most mice only turn, anywhere on the strip, moves
+  // the Tabs along: with no scrollbar (#500), they have no other handle. A
+  // sideways turn, from a trackpad or a tilting wheel, the browser moves the
+  // list by itself.
   strip.addEventListener(
     "wheel",
     (event) => {
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
       event.preventDefault();
-      strip.scrollLeft += event.deltaY;
+      list.scrollLeft += event.deltaY;
     },
     { passive: false }
   );
-  const keepFrontShown = frontKeeper(strip);
+  const keepFrontShown = frontKeeper(list);
   // A middle click closes a Tab, as in a browser's tab strip.
-  strip.addEventListener("auxclick", (event) => {
+  list.addEventListener("auxclick", (event) => {
     const id = tabIdOf(event.target);
     if (id !== null && event.button === 1) post({ command: "closeTab", id });
   });
-  strip.addEventListener("keydown", (event) => {
+  list.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" && event.key !== " ") return;
     const request = entryRequest(event.target);
     if (request === null) return;
@@ -202,7 +245,7 @@ export function startWindowPage(strip: HTMLElement): void {
   });
   window.addEventListener("message", (event: MessageEvent) => {
     if (!isWindowStateMessage(event.data)) return;
-    renderStrip(strip, event.data);
+    render(parts, event.data);
     keepFrontShown();
   });
   post({ command: "windowReady" });

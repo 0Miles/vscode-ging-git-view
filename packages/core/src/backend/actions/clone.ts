@@ -154,8 +154,11 @@ function splitUserInfo(
   const scheme = SCHEME_URL.exec(url);
   if (scheme === null) return null;
   const rest = url.slice(scheme[0].length);
-  const slash = rest.search(/[\\/]/);
-  const authority = slash === -1 ? rest : rest.slice(0, slash);
+  // The authority ends at the path (a `/`, or a `\`), the query or the
+  // fragment, whichever comes first (RFC 3986 3.2): an `@` after any of them
+  // is no user info (#528).
+  const end = rest.search(/[\\/?#]/);
+  const authority = end === -1 ? rest : rest.slice(0, end);
   const at = authority.lastIndexOf("@");
   if (at === -1) return null;
   return {
