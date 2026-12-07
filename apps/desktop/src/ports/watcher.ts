@@ -151,7 +151,10 @@ export function createDesktopWatcher(
     at.checking = true;
     void Promise.all([at.folder, folderIdentity(at.repo)]).then(([then, now]) => {
       at.checking = false;
-      if (watched !== at || (now !== null && now === then)) return;
+      // Not there, or another folder there: one never told apart at the
+      // start is not taken for gone while a folder is there.
+      const gone = now === null || (then !== null && now !== then);
+      if (watched !== at || !gone) return;
       stop();
       onError(`Stopped watching ${at.repo}: the folder is not there any more`);
       if (Date.now() >= resumeAt) onRepoChange();
