@@ -113,6 +113,13 @@ test("one hunk of a file, opened from the working tree panel, staged from its di
   // Each above its hunk: git's hunk starts three lines of context before the
   // line changed, the button on a row of its own just above that.
   const changedLine = viewer.locator(".editor.modified .view-line", { hasText: "twenty-eight" });
+  // The button's row is parked far above, out of sight, until the editor
+  // first draws its zone (monacoEditors.ts): measured before that, it is a
+  // million pixels off (#581). It is measured once drawn in the editor.
+  const editorBox = await viewer.locator(".editor.modified").boundingBox();
+  await expect
+    .poll(async () => (await hunkButtons(page).nth(1).boundingBox())?.y ?? -Infinity)
+    .toBeGreaterThanOrEqual(editorBox!.y);
   const [button, line] = await Promise.all([
     hunkButtons(page).nth(1).boundingBox(),
     changedLine.boundingBox()

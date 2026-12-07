@@ -19,12 +19,16 @@ type Answers = {
   init?: (folder: string) => { repo: string; created: boolean } | undefined;
   /** Known spellings, by the spelling git gives today (`TabWindow.resolve`). */
   spellings?: Record<string, string>;
+  /** Held from answering until it settles, when set: a slow check. */
+  checkHeld?: Promise<void>;
 };
 
 function make(answers: Answers = {}) {
   const asked: (["open", OpenDialogOptions] | ["box", MessageBoxOptions] | ["init", string])[] = [];
   const opened: string[] = [];
   const logged: string[] = [];
+  /** The open asked for (#502), the check, and what came of the open, in order. */
+  const steps: string[] = [];
   const opening = createRepoOpening({
     dialogs: {
       showOpenDialog: async (options) => {
@@ -41,15 +45,28 @@ function make(answers: Answers = {}) {
     },
     l10n: { t: (key, ...args) => [key, ...args].join("|") },
     logger: { log: (line) => logged.push(line) },
-    check: async (folder) => answers.repos?.[folder] ?? { unusable: folder, why: "notRepository" },
+    check: async (folder) => {
+      steps.push(`check ${folder}`);
+      await answers.checkHeld;
+      return answers.repos?.[folder] ?? { unusable: folder, why: "notRepository" };
+    },
     initRepo: async (folder) => {
       asked.push(["init", folder]);
       return answers.init ? answers.init(folder) : { repo: `${folder}!`, created: true };
     },
-    openRepo: (repo) => opened.push(repo),
+    ask: () => {
+      steps.push("ask");
+      return {
+        open: (repo) => {
+          steps.push(`open ${repo}`);
+          opened.push(repo);
+        },
+        drop: () => steps.push("drop")
+      };
+    },
     resolve: (repo) => answers.spellings?.[repo] ?? repo
   });
-  return { opening, asked, opened, logged };
+  return { opening, asked, opened, logged, steps };
 }
 
 const FOLDER_DIALOG = (button: string): ["open", OpenDialogOptions] => [
@@ -205,5 +222,41 @@ describe("a repository of the recent list", () => {
     expect(h.opened).toEqual([]);
     expect(h.asked).toEqual([CANNOT_OPEN("desktop.cannotOpenRepo", "/outer/inner")]);
     expect(h.logged).toEqual(["recent: cannot open /outer/inner, it is inside /outer now"]);
+  });
+});
+
+describe("the open asked for (#502)", () => {
+  it("is asked before the recent repository is checked, and opened once it is", async () => {
+    let answer!: () => void;
+    const h = make({
+      repos: { "/a": { repo: "/a" } },
+      checkHeld: new Promise<void>((resolve) => {
+        answer = resolve;
+      })
+    });
+    const opening = h.opening.openRecent("/a");
+    await Promise.resolve();
+
+    // Still checking: the open is asked for already.
+    expect(h.steps).toEqual(["ask", "check /a"]);
+    answer();
+    await opening;
+    expect(h.steps).toEqual(["ask", "check /a", "open /a", "drop"]);
+  });
+
+  it("is asked before the folder dialog, and dropped when nothing opens", async () => {
+    const cancelled = make({ folder: null });
+    await cancelled.opening.openFolder();
+    expect(cancelled.steps).toEqual(["ask", "drop"]);
+
+    const none = make();
+    await none.opening.openRecent("/plain");
+    expect(none.steps).toEqual(["ask", "check /plain", "drop"]);
+  });
+
+  it("is what Initialize Repository opens what it made through", async () => {
+    const h = make({ folder: "/new" });
+    await h.opening.initRepo();
+    expect(h.steps).toEqual(["ask", "open /new!", "drop"]);
   });
 });

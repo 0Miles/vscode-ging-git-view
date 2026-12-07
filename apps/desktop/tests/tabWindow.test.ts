@@ -697,6 +697,249 @@ describe("new tabs", () => {
     expect(views[2].disposed).toBe(true);
   });
 
+  it("hand out no new tab a repository is being opened into, and leave the new tab handed out in front once it opens (#502)", async () => {
+    // Git held from answering which repository it is, as a slow one would.
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { folder, session } = setUp(async (target) => {
+      await held;
+      return folderIdentity(target);
+    });
+    const repo = folder();
+    const { window, shown } = session();
+    const blank = window.tabs.openNew();
+
+    // A launch's --repo, Open Folder or Open Recent from the new tab in front.
+    const opening = window.openRepo(repo, { into: blank.id });
+    // New Tab (+, CmdOrCtrl+T) meanwhile: not the tab being opened into.
+    const handed = window.emptyNewTab();
+
+    expect(handed).not.toBe(blank);
+    expect(window.tabs.focused()).toBe(handed);
+    answer();
+    const tab = await opening;
+
+    expect(tab.id).toBe(blank.id);
+    expect(shown()).toEqual([
+      { repo, page: "graph", focused: false },
+      { repo: null, page: "new tab", focused: true }
+    ]);
+    // Settled, the repository's Tab is no new tab to hand out; this one is.
+    expect(window.emptyNewTab()).toBe(handed);
+  });
+
+  it("leave another Tab in front when the repository opened from a new tab has a Tab already (#502)", async () => {
+    let answer!: () => void;
+    /** Git held from answering, once set. */
+    const gate = { holding: false };
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { folder, session } = setUp(async (target) => {
+      if (gate.holding) await held;
+      return folderIdentity(target);
+    });
+    const [a, b] = [folder(), folder()];
+    const { window, shown } = session();
+    await window.openRepo(a);
+    const tabB = await window.openRepo(b);
+    const blank = window.tabs.openNew();
+
+    gate.holding = true;
+    const opening = window.openRepo(a, { into: blank.id });
+    // The user goes back to b's Tab while git is asked.
+    window.tabs.focus(tabB.id);
+    answer();
+    await opening;
+
+    expect(shown()).toEqual([
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: true }
+    ]);
+  });
+
+  it("bring forward the repository opened from a new tab when only an earlier open moved the focus meanwhile (#502)", async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const gate = { holding: false };
+    const { folder, session } = setUp(async (target) => {
+      if (gate.holding) await held;
+      return folderIdentity(target);
+    });
+    const [x, a, b] = [folder(), folder(), folder()];
+    const { window, shown } = session();
+    await window.openRepo(x);
+
+    gate.holding = true;
+    // Open Recent a with x's Tab in front: no new tab to open it into.
+    const openingA = window.openRepo(a);
+    // New Tab, then Open Recent b from it, while git is still asked about a.
+    const blank = window.emptyNewTab();
+    const openingB = window.openRepo(b, { into: blank.id });
+    answer();
+    await Promise.all([openingA, openingB]);
+
+    // a's open moved the focus, not the user: b, asked last, is in front.
+    expect(shown()).toEqual([
+      { repo: x, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: true },
+      { repo: a, page: "graph", focused: false }
+    ]);
+  });
+
+  /** x's Tab, then a opened from a new tab and b from another, git held on
+   *  a while the user does `moveOn`; what the strip shows once both settle. */
+  async function moveOnWhileOpensWait(
+    moveOn: (window: ReturnType<ReturnType<typeof setUp>["session"]>["window"], x: number) => void
+  ) {
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const gate = { holding: false };
+    const { folder, session } = setUp(async (target) => {
+      if (gate.holding) await held;
+      return folderIdentity(target);
+    });
+    const [x, a, b] = [folder(), folder(), folder()];
+    const { window, shown } = session();
+    const tabX = await window.openRepo(x);
+
+    gate.holding = true;
+    // New Tab, Open Recent a from it: a's open waits on git.
+    const openingA = window.openRepo(a, { into: window.emptyNewTab().id });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // New Tab, Open Recent b from it: b's open waits its turn behind a's.
+    const openingB = window.openRepo(b, { into: window.emptyNewTab().id });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    moveOn(window, tabX.id);
+    answer();
+    await Promise.all([openingA, openingB]);
+    return { x, a, b, strip: shown() };
+  }
+
+  it("leave a new tab the user asked for in front while earlier opens waited on git (#502)", async () => {
+    const { x, a, b, strip } = await moveOnWhileOpensWait((window) => window.emptyNewTab());
+
+    // The user moved on to a third new tab, not a's or b's open.
+    expect(strip).toEqual([
+      { repo: x, page: "graph", focused: false },
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: false },
+      { repo: null, page: "new tab", focused: true }
+    ]);
+  });
+
+  it("leave the Tab the user went back to in front while earlier opens waited on git (#502)", async () => {
+    const { x, a, b, strip } = await moveOnWhileOpensWait((window, tabX) =>
+      window.tabs.focus(tabX)
+    );
+
+    expect(strip).toEqual([
+      { repo: x, page: "graph", focused: true },
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: false }
+    ]);
+  });
+
+  it("hand out no new tab an open is asked from while what it opens is not known yet, and leave the one handed out in front (#502)", async () => {
+    const { folder, session } = setUp();
+    const repo = folder();
+    const { window, shown } = session();
+    const blank = window.tabs.openNew();
+
+    // The Welcome page's Open Recent / Open Folder, its folder still checked.
+    const asked = window.ask(blank.id);
+    // New Tab (+, CmdOrCtrl+T) meanwhile: not the tab asked from.
+    const handed = window.emptyNewTab();
+    expect(handed).not.toBe(blank);
+    expect(window.tabs.focused()).toBe(handed);
+
+    const tab = await asked.open(repo);
+    expect(tab.id).toBe(blank.id);
+    expect(shown()).toEqual([
+      { repo, page: "graph", focused: false },
+      { repo: null, page: "new tab", focused: true }
+    ]);
+  });
+
+  it("hand out again a new tab whose open was dropped (#502)", async () => {
+    const { session } = setUp();
+    const { window } = session();
+    const blank = window.tabs.openNew();
+
+    const asked = window.ask(blank.id);
+    // The folder checked was no repository: nothing opens.
+    asked.drop();
+    expect(window.emptyNewTab()).toBe(blank);
+  });
+
+  it("leave the menu's open asked with no new tab in front to a Tab of its own, the new tab opened meanwhile kept (#502)", async () => {
+    const { folder, session } = setUp();
+    const [x, a] = [folder(), folder()];
+    const { window, shown } = session();
+    await window.openRepo(x);
+
+    // File > Open Recent with x's Tab in front, its folder still checked.
+    const asked = window.ask(undefined);
+    window.emptyNewTab();
+    await asked.open(a);
+
+    expect(shown()).toEqual([
+      { repo: x, page: "graph", focused: false },
+      { repo: null, page: "new tab", focused: false },
+      { repo: a, page: "graph", focused: true }
+    ]);
+  });
+
+  it("bring forward the repository's Tab when the user went back to the new tab it was asked from, which goes (#502)", async () => {
+    /** Git held from answering about a folder, while it is here. */
+    const holds = new Map<string, Promise<void>>();
+    const answers = new Map<string, () => void>();
+    const hold = (target: string) =>
+      holds.set(
+        target,
+        new Promise<void>((resolve) => {
+          answers.set(target, resolve);
+        })
+      );
+    const { folder, session } = setUp(async (target) => {
+      await holds.get(target);
+      return folderIdentity(target);
+    });
+    const [x, a, b] = [folder(), folder(), folder()];
+    const { window, shown } = session();
+    await window.openRepo(x);
+    await window.openRepo(b);
+    window.tabs.focus(window.tabs.list()[0].id);
+
+    hold(a);
+    hold(b);
+    // Open Recent a with x's Tab in front: git is asked about a.
+    const openingA = window.openRepo(a);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // New Tab N, Open Recent b from it: b has a Tab already.
+    const blank = window.emptyNewTab();
+    const openingB = window.openRepo(b, { into: blank.id });
+    answers.get(a)!();
+    await openingA;
+    // a's open took the focus; the user goes back to N while git is asked about b.
+    expect(shown().find((one) => one.focused)?.repo).toBe(a);
+    window.tabs.focus(blank.id);
+    answers.get(b)!();
+    await openingB;
+
+    expect(shown()).toEqual([
+      { repo: x, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: true },
+      { repo: a, page: "graph", focused: false }
+    ]);
+  });
+
   it("open a repository in a Tab of its own when the new tab it was asked from has closed", async () => {
     const { folder, session } = setUp();
     const [a, b] = [folder(), folder()];

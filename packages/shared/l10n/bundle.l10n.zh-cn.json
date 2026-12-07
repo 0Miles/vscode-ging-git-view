@@ -515,6 +515,7 @@
   "desktop.settings.cannotWrite": "无法读取或写入设置文件。",
   "desktop.settings.cannotParse": "设置文件不是 JSON 对象，因此未作改动。请先修正它，再试一次。",
   "desktop.menu.file": "文件",
+  "desktop.menu.newTab": "新标签页",
   "desktop.menu.settings": "设置...",
   "desktop.prompt.ok": "确定",
   "desktop.menu.repository": "仓库",

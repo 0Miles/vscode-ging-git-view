@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 import {
   desktopPage,
@@ -20,7 +20,7 @@ function tab(id: number, title: string, focused = false, newTab = false) {
 }
 
 function windowState(tabs: ReturnType<typeof tab>[]) {
-  return { command: "windowState", tabs, strings: { closeTab: "Close Tab" } };
+  return { command: "windowState", tabs, strings: { closeTab: "Close Tab", newTab: "New Tab" } };
 }
 
 let errors: string[];
@@ -107,29 +107,96 @@ test(
   async ({ page }) => {
     await hostSays(page, windowState(manyTabs(30, 1)));
     const strip = page.locator("#tabStrip");
-    expect(await strip.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
+    const list = page.locator("#tabList");
+    expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
 
     // None under the Tabs, and none for the page beside the strip: the strip
-    // runs the window's whole width.
+    // runs the window's whole width. Nor does the + button bring one (#502).
+    expect(await scrollbarsOf(list)).toEqual({ foot: 0, side: 0 });
     expect(await scrollbarsOf(strip)).toEqual({ foot: 0, side: 0 });
     expect((await strip.boundingBox())!.width).toBe(page.viewportSize()!.width);
 
-    // Turned as most mice only turn, the wheel moves the strip along.
+    // Turned as most mice only turn, the wheel moves the Tabs along.
     await strip.hover();
     await page.mouse.wheel(0, 300);
-    await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    await expect.poll(() => list.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
   }
 );
+
+/** Where the + button is, against the last Tab and the strip (#502). */
+function newTabPlace(page: Page) {
+  return page.evaluate(() => {
+    const { document } = globalThis;
+    const strip = document.getElementById("tabStrip")!.getBoundingClientRect();
+    const list = document.getElementById("tabList")!.getBoundingClientRect();
+    const button = document.querySelector("#tabStrip .newTabButton")!.getBoundingClientRect();
+    const last = document.querySelector("#tabStrip .tab:last-child")!.getBoundingClientRect();
+    return {
+      gapAfterLastTab: button.left - last.right,
+      gapToStripEnd: strip.right - button.right,
+      afterList: button.left >= list.right,
+      inStrip: button.top >= strip.top && button.bottom <= strip.bottom
+    };
+  });
+}
+
+test("the + button stands right after the last Tab, asks the host for a new tab, and has a name (#502)", async ({
+  page
+}) => {
+  await hostSays(page, windowState([tab(1, "alpha", true), tab(2, "beta")]));
+  const button = page.locator("#tabStrip .newTabButton");
+  await expect(button).toBeVisible();
+  await expect(button).toHaveAccessibleName("New Tab");
+  await expect(button).toHaveAttribute("title", "New Tab");
+
+  // Like a browser's: just after the Tabs, a short way from the last one,
+  // nowhere near the strip's far end while the Tabs leave room.
+  const place = await newTabPlace(page);
+  expect(place.inStrip).toBe(true);
+  expect(place.gapAfterLastTab).toBeGreaterThanOrEqual(0);
+  expect(place.gapAfterLastTab).toBeLessThanOrEqual(8);
+  expect(place.gapToStripEnd).toBeGreaterThan(200);
+
+  await button.click();
+  expect((await posted(page)).slice(1)).toEqual([{ command: "newTab" }]);
+});
+
+test("with more Tabs than fit, the + button stays at the strip's right end, seen and clickable whichever way the Tabs scroll (#502)", async ({
+  page
+}) => {
+  await hostSays(page, windowState(manyTabs(30, 1)));
+  const button = page.locator("#tabStrip .newTabButton");
+  const list = page.locator("#tabList");
+
+  /** With the Tabs scrolled to their `end`: pinned to the strip's right end,
+   *  outside the Tabs' list, and clicked for real, at its centre — Playwright
+   *  fails the click if anything covers it. */
+  const pinnedAndClickable = async (end: "start" | "end") => {
+    await list.evaluate((el, to) => {
+      el.scrollLeft = to === "start" ? 0 : el.scrollWidth;
+    }, end);
+    const place = await newTabPlace(page);
+    expect(place).toMatchObject({ afterList: true, inStrip: true });
+    expect(place.gapToStripEnd).toBeGreaterThanOrEqual(0);
+    expect(place.gapToStripEnd).toBeLessThanOrEqual(8);
+    await expect(button).toBeVisible();
+    await button.click();
+  };
+  await pinnedAndClickable("start");
+  await pinnedAndClickable("end");
+  expect((await posted(page)).slice(1)).toEqual([{ command: "newTab" }, { command: "newTab" }]);
+});
 
 test("the Tab in front is scrolled into view whenever another comes to the front (#500)", async ({
   page
 }) => {
-  const strip = page.locator("#tabStrip");
-  /** Whether the front Tab lies wholly inside the strip's visible width. */
+  const list = page.locator("#tabList");
+  /** Whether the front Tab lies wholly inside the Tabs' visible width: not
+   *  under the + button either (#502). */
   const frontShown = () =>
     page.evaluate(() => {
       const { document } = globalThis;
-      const shown = document.getElementById("tabStrip")!.getBoundingClientRect();
+      const shown = document.getElementById("tabList")!.getBoundingClientRect();
       const front = document.querySelector("#tabStrip .tab.focused")!.getBoundingClientRect();
       return front.left >= shown.left && front.right <= shown.right;
     });
@@ -146,11 +213,11 @@ test("the Tab in front is scrolled into view whenever another comes to the front
   // Moved away from it, the strip stays where it was put while the same Tab
   // stays in front: the host sends the strip again whenever a Tab's title or
   // prompt changes, and that must not pull it back.
-  await strip.evaluate((el) => {
+  await list.evaluate((el) => {
     el.scrollLeft = 0;
   });
   await hostSays(page, windowState(manyTabs(30, 17)));
-  expect(await strip.evaluate((el) => el.scrollLeft)).toBe(0);
+  expect(await list.evaluate((el) => el.scrollLeft)).toBe(0);
 });
 
 test("a new tab stands in the strip as a Tab, by its own word, with a close button of its own (#501)", async ({
