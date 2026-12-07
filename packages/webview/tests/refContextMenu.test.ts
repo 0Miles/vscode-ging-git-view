@@ -63,7 +63,7 @@ function ctxWith(overrides: Partial<RefMenuContext> = {}): RefMenuContext {
     hasRemotes: true,
     isCleanupCandidate: false,
     issueUrl: null,
-    rebaseReplaysRange: false,
+    rebaseSelectionSize: null,
     actions: stubActions(),
     ...overrides
   };
@@ -148,18 +148,22 @@ describe("menuFor: which items each kind of ref gets", () => {
     ]);
   });
 
-  it("relabels the rebase item when it would replay the compared range, changing nothing else", () => {
-    // #173: the range rebase is not a second item — it is what this one item
-    // becomes while two commits are compared, so the menu's shape must be
-    // identical either way and only the one title may move.
+  it("relabels the rebase item when it would move the selection, changing nothing else", () => {
+    // #173, #554: the range rebase is not a second item — it is what this one
+    // item becomes while a selection bounds a range, so the menu's shape must
+    // be identical either way and only the one title may move.
     const plain = shape(menuFor(localBranch("feature"), ctxWith()));
-    const ranged = shape(menuFor(localBranch("feature"), ctxWith({ rebaseReplaysRange: true })));
+    const ranged = shape(menuFor(localBranch("feature"), ctxWith({ rebaseSelectionSize: 3 })));
     const at = plain.findIndex(
       (entry) => typeof entry === "object" && entry.title === L.rebaseOnBranch + E
     );
     expect(at, "the plain menu has a rebase item to relabel").toBeGreaterThanOrEqual(0);
     // The item keeps its icon, its gate and its place; only the title moves.
-    expect(ranged[at]).toEqual({ title: L.rebaseRangeOnBranch + E, icon: "rebase", visible: true });
+    expect(ranged[at]).toEqual({
+      title: L.rebaseSelectionHere.replace("{0}", "3") + E,
+      icon: "rebase",
+      visible: true
+    });
     expect(ranged.filter((_, i) => i !== at)).toEqual(plain.filter((_, i) => i !== at));
     expect(ranged.length).toBe(plain.length);
   });
@@ -167,10 +171,10 @@ describe("menuFor: which items each kind of ref gets", () => {
   it("keeps the range label off the checked-out branch, which has no rebase item at all", () => {
     // The catalogue's head guard, unchanged by #173: what is not offered
     // plainly is not offered ranged either.
-    const titles = menuFor(localBranch("main", true), ctxWith({ rebaseReplaysRange: true })).map(
+    const titles = menuFor(localBranch("main", true), ctxWith({ rebaseSelectionSize: 2 })).map(
       (entry) => entry?.title ?? "divider"
     );
-    expect(titles).not.toContain(L.rebaseRangeOnBranch + E);
+    expect(titles).not.toContain(L.rebaseSelectionHere.replace("{0}", "2") + E);
     expect(titles).not.toContain(L.rebaseOnBranch + E);
   });
 

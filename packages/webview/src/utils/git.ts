@@ -235,8 +235,8 @@ export function arraysEqual<T>(a: T[], b: T[], equalElements: (a: T, b: T) => bo
 }
 
 /** The `<upstream> <branch>` pair `git rebase --onto` takes, resolved from the
- *  two commits the user CTRL-selected, plus the local branches that can stand
- *  in for the tip. */
+ *  two commits that bound the commit selection ({@link selectionRebaseRange}),
+ *  plus the local branches that can stand in for the tip. */
 export interface RebaseOntoRange {
   /** Exclusive lower bound of the replayed range — git's `<upstream>`. This is
    *  the *parent* of the older selected commit, not that commit itself, so that
@@ -244,8 +244,8 @@ export interface RebaseOntoRange {
    *  git, and excluding the older selection would leave one end of what they
    *  compared behind. */
   upstream: string;
-  /** The older of the two commits the user compared. It *is* replayed — it is
-   *  named only so the dialog can say which pair this range came from, since
+  /** The older of the two commits bounding the selection. It *is* replayed —
+   *  it is named only so the dialog can say where this range starts, since
    *  `upstream` is its parent and a commit the user never picked. */
   from: string;
   /** The commit whose history is replayed — git's `<branch>`. Always the
@@ -296,4 +296,79 @@ export function rebaseOntoRange(
   const indexA = commitLookup[hashA] ?? 0;
   const indexB = commitLookup[hashB] ?? 0;
   return indexA > indexB ? withTip(hashA, hashB) : withTip(hashB, hashA);
+}
+
+/**
+ * The range `git rebase --onto` replays for a commit selection (#554,
+ * ADR-0037), or null when the selection bounds none.
+ *
+ * Two selected commits go to {@link rebaseOntoRange} as they are, so two on
+ * divergent branches fall back to the graph's order exactly as a CTRL-compared
+ * pair always did. Three or more are bounded by their outer commits: the
+ * oldest, which every other selected commit reaches, and the newest, which
+ * reaches every other. Both are read off the loaded commits' ancestry, never
+ * off the rows' order, and without asking git: the menu that offers the rebase
+ * has to know its own shape when it opens (ADR-0022). A selection with no one
+ * such commit at either end — two on sibling branches, or an ancestry that runs
+ * past the loaded commits and so cannot be told — bounds no range, and the
+ * rebase on offer is the plain one.
+ */
+export function selectionRebaseRange(
+  selected: readonly string[],
+  commits: { hash: string; parentHashes: string[]; refs: { name: string; type: string }[] }[],
+  commitLookup: { [hash: string]: number }
+): RebaseOntoRange | null {
+  const members = [...new Set(selected)];
+  if (members.length < 2) return null;
+  if (members.length === 2) return rebaseOntoRange(members[0], members[1], commits, commitLookup);
+  const parentsOf = (hash: string) => {
+    const index = commitLookup[hash];
+    return index === undefined ? undefined : commits[index].parentHashes;
+  };
+  const children = new Map<string, string[]>();
+  for (const commit of commits) {
+    for (const parent of commit.parentHashes) {
+      const list = children.get(parent);
+      if (list === undefined) children.set(parent, [commit.hash]);
+      else list.push(commit.hash);
+    }
+  }
+  const childrenOf = (hash: string) => children.get(hash);
+  // A selected commit strictly below another is not the newest, and one
+  // strictly above another is not the oldest. Exactly one left at each end is
+  // the answer: every other selected commit then lies on a chain that ends at
+  // it, so the newest reaches them all and they all reach the oldest.
+  const below = commitsReachableFrom(
+    members.flatMap((hash) => parentsOf(hash) ?? []),
+    parentsOf
+  );
+  const above = commitsReachableFrom(
+    members.flatMap((hash) => childrenOf(hash) ?? []),
+    childrenOf
+  );
+  const newest = members.filter((hash) => !below.has(hash));
+  const oldest = members.filter((hash) => !above.has(hash));
+  if (newest.length !== 1 || oldest.length !== 1) return null;
+  return rebaseOntoRange(oldest[0], newest[0], commits, commitLookup);
+}
+
+/**
+ * Whether `hash` is one of the commits `range` replays — in `upstream..tip`,
+ * read off the loaded commits the way the rebase dialog's replay list is: the
+ * tip reaches it and the lower bound does not. Merge commits count.
+ */
+export function rebaseRangeContains(
+  range: RebaseOntoRange,
+  hash: string,
+  commits: { hash: string; parentHashes: string[] }[],
+  commitLookup: { [hash: string]: number }
+): boolean {
+  const parentsOf = (h: string) => {
+    const index = commitLookup[h];
+    return index === undefined ? undefined : commits[index].parentHashes;
+  };
+  return (
+    commitsReachableFrom([range.tip], parentsOf).has(hash) &&
+    !commitsReachableFrom([range.upstream], parentsOf).has(hash)
+  );
 }

@@ -88,8 +88,9 @@ import {
   graphNavigationTarget,
   latestTagName,
   type RebaseOntoRange,
-  rebaseOntoRange,
+  rebaseRangeContains,
   refInvalid,
+  selectionRebaseRange,
   signatureCategory,
   splitDisplayRemoteRef,
   substituteRefSpaces
@@ -3088,9 +3089,9 @@ class GitGraphView {
       let hash = sourceElem.dataset.hash!;
       // Drop is only offered when the topological check passes.
       const canDrop = dropCommitPossible(hash, this.commits, this.commitLookup, this.commitHead);
-      // Two CTRL-selected commits bound the range `rebase --onto` replays, and
-      // the right-clicked commit is the new base.
-      const ontoRange = this.comparedRangeOnto(hash);
+      // The selection bounds the range `rebase --onto` replays, and the
+      // right-clicked commit is the new base (#554).
+      const ontoRange = this.selectionRangeOnto(hash);
       const cmv = viewState.contextMenuActionsVisibility.commit; // per-action visibility
       showContextMenu(
         <MouseEvent>e,
@@ -3470,13 +3471,17 @@ class GitGraphView {
             onClick: () => this.resetToCommitAction(hash, sourceElem)
           },
           // One rebase entry, whichever rebase is on offer (#173): with a range
-          // to replay it says so and replays it, otherwise it replays the
-          // current branch. Two entries would have asked the user to pick
-          // between them, and the gesture that decides it — CTRL-comparing two
+          // to replay it says so and moves the selection, otherwise it replays
+          // the current branch. Two entries would have asked the user to pick
+          // between them, and the gesture that decides it — selecting the
           // commits — is already made by the time the menu opens.
           {
             visible: cmv.rebase,
-            title: (ontoRange === null ? l10n.rebaseOnCommit : l10n.rebaseRangeOnCommit) + ELLIPSIS,
+            title:
+              (ontoRange === null
+                ? l10n.rebaseOnCommit
+                : fillTemplate(l10n.rebaseSelectionHere, String(ontoRange.selected.length))) +
+              ELLIPSIS,
             icon: "rebase",
             onClick: () =>
               ontoRange === null
@@ -3659,7 +3664,7 @@ class GitGraphView {
       // rebase is a `refKinds: "local"` action, so no other kind of chip
       // carries the entry at all.
       const ontoRange =
-        target.kind === "branch" ? this.comparedRangeOnto(this.commitOfRef(refName)) : null;
+        target.kind === "branch" ? this.selectionRangeOnto(this.commitOfRef(refName)) : null;
       const issueUrl = firstIssueUrl(
         refName,
         this.config.issueLinkingRegex,
@@ -3837,7 +3842,7 @@ class GitGraphView {
           hasRemotes: this.remotes.length > 0,
           isCleanupCandidate: this.cleanupCandidateRefs.has(refName),
           issueUrl,
-          rebaseReplaysRange: ontoRange !== null,
+          rebaseSelectionSize: ontoRange === null ? null : ontoRange.selected.length,
           hostItems: hostTarget === null ? [] : (menuContributions?.branch?.(hostTarget) ?? []),
           actions
         }),
@@ -4310,25 +4315,32 @@ class GitGraphView {
   }
 
   /**
-   * The range a `rebase --onto` would replay onto `newBaseHash`, or null when
-   * there is no such rebase to offer and the plain one stands (#173).
+   * The rebase that would move the commit selection onto `newBaseHash`, or
+   * null when there is no such rebase to offer and the plain one stands (#173,
+   * #554, ADR-0037).
    *
-   * Null on three counts: no two commits are being compared, so there is no
-   * range; the new base is one of the two bounding it, and `--onto` aimed at
-   * an end of its own range is a no-op or a self-copy (ADR-0022); or the new
-   * base could not be placed among the loaded commits at all, so whether it is
-   * one of the two cannot be told. Each leaves the menu entry saying and doing
-   * what it always did, which is the answer a rebase menu owes when the range
-   * is in doubt.
+   * The range is read off the selection itself, never off what the Commit
+   * Details View is comparing ({@link selectionRebaseRange}): two selected
+   * commits bound it as they are, three or more by their outer commits. Null
+   * when the selection bounds no range — fewer than two commits, or no one
+   * oldest and newest among them; when the new base is a selected commit, or
+   * lies anywhere in the range git would replay, since `--onto` aimed inside
+   * its own range is a no-op or a self-copy (ADR-0022, widened from the
+   * range's two ends to all of it); or when the new base could not be placed
+   * among the loaded commits at all, so whether it is inside cannot be told.
+   * Each leaves the menu entry saying and doing what it always did, which is
+   * the answer a rebase menu owes when the range is in doubt.
    *
-   * The range's direction is the ancestry {@link rebaseOntoRange} reads, never
-   * the order the two were CTRL-clicked.
+   * `selected` is the selection as it stood when the menu opened: the dialog
+   * ticks those commits, and the label counts them.
    */
-  private comparedRangeOnto(newBaseHash: string | null): RebaseOntoRange | null {
-    const compared = this.comparedCommitPair();
-    if (compared === null || newBaseHash === null) return null;
-    if (compared[0] === newBaseHash || compared[1] === newBaseHash) return null;
-    return rebaseOntoRange(compared[0], compared[1], this.commits, this.commitLookup);
+  private selectionRangeOnto(newBaseHash: string | null): SelectionRebase | null {
+    const selected = this.selection.hashes;
+    if (newBaseHash === null || selected.includes(newBaseHash)) return null;
+    const range = selectionRebaseRange(selected, this.commits, this.commitLookup);
+    if (range === null) return null;
+    if (rebaseRangeContains(range, newBaseHash, this.commits, this.commitLookup)) return null;
+    return { range, selected: [...selected] };
   }
 
   /**
@@ -4392,7 +4404,7 @@ class GitGraphView {
         l10n.dialogRebaseConfirm,
         "<b><i>" + escapeHtml(obj.label) + "</i></b>",
         this.currentBranchLabel()
-      ) + openRebasePick(replay, range, preview),
+      ) + openRebasePick(replay, range, preview, null),
       (repo) => {
         const command = rebasePickCommand(range.tip);
         // The list stands on a reading of `obj..HEAD` taken when the dialog
@@ -4434,9 +4446,14 @@ class GitGraphView {
   }
 
   /**
-   * `git rebase --onto <newBase> <upstream> <tip>` over the range the two
-   * CTRL-selected commits bound (`range`), with the right-clicked commit as the
-   * new base.
+   * `git rebase --onto <newBase> <upstream> <tip>` over the range the commit
+   * selection bounds (`onto.range`), with the right-clicked commit as the new
+   * base.
+   *
+   * The dialog's list opens with the selected commits ticked and the rest of
+   * the range unticked (#554, ADR-0037): a selection with holes moves only what
+   * was selected, through the interactive form, and a selection that is the
+   * whole range ticks everything and runs the one `--onto` line it always did.
    *
    * The tip is handed to git as a branch name whenever a local branch points at
    * it, so that branch is what moves; with several to choose from the dialog
@@ -4451,9 +4468,10 @@ class GitGraphView {
    */
   private rebaseOntoAction(
     newBase: RebaseTarget,
-    range: RebaseOntoRange,
+    onto: SelectionRebase,
     sourceElem: HTMLElement | null
   ) {
+    const { range, selected } = onto;
     const replay = rebaseReplay(range.upstream, range.tip, this.commits, this.commitLookup);
     // Every branch that could stand in for the tip is a name, so this dialog
     // never reaches the detached-tip case `rebasePickCommand` guards against;
@@ -4533,7 +4551,7 @@ class GitGraphView {
       // placeholder — the select below is what fills it.
       showSelectDialog(
         confirmMsg(abbrevCommit(range.tip)) +
-          openRebasePick(replay, pickRange, commandPreview("<branch>")),
+          openRebasePick(replay, pickRange, commandPreview("<branch>"), selected),
         range.tipBranches[0],
         [
           ...range.tipBranches.map((branch) => ({ name: branch, value: branch })),
@@ -4552,7 +4570,8 @@ class GitGraphView {
         openRebasePick(
           replay,
           pickRange,
-          commandPreview(branch !== undefined ? branch : abbrevCommit(range.tip))
+          commandPreview(branch !== undefined ? branch : abbrevCommit(range.tip)),
+          selected
         ) +
         (branch === undefined
           ? '<span class="dialogNote">' +
@@ -6574,18 +6593,6 @@ class GitGraphView {
    *  single-commit view (diffs against the commit's parent). */
   private get cdvFromHash(): string | undefined {
     return this.expandedCommit?.compareFromHash ?? undefined;
-  }
-
-  /** The two commits the comparison is between — the bottommost and topmost
-   *  selected — or null while the Commit Details View is showing a single
-   *  commit, or none. With two commits selected these are the two that were
-   *  CTRL-clicked. Unordered as far as callers go: each resolves the order its
-   *  own operation needs. */
-  private comparedCommitPair(): [string, string] | null {
-    const expanded = this.expandedCommit;
-    if (expanded === null || expanded.compareFromHash === null || expanded.compareToHash === null)
-      return null;
-    return [expanded.compareToHash, expanded.compareFromHash];
   }
 
   /* Find Widget */
@@ -8690,8 +8697,8 @@ function showBranchRedundancy(branch: string, result: BranchRedundancy, token: n
  */
 let rebasePickState: {
   replay: RebaseReplay;
-  /** Hashes still ticked. Opens as every commit on the list — the list is a
-   *  filter on what git would replay, not a selection to be made. */
+  /** Hashes still ticked. Opens as every commit on the list for the plain
+   *  rebase, and as the selected ones for a range rebase ({@link openRebasePick}). */
   checked: Set<string>;
   /** The rebase the dialog is asking about, as git spells it. */
   range: RebasePickRange;
@@ -8700,6 +8707,13 @@ let rebasePickState: {
    *  is built from, so the two cannot disagree (ADR-0022). */
   preview: (command: RebasePickCommand) => string;
 } | null = null;
+
+/** A rebase that moves the commit selection (#554): the range it bounds, and
+ *  the selected commits the dialog opens ticked. */
+interface SelectionRebase {
+  range: RebaseOntoRange;
+  selected: readonly string[];
+}
 
 /** The range a rebase replays, in the spellings git's arguments take. */
 interface RebasePickRange {
@@ -8828,6 +8842,14 @@ function rebasePickList(state: NonNullable<typeof rebasePickState>): string {
 /**
  * Open a checklist over `replay` and return the markup for it.
  *
+ * `selected` is the commit selection a range rebase moves, and the list opens
+ * with just those of its commits ticked — the replay list ∩ the selection
+ * (#554, ADR-0037). Null, for the plain rebase, ticks every commit on it. So
+ * does a list that may be short: it is shown disabled and cannot be edited,
+ * and unticked rows there would drop commits the user can neither see nor
+ * tick back, where every row ticked runs the command git resolves for itself
+ * ({@link RebaseReplay.incomplete}).
+ *
  * The caller puts it under the dialog's own question and then calls
  * {@link bindRebasePickHandlers}; the dialog helpers render synchronously, so
  * the rows exist by the time they return.
@@ -8835,11 +8857,16 @@ function rebasePickList(state: NonNullable<typeof rebasePickState>): string {
 function openRebasePick(
   replay: RebaseReplay,
   range: RebasePickRange,
-  preview: (command: RebasePickCommand) => string
+  preview: (command: RebasePickCommand) => string,
+  selected: readonly string[] | null
 ): string {
+  const ticked =
+    selected === null || replay.incomplete
+      ? replay.commits
+      : replay.commits.filter((commit) => selected.includes(commit.hash));
   const state = {
     replay,
-    checked: new Set(replay.commits.map((commit) => commit.hash)),
+    checked: new Set(ticked.map((commit) => commit.hash)),
     range,
     preview
   };

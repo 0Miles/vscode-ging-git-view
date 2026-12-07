@@ -9,6 +9,8 @@ import {
   graphNavigationTarget,
   latestTagName,
   rebaseOntoRange,
+  rebaseRangeContains,
+  selectionRebaseRange,
   signatureCategory,
   substituteRefSpaces
 } from "@ging/webview/utils/git";
@@ -304,6 +306,116 @@ describe("rebaseOntoRange", () => {
       from: "a",
       tip: "b"
     });
+  });
+});
+
+// The selection's rebase range (#554, ADR-0037): the selection is a set of
+// commits, and the range `--onto` replays is bounded by its two outer commits —
+// the one every other selected commit reaches, and the one that reaches every
+// other — read off ancestry, never off the rows' order.
+describe("selectionRebaseRange", () => {
+  const build = buildRefGraph;
+
+  // topic: base ← a ← b ← c, and a sibling line base ← s1 ← s2 merged at m
+  // with c. Graph order newest first.
+  const graph = build(
+    {
+      m: ["c", "s2"],
+      c: ["b"],
+      s2: ["s1"],
+      b: ["a"],
+      s1: ["base"],
+      a: ["base"],
+      base: []
+    },
+    { c: ["topic"], s2: ["side"] }
+  );
+
+  it("bounds no range for fewer than two selected commits", () => {
+    expect(selectionRebaseRange([], graph.commits, graph.lookup)).toBeNull();
+    expect(selectionRebaseRange(["b"], graph.commits, graph.lookup)).toBeNull();
+  });
+
+  it("hands two selected commits to rebaseOntoRange as they are", () => {
+    // Ancestry, in either click order.
+    expect(selectionRebaseRange(["c", "a"], graph.commits, graph.lookup)).toEqual({
+      upstream: "base",
+      from: "a",
+      tip: "c",
+      tipBranches: ["topic"]
+    });
+    // Divergent: graph order, exactly as rebaseOntoRange answers it.
+    expect(selectionRebaseRange(["c", "s2"], graph.commits, graph.lookup)).toEqual(
+      rebaseOntoRange("c", "s2", graph.commits, graph.lookup)
+    );
+  });
+
+  it("bounds three or more by the oldest and newest of the selection's ancestry", () => {
+    // Clicked in no particular order; the bounds are a and c all the same.
+    expect(selectionRebaseRange(["b", "c", "a"], graph.commits, graph.lookup)).toEqual({
+      upstream: "base",
+      from: "a",
+      tip: "c",
+      tipBranches: ["topic"]
+    });
+    // A merge on top is the newest when it reaches every other selected commit.
+    expect(selectionRebaseRange(["m", "c", "a", "b"], graph.commits, graph.lookup)).toEqual({
+      upstream: "base",
+      from: "a",
+      tip: "m",
+      tipBranches: []
+    });
+  });
+
+  it("bounds none when no one selected commit reaches all the others", () => {
+    // c and s2 sit on sibling lines: neither is the newest.
+    expect(selectionRebaseRange(["a", "c", "s2"], graph.commits, graph.lookup)).toBeNull();
+  });
+
+  it("bounds none when no one selected commit is reached by all the others", () => {
+    // a and s1 sit on sibling lines under the merge: neither is the oldest.
+    expect(selectionRebaseRange(["m", "a", "s1"], graph.commits, graph.lookup)).toBeNull();
+    expect(selectionRebaseRange(["m", "b", "s2"], graph.commits, graph.lookup)).toBeNull();
+  });
+
+  it("bounds none when the ancestry runs past the loaded commits", () => {
+    // y's parent was never loaded, so whether x reaches it cannot be told.
+    const { commits, lookup } = build({ z: ["y"], x: ["unloaded"], y: ["alsoUnloaded"] });
+    expect(selectionRebaseRange(["z", "y", "x"], commits, lookup)).toBeNull();
+  });
+});
+
+describe("rebaseRangeContains", () => {
+  // topic: base ← a ← b ← c, main: base ← t, and a merge m of b and t.
+  const { commits, lookup } = buildRefGraph({
+    m: ["b", "t"],
+    c: ["b"],
+    t: ["base"],
+    b: ["a"],
+    a: ["base"],
+    base: []
+  });
+  const range = rebaseOntoRange("a", "c", commits, lookup)!; // base..c
+
+  it("holds every commit of upstream..tip, both selected ends included", () => {
+    expect(["a", "b", "c"].filter((h) => rebaseRangeContains(range, h, commits, lookup))).toEqual([
+      "a",
+      "b",
+      "c"
+    ]);
+  });
+
+  it("holds neither the lower bound nor commits off the range", () => {
+    for (const h of ["base", "t", "m", "unloaded"]) {
+      expect(rebaseRangeContains(range, h, commits, lookup), h).toBe(false);
+    }
+  });
+
+  it("holds a merge commit inside the range", () => {
+    const merged = rebaseOntoRange("a", "m", commits, lookup)!; // base..m
+    expect(rebaseRangeContains(merged, "m", commits, lookup)).toBe(true);
+    // t came in through the merge's second parent, so it is in base..m too.
+    expect(rebaseRangeContains(merged, "t", commits, lookup)).toBe(true);
   });
 });
 
