@@ -141,16 +141,29 @@ declare global {
   type DialogFormPreview = (values: string[], advanced: string[]) => string;
   type DialogInputValue = string | boolean;
 
+  /** The commit selection (#552, ADR-0037): a set of commit rows, by hash.
+   *  `anchor` is the row of the last click or CTRL/CMD + click, which a Shift +
+   *  click ranges from; `primary` is the row of the last plain click, which the
+   *  Commit Details View hangs under while it is selected. See
+   *  `commitSelection.ts`. */
+  interface CommitSelection {
+    hashes: string[];
+    anchor: string | null;
+    primary: string | null;
+  }
+
+  /** The Commit Details View: the row it hangs under, and what it shows there.
+   *  Which commits it shows is the selection's to say ({@link CommitSelection});
+   *  this is the view drawn from it. */
   interface ExpandedCommit {
     id: number;
     hash: string;
     srcElem: HTMLElement | null;
     commitDetails: GitCommitDetails | null;
     fileTree: GitFolder | null;
-    /** When comparing two commits: the other commit's hash / row, the
-     *  resolved older→newer order, and the diff between them. NULL otherwise. */
-    compareWithHash: string | null;
-    compareWithSrcElem: HTMLElement | null;
+    /** When more than one commit is selected: the bottommost and topmost of
+     *  them (older → newer on screen), and the diff between them. NULL
+     *  otherwise. */
     compareFromHash: string | null;
     compareToHash: string | null;
     compareFileChanges: GitFileChange[] | null;
@@ -186,11 +199,12 @@ declare global {
   /** ExpandedCommit as persisted in WebViewState: DOM references are dropped
    *  (they are re-bound to the freshly rendered rows on restore) and the file
    *  tree is stored in its serialized form. */
-  interface SerializedExpandedCommit extends Omit<
-    ExpandedCommit,
-    "srcElem" | "compareWithSrcElem" | "fileTree"
-  > {
+  interface SerializedExpandedCommit extends Omit<ExpandedCommit, "srcElem" | "fileTree"> {
     fileTree: SerializedGitFolder | null;
+    /** Saved before the selection was a set (#552): the second of the two
+     *  CTRL-compared commits. Read only to restore such a state as the
+     *  selection of both; never written. */
+    compareWithHash?: string | null;
   }
 
   interface Point {
@@ -240,6 +254,9 @@ declare global {
     maxCommits: number;
     showRemoteBranches: boolean;
     expandedCommit: SerializedExpandedCommit | null;
+    // Optional: absent in states saved before the selection was a set (#552);
+    // such a state is restored from `expandedCommit` instead.
+    selection?: CommitSelection;
     columnVisibility: { date: boolean; author: boolean; commit: boolean };
     alwaysAcceptCheckoutCommit: boolean;
   }

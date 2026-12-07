@@ -38,7 +38,7 @@ status: accepted
 
 ## 後果
 
-- **這一項只在「正在比較兩個 commit」時存在。** 它的範圍來自 Commit Details View 的比較狀態(`comparedCommitPair`),所以關掉比較、或只展開單一 commit 時,選單上不會有它。這是把一個既有的選取手勢再用一次,不是新增一種選取模式。
+- **這一項只在「正在比較兩個 commit」時存在。** 它的範圍來自 Commit Details View 的比較狀態(`comparedCommitPair`),所以關掉比較、或只展開單一 commit 時,選單上不會有它。~~這是把一個既有的選取手勢再用一次,不是新增一種選取模式。~~ **[ADR-0037](0037-the-commit-selection-is-a-set-of-commit-rows.md) 起:選取是一組 commit,這是一種選取模式了,見那篇。**
   **#173 起改為:它不再是自己一項。** 比較兩個 commit 時,commit 選單與 ref 選單**既有的**那一項 rebase 改變標籤與行為去重放這個範圍;沒有比較時兩項照舊。獨立的「Rebase the Selected Commits onto this Commit」已移除 —— 手勢已經做完了,不必再讓使用者在兩個選單項之間挑一個。ref 選單那一項的新基底是使用者按的那條 branch(送出的是分支名,不是它底下的 hash)。側檢視的 rebase 一律維持普通那個:它的標籤寫死在 package.json 裡跟不動,而決定範圍的手勢只在圖形上看得見。
 - **範圍可能不是一條直線。** 兩個 commit 不互為祖先時仍會送出 —— `upstream..branch` 對分岔的兩條一樣是合法的 rev range,~~只是使用者要自己看懂算出來的是什麼。對話框印出的那行指令就是為此存在。~~
   **ADR-0023 起:「使用者要自己看懂」失效。** 實測顯示它不成立 —— 範圍跨 merge 時 git 靜默丟掉 merge、把菱形壓成直線、把側枝的 commit 複製一份重放,而側枝的分支標籤留在原地,那行指令對這幾件事一個字都沒有說。對話框現在把 git 真的會重放的每一筆列出來、逐筆可勾,壓平的後果與會留在原地的分支另外用文字講明。**那行指令本身沒有被取代**,見上方開頭的補記。

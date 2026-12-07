@@ -55,14 +55,17 @@ const commitDetails: GitCommitDetails = {
   fileChanges
 };
 
-function savedState(expandedCommit: unknown): WebViewState {
+function savedState(
+  expandedCommit: unknown,
+  extra: { commits?: GitCommitNode[]; selection?: CommitSelection } = {}
+): WebViewState {
   return {
     gitRepos: { [REPO]: { columnWidths: null } },
     gitBranches: ["main"],
     gitBranchHead: "main",
     remotes: [],
     pushDefault: null,
-    commits,
+    commits: extra.commits ?? commits,
     commitHead: "abc123",
     avatars: {},
     currentBranches: [],
@@ -72,7 +75,8 @@ function savedState(expandedCommit: unknown): WebViewState {
     showRemoteBranches: true,
     expandedCommit: expandedCommit as WebViewState["expandedCommit"],
     columnVisibility: { date: true, author: true, commit: true },
-    alwaysAcceptCheckoutCommit: false
+    alwaysAcceptCheckoutCommit: false,
+    ...(extra.selection !== undefined ? { selection: extra.selection } : {})
   };
 }
 
@@ -143,5 +147,116 @@ describe("restoring from a legacy saved state (file tree Maps lost to JSON)", ()
 
   it("drops the corrupt file tree and re-requests the commit details", () => {
     expect(mock.sentMessages.some((m) => m.command === "commitDetails")).toBe(true);
+  });
+});
+
+// The selection is a set of commits (#552), and it is saved as one. A state
+// saved before that holds a CTRL-compared pair as the expanded commit plus
+// `compareWithHash`; it restores as the selection of both.
+//
+// B sits above A on screen, so "the panel hangs under A" cannot be the topmost
+// selected row standing in for the main row.
+const A = "aaa111";
+const B = "bbb222";
+const C = "ccc333";
+const D = "ddd444";
+
+function chainNode(hash: string, parent: string | null): GitCommitNode {
+  return {
+    hash,
+    parentHashes: parent === null ? [] : [parent],
+    author: "Alice",
+    email: "alice@example.com",
+    date: 1700000000,
+    message: "commit " + hash,
+    refs: []
+  };
+}
+
+const chain: GitCommitNode[] = [
+  chainNode(B, A),
+  chainNode(A, C),
+  chainNode(C, D),
+  chainNode(D, null)
+];
+
+/** The selection's members in screen order, read off the class every selected
+ *  row — and only a selected row — carries. */
+function selectedRows(): string[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>("#commitTable tr.commitDetailsOpen")
+  ).map((row) => row.dataset.hash!);
+}
+
+/** The graph row the inline Commit Details View sits right after. */
+function panelRow(): string | null {
+  const panel = document.getElementById("commitDetails");
+  return panel === null
+    ? null
+    : ((panel.previousElementSibling as HTMLElement).dataset.hash ?? null);
+}
+
+const comparisonBase = {
+  id: 1,
+  hash: A,
+  srcElem: null,
+  commitDetails: null,
+  compareFileChanges: fileChanges,
+  fileTree: serializeGitFileTree(generateGitFileTree(fileChanges))
+};
+
+describe("restoring a two-commit comparison saved before the selection was a set", () => {
+  let mock: ReturnType<typeof createVscodeMock>;
+
+  beforeAll(async () => {
+    vi.resetModules();
+    mock = createVscodeMock(
+      savedState(
+        {
+          ...comparisonBase,
+          compareWithHash: B,
+          compareWithSrcElem: null,
+          compareFromHash: A,
+          compareToHash: B
+        },
+        { commits: chain }
+      )
+    );
+    setupHtml(defaultViewState);
+    await import("@ging/webview/main");
+  });
+
+  it("selects exactly the expanded commit and the one compared with it", () => {
+    expect(selectedRows()).toEqual([B, A]);
+  });
+
+  it("hangs the panel under the expanded commit", () => {
+    expect(panelRow()).toBe(A);
+  });
+
+  it("saves the selection in its new form", () => {
+    expect(mock.getState()?.selection).toEqual({ hashes: [A, B], anchor: A, primary: A });
+  });
+});
+
+describe("restoring a selection of more than two commits", () => {
+  beforeAll(async () => {
+    vi.resetModules();
+    createVscodeMock(
+      savedState(
+        { ...comparisonBase, compareFromHash: D, compareToHash: B },
+        { commits: chain, selection: { hashes: [A, D, B], anchor: D, primary: A } }
+      )
+    );
+    setupHtml(defaultViewState);
+    await import("@ging/webview/main");
+  });
+
+  it("keeps every member of the selection", () => {
+    expect(selectedRows()).toEqual([B, A, D]);
+  });
+
+  it("hangs the panel under the main row", () => {
+    expect(panelRow()).toBe(A);
   });
 });
