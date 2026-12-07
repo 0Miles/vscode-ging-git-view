@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { GitCommitDetails, GitCommitNode, GitFileChange } from "@ging/shared/backend/types";
 import { generateGitFileTree, serializeGitFileTree } from "@ging/webview/utils/fileTree";
 
-import { DEFAULT_REPO, createVscodeMock, makeViewState, setupHtml } from "./setup";
+import { DEFAULT_REPO, createVscodeMock, makeViewState, receive, setupHtml } from "./setup";
 
 // Regression test: the webview state is persisted with vscode.setState, which
 // JSON-serializes it. The Commit Details View file tree used Map for folder
@@ -87,9 +87,8 @@ const expandedCommitBase = {
   commitDetails,
   compareWithHash: null,
   compareWithSrcElem: null,
-  compareFromHash: null,
-  compareToHash: null,
-  compareFileChanges: null
+  compareHashes: null,
+  comparison: null
 };
 
 describe("restoring an expanded Commit Details View from saved state", () => {
@@ -196,6 +195,21 @@ function panelRow(): string | null {
     : ((panel.previousElementSibling as HTMLElement).dataset.hash ?? null);
 }
 
+/** Answer the diff of the selection the restored view asked the host for
+ *  again: a state saved before the selection's own diff (#553) holds a
+ *  comparison of its two ends, which is not what it shows now. Returns the
+ *  selection asked about, top to bottom on screen. */
+function answerSelectionDiff(mock: ReturnType<typeof createVscodeMock>): string[] {
+  const asked = mock.sentMessages.filter((m) => m.command === "compareCommits");
+  const last = asked[asked.length - 1] as { hashes: string[] };
+  receive({
+    command: "compareCommits",
+    hashes: last.hashes,
+    result: { kind: "range", base: "base", tip: last.hashes[0], fileChanges }
+  });
+  return last.hashes;
+}
+
 const comparisonBase = {
   id: 1,
   hash: A,
@@ -224,6 +238,12 @@ describe("restoring a two-commit comparison saved before the selection was a set
     );
     setupHtml(defaultViewState);
     await import("@ging/webview/main");
+    asked = answerSelectionDiff(mock);
+  });
+  let asked: string[] = [];
+
+  it("asks again for the diff of the two", () => {
+    expect(asked).toEqual([B, A]);
   });
 
   it("selects exactly the expanded commit and the one compared with it", () => {
@@ -240,9 +260,11 @@ describe("restoring a two-commit comparison saved before the selection was a set
 });
 
 describe("restoring a selection of more than two commits", () => {
+  let asked: string[] = [];
+
   beforeAll(async () => {
     vi.resetModules();
-    createVscodeMock(
+    const mock = createVscodeMock(
       savedState(
         { ...comparisonBase, compareFromHash: D, compareToHash: B },
         { commits: chain, selection: { hashes: [A, D, B], anchor: D, primary: A } }
@@ -250,6 +272,11 @@ describe("restoring a selection of more than two commits", () => {
     );
     setupHtml(defaultViewState);
     await import("@ging/webview/main");
+    asked = answerSelectionDiff(mock);
+  });
+
+  it("asks for the diff of every selected commit", () => {
+    expect(asked).toEqual([B, A, D]);
   });
 
   it("keeps every member of the selection", () => {

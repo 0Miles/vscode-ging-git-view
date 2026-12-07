@@ -192,7 +192,7 @@ describe("a host answer arriving over a dialog of the user's", () => {
     ["a file that failed to open", { command: "openFile", success: false }, L.unableToOpenFile],
     [
       "a comparison that failed",
-      { command: "compareCommits", fromHash: "aaa111", toHash: "bbb222", fileChanges: null },
+      { command: "compareCommits", hashes: ["aaa111", "bbb222"], result: null },
       L.unableToLoadCommitDetails
     ],
     [

@@ -558,9 +558,13 @@ test("every message the dispatch handles finishes, and the webview reports no fa
       check: (answer) =>
         expect(answer).toMatchObject({ commitDetails: expect.objectContaining({ hash: c3 }) })
     }),
-    step("compareCommits", () => ({ repo, fromHash: c1, toHash: c3 }), {
+    step("compareCommits", () => ({ repo, hashes: [c1, c3] }), {
       answer: answered("compareCommits"),
-      check: (answer) => expect(answer).toMatchObject({ fileChanges: expect.any(Array) })
+      check: (answer) =>
+        expect(answer).toMatchObject({
+          hashes: [c1, c3],
+          result: expect.objectContaining({ fileChanges: expect.any(Array) })
+        })
     }),
     step("branchRedundancy", () => ({ repo, branch: "feature", token: -1 }), {
       answer: answered("branchRedundancy")

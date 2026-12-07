@@ -488,22 +488,25 @@ describe("the graph's commit-row reads, with a dialog's rows ahead of them", () 
         GG.RequestMessage,
         { command: "compareCommits" }
       >;
-      // Echoed back rather than restated, because the ordering of the pair is
-      // the webview's own (it sorts by loaded-commit index) and a guess that
-      // disagreed would be dropped as a stale response.
+      // Echoed back rather than restated: an answer for any other selection
+      // would be dropped as a stale response.
       receive({
         command: "compareCommits",
-        fromHash: last.fromHash,
-        toHash: last.toHash,
-        fileChanges: [
-          {
-            oldFilePath: "src/a.ts",
-            newFilePath: "src/a.ts",
-            type: "M",
-            additions: 2,
-            deletions: 1
-          }
-        ]
+        hashes: last.hashes,
+        result: {
+          kind: "range",
+          base: "ccc333^",
+          tip: "aaa111",
+          fileChanges: [
+            {
+              oldFilePath: "src/a.ts",
+              newFilePath: "src/a.ts",
+              type: "M",
+              additions: 2,
+              deletions: 1
+            }
+          ]
+        }
       });
       // The table's rows are replaced wholesale, so both anchors have to be
       // found again — which is the moment the compared one could come back from

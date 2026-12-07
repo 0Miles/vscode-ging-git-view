@@ -54,7 +54,7 @@ Windows 路徑原樣交過去會在路上被拆掉:shell 把每個反斜線讀�
 
 真正存在的差別只有兩件,而且兩件都正是使用者要求的:下界被挪到清單上的某一筆,以及 tip 被寫成分支名(ADR-0022)。
 
-選單把這個範圍叫做**比對範圍**,而它現在**兩端都含在內**:使用者比對的那兩個 commit 都會被重放。`git rebase --onto X A B` 排除 `A`,所以送給 git 的 `<upstream>` 是**較舊那個選取的 parent**,不是那個選取本身 —— 拿選取當下界,就會把使用者親手挑的兩端之一丟在原地。merge 取第一個 parent(範圍是沿著那條線讀出來的);較舊那端是 root commit 時沒有下界可命名,`--onto` 表達不了,選單項退回普通的 rebase。
+~~選單把這個範圍叫做**比對範圍**,而它現在**兩端都含在內**:使用者比對的那兩個 commit 都會被重放。~~ **[ADR-0037](0037-the-commit-selection-is-a-set-of-commit-rows.md) 起:沒有「比對的那兩個 commit」了 —— 選取是一組 commit,diff 作用在選取本身上,不再是兩端的比較;起點同樣是最舊那個選取的 parent,兩端都含在內,見那篇。**`git rebase --onto X A B` 排除 `A`,所以送給 git 的 `<upstream>` 是**較舊那個選取的 parent**,不是那個選取本身 —— 拿選取當下界,就會把使用者親手挑的兩端之一丟在原地。merge 取第一個 parent(範圍是沿著那條線讀出來的);較舊那端是 root commit 時沒有下界可命名,`--onto` 表達不了,選單項退回普通的 rebase。
 
 「diff 範圍」一度是候選,被否決:在 git 裡 diff 是**檔案層級**的東西(`git diff A B` 給的是一份 patch),而被搬走的是 commit。兩個 commit 之間可以有十個 commit 而 diff 是空的,那時「diff 範圍」聽起來像沒東西要搬。「比對範圍」指的是使用者實際做的那個動作,不指那份 patch。
 

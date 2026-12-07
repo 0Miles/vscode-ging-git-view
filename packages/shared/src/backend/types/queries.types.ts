@@ -4,9 +4,9 @@ import type {
   CommitOrdering,
   GitCommitDetails,
   GitCommitNode,
-  GitFileChange,
   GitOperation,
-  GitTagDetails
+  GitTagDetails,
+  SelectionDiff
 } from "./git.types";
 
 type QueryPayloads = {
@@ -20,10 +20,13 @@ type QueryPayloads = {
     request: { repo: string };
     response: { operation: GitOperation | null; conflictedFiles: string[] };
   };
-  /** Files changed between two arbitrary commits. */
+  /** The diff of a selection of commits (#553), in any order. The answer
+   *  echoes the request's `hashes`, so the webview can tell whether it is still
+   *  the selection on screen. `result` is null when git failed for any reason
+   *  `SelectionDiff` has no answer of its own for. */
   compareCommits: {
-    request: { repo: string; fromHash: string; toHash: string };
-    response: { fromHash: string; toHash: string; fileChanges: GitFileChange[] | null };
+    request: { repo: string; hashes: string[] };
+    response: { hashes: string[]; result: SelectionDiff | null };
   };
   /** Files predicted to conflict if `theirs` is merged into `ours`. `token`
    *  correlates the response with the dialog that requested it (the messaging
