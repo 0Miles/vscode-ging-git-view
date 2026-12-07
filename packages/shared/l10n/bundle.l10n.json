@@ -553,6 +553,7 @@
   "clone.folderNotEmpty": "{0} is already there and is not an empty folder.",
   "clone.noParent": "The folder {0} would go in is not there.",
   "clone.leftBehind": "{0} could not be removed after the clone stopped: what it holds is unfinished.",
+  "clone.leftBehindWithCredentials": "{0} could not be removed after the clone stopped: what it holds is unfinished, and the credentials in the URL are still in plain text in its .git/config.",
   "desktop.folderNotFound": "Cannot open {0}: the folder is not there. Its disk may not be connected.",
   "desktop.noWorkTree": "Cannot open {0}: it is a bare repository or a .git folder, with no working tree to show.",
   "desktop.menu.openFolder": "Open Folder...",
