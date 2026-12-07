@@ -6,7 +6,7 @@ import path from "node:path";
 import { type ElectronApplication, expect, test } from "@playwright/test";
 
 import { APP_DIR, ELECTRON, launchApp } from "./launch";
-import { windowPage } from "./tabPages";
+import { expectOnlyNewTab, focusedNewTabPage, windowPage } from "./tabPages";
 
 let userDataDir: string;
 let app: ElectronApplication;
@@ -65,7 +65,13 @@ test("the desktop window opens on the desktop entry, themed after the system", a
 });
 
 test("a second launch hands its repository to the first and exits", async () => {
-  await app.firstWindow();
+  // The first: its window, its page — the strip — and the new tab it starts
+  // on, a page of its own below it (#501). Nothing more opens.
+  const window = await windowPage(app);
+  const welcome = await focusedNewTabPage(app);
+  const pages = [window, welcome];
+  expect(app.windows()).toEqual(expect.arrayContaining(pages));
+  expect(app.windows()).toHaveLength(pages.length);
   const repo = path.join(userDataDir, "repo");
 
   // Playwright adds --no-sandbox to the launch it makes on Linux; this one
@@ -83,5 +89,10 @@ test("a second launch hands its repository to the first and exits", async () => 
   expect(exitCode).toBe(0);
   await expect.poll(() => output).toContain(`launch: repository ${repo}`);
   await expect.poll(() => output).toMatch(/launch: ignored arguments .*"--frobnicate"/);
-  expect(app.windows()).toHaveLength(1);
+  // No window of the second's, and none opened by the first for it: the one
+  // window, the same pages, its one new tab.
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+  expect(app.windows()).toEqual(expect.arrayContaining(pages));
+  expect(app.windows()).toHaveLength(pages.length);
+  await expectOnlyNewTab(window);
 });

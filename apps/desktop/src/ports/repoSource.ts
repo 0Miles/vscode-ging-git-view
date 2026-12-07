@@ -4,13 +4,14 @@
  * broadcast to whatever shows them. */
 
 import { applyExternalConfig, readExternalConfig } from "@ging/core/backend/utils/externalConfig";
-import { isGitRepository } from "@ging/core/backend/utils/git";
 import { evalPromises } from "@ging/core/backend/utils/promise";
 import {
   pickBootRepo,
   REPO_EXISTENCE_CHECKS_AT_ONCE,
   sortRepos
 } from "@ging/core/backend/utils/repoPath";
+import { repoPresence } from "@ging/core/backend/utils/repoPresence";
+import { createListeners } from "@ging/core/extension/listeners";
 import type { ExtensionState } from "@ging/core/extensionState";
 import type { RepoSource } from "@ging/core/host/ports";
 import type { GitRepoSet, GitRepoState } from "@ging/shared/types";
@@ -26,32 +27,44 @@ export type DesktopRepoSource = RepoSource & {
 
 export function createDesktopRepoSource(
   extensionState: Pick<ExtensionState, "getRepos" | "saveRepos" | "getLastActiveRepo">,
-  { gitPath }: { gitPath: () => string }
+  {
+    gitPath,
+    log = () => {}
+  }: {
+    gitPath: () => string;
+    /** Told of each known repository `checkReposExist` keeps because git
+     *  could not say whether it still is one. */
+    log?: (line: string) => void;
+  }
 ): DesktopRepoSource {
   let repos = extensionState.getRepos();
-  const listeners = new Set<(repos: GitRepoSet) => void>();
+  const listeners = createListeners<GitRepoSet>();
 
   const getRepos = () => sortRepos(repos);
   const write = (next: GitRepoSet) => {
     repos = next;
     extensionState.saveRepos(repos);
   };
-  const broadcast = () => {
-    const set = getRepos();
-    for (const listener of listeners) listener(set);
-  };
+  const broadcast = () => listeners.fire(getRepos());
   const without = (gone: readonly string[]) =>
     Object.fromEntries(Object.entries(repos).filter(([repo]) => !gone.includes(repo)));
 
   return {
     getRepos,
     getBootRepo: () => pickBootRepo(extensionState.getLastActiveRepo(), Object.keys(getRepos())),
+    // The Tab's rule (#523): only a repository git ran on and said is no
+    // repository goes. One whose folder is not there — a disk not mounted —
+    // whose main repository is not there, or that git could not be asked of
+    // is kept, and said so.
     checkReposExist: async () => {
       const known = Object.keys(repos);
-      const isRepo = await evalPromises(known, REPO_EXISTENCE_CHECKS_AT_ONCE, (repo) =>
-        isGitRepository(repo, gitPath())
+      const presence = await evalPromises(known, REPO_EXISTENCE_CHECKS_AT_ONCE, (repo) =>
+        repoPresence(repo, gitPath())
       );
-      const gone = known.filter((_, i) => !isRepo[i]);
+      for (const found of presence) {
+        if (found.kind === "unknown") log(`repos: ${found.why}, kept in the known set`);
+      }
+      const gone = known.filter((_, i) => presence[i].kind === "notRepo");
       if (gone.length === 0) return false;
       write(without(gone));
       broadcast();
@@ -75,9 +88,6 @@ export function createDesktopRepoSource(
       write({ ...repos, [repo]: shared === null ? fresh : applyExternalConfig(shared, fresh) });
       broadcast();
     },
-    onDidChangeRepos: (listener) => {
-      listeners.add(listener);
-      return { dispose: () => listeners.delete(listener) };
-    }
+    onDidChangeRepos: (listener) => listeners.add(listener)
   };
 }

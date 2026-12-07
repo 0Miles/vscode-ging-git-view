@@ -177,6 +177,9 @@ export type SideViewStrings = {
   checkoutInNewWorktree: string;
   checkoutInNewWorktreeHead: string;
   checkoutInNewWorktreeElsewhere: string;
+  /** The graph's commit menu's item for a worktree on a new branch from the
+   *  commit (#513): the desktop entry adds it there, not the side views. */
+  createWorktreeFromCommit: string;
   /** The worktree menu's Lock… and Unlock (#511), and why both are greyed
    *  out on the main worktree. */
   lockWorktree: string;
@@ -291,11 +294,17 @@ export type SideViewRequest =
    *  worktree it listed last: any other path is nothing it does. */
   | { command: "sideViewWorktree"; action: SideViewWorktreeAction; path: string }
   /** Add a worktree (#509): on `branch`, a branch as the Branches view lists
-   *  it (the branch menu's Checkout in New Worktree…), or — null — one the
-   *  host asks for (the Worktrees view's Add Worktree…). The host takes
-   *  `branch` only as a branch it listed last, neither HEAD nor checked out
-   *  by another worktree. */
+   *  it (the Branches view's or the graph's branch menu's Checkout in New
+   *  Worktree…, #513), or — null — one the host asks for (the Worktrees
+   *  view's Add Worktree…). The host takes `branch` only as a branch it read
+   *  — whether or not the tree's toggles show it, and read once more before
+   *  refusing one — neither HEAD nor checked out by another worktree. */
   | { command: "sideViewAddWorktree"; branch: string | null }
+  /** Add a worktree on a new branch made at `commit`, a full hash (#513):
+   *  the graph's commit menu's item. The host asks the new branch's name,
+   *  its start point — `commit` unless changed — and where, and takes
+   *  `commit` only as a full hash. */
+  | { command: "sideViewAddWorktreeAtCommit"; commit: string }
   /** Prune the worktrees git lists as prunable (#511): the host asks first,
    *  and does nothing while it listed none last. */
   | { command: "sideViewPruneWorktrees" }
@@ -441,6 +450,8 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
       );
     case "sideViewAddWorktree":
       return data.branch === null || typeof data.branch === "string";
+    case "sideViewAddWorktreeAtCommit":
+      return typeof data.commit === "string";
     case "sideViewSwitchToHoldingWorktree":
       return typeof data.path === "string";
     default:

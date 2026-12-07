@@ -96,6 +96,11 @@ export interface RefMenuContext {
    *  not add a second row — so this only picks the label. The caller owns the
    *  comparison state and must wire `actions.rebase` from the same fact. */
   rebaseReplaysRange: boolean;
+  /** Items a host's webview entry adds to a branch's menu, beside checkout
+   *  (`GraphMenuContributions.branch`, ADR-0035): the desktop entry's
+   *  Checkout in New Worktree… (#513). None from the VS Code entry, whose
+   *  menu is then as it always was. Titles as trusted as the menu's own. */
+  hostItems?: ContextMenuElement[];
   actions: RefMenuActions;
 }
 
@@ -110,6 +115,7 @@ export interface RefMenuContext {
  */
 export function menuFor(target: RefTarget, ctx: RefMenuContext): ContextMenuElement[] {
   const { cmv, actions } = ctx;
+  const hostItems = ctx.hostItems ?? [];
   const menu: ContextMenuElement[] = [];
   switch (target.kind) {
     case "stash":
@@ -173,6 +179,8 @@ export function menuFor(target: RefTarget, ctx: RefMenuContext): ContextMenuElem
           onClick: actions.checkout
         });
       }
+      // Where checkout is, or would be on HEAD, which has none.
+      menu.push(...hostItems);
       menu.push({
         title: l10n.renameBranch + ELLIPSIS,
         icon: "pencil",
@@ -237,6 +245,7 @@ export function menuFor(target: RefTarget, ctx: RefMenuContext): ContextMenuElem
           visible: visible("checkout"),
           onClick: actions.checkout
         },
+        ...hostItems,
         {
           title: l10n.merge + ELLIPSIS,
           icon: "gitMerge",

@@ -8,17 +8,13 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { checkoutAndPullBranch } from "@ging/core/backend/actions/branch";
 
-import { git, makeRepo, rmrf } from "@ging/core/tests/helpers";
+import { git, makeRepo, out, rmrf } from "@ging/core/tests/helpers";
 
 const dirs: string[] = [];
 
 afterAll(() => {
   for (const dir of dirs) rmrf(dir);
 });
-
-function out(args: string[], cwd: string): string {
-  return cp.execFileSync("git", args, { cwd }).toString().trim();
-}
 
 /** A repo whose `main` has diverged from `origin/main` — one commit only here,
  *  one only on the remote — and which sits on another branch, so the action
@@ -76,14 +72,14 @@ describe("checkoutAndPullBranch", { timeout: DIVERGED_PULL_TIMEOUT_MS }, () => {
       branchOnRemote: "main"
     });
 
-    expect(out(["branch", "--show-current"], repo)).toBe("main");
+    expect(out(repo, "branch", "--show-current")).toBe("main");
     // Linear: the local commit now sits on top of the remote's, nothing lost.
-    expect(out(["log", "--format=%s"], repo).split("\n")).toEqual([
+    expect(out(repo, "log", "--format=%s").split("\n")).toEqual([
       "local commit",
       "upstream commit",
       "init"
     ]);
-    expect(out(["rev-parse", "main~1"], repo)).toBe(out(["rev-parse", "origin/main"], repo));
+    expect(out(repo, "rev-parse", "main~1")).toBe(out(repo, "rev-parse", "origin/main"));
   });
 
   it("merges instead under pull.rebase=false, still keeping the local commit", async () => {
@@ -96,9 +92,9 @@ describe("checkoutAndPullBranch", { timeout: DIVERGED_PULL_TIMEOUT_MS }, () => {
       branchOnRemote: "main"
     });
 
-    expect(out(["branch", "--show-current"], repo)).toBe("main");
-    expect(out(["rev-list", "--merges", "--count", "main"], repo)).toBe("1");
-    const subjects = out(["log", "--format=%s"], repo);
+    expect(out(repo, "branch", "--show-current")).toBe("main");
+    expect(out(repo, "rev-list", "--merges", "--count", "main")).toBe("1");
+    const subjects = out(repo, "log", "--format=%s");
     expect(subjects).toContain("local commit");
     expect(subjects).toContain("upstream commit");
   });
@@ -113,6 +109,6 @@ describe("checkoutAndPullBranch", { timeout: DIVERGED_PULL_TIMEOUT_MS }, () => {
         branchOnRemote: "main"
       })
     ).rejects.toThrow();
-    expect(out(["branch", "--show-current"], repo)).toBe("main");
+    expect(out(repo, "branch", "--show-current")).toBe("main");
   });
 });

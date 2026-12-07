@@ -7,8 +7,11 @@ import * as path from "node:path";
 import * as esbuild from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { gitChildEnv } from "@ging/core/backend/gitSpawn";
 import { AskpassManager } from "@ging/core/extension/askpass/askpassManager";
 import type { Prompts } from "@ging/core/host/ports";
+
+import { gitSh } from "@ging/core/tests/gitSh";
 
 // The host half of GIT_ASKPASS: git's helper posts the prompt it was given to
 // the manager's IPC handle and writes whatever comes back to git. Driven here
@@ -54,11 +57,19 @@ function chooser(pick: number | undefined | "fail") {
 /** A `choose` that is dismissed, for prompts a test asks nothing of. */
 const dismiss: Prompts["choose"] = async () => undefined;
 
+/** A manager whose `input` answers with `answer`. `env` is the environment
+ *  GING was started in: none of the user's own askpass, unless a test gives
+ *  it. */
 function start(
   answer: (options: InputOptions) => PromiseLike<string | undefined>,
-  { choose = dismiss, helpers = os.tmpdir() }: { choose?: Prompts["choose"]; helpers?: string } = {}
+  {
+    choose = dismiss,
+    helpers = os.tmpdir(),
+    env = {}
+  }: { choose?: Prompts["choose"]; helpers?: string; env?: NodeJS.ProcessEnv } = {}
 ) {
   const asked: InputOptions[] = [];
+  const logged: string[] = [];
   manager = new AskpassManager(
     {
       input: (options) => {
@@ -67,9 +78,10 @@ function start(
       },
       choose
     },
-    helpers
+    helpers,
+    { env, logger: { log: (line) => logged.push(line) } }
   );
-  return { asked, handle: manager.getEnv().NEO_GIT_GRAPH_ASKPASS_HANDLE! };
+  return { asked, logged, handle: manager.getEnv().NEO_GIT_GRAPH_ASKPASS_HANDLE! };
 }
 
 /** OpenSSH 9.2's host key confirmation, as ssh hands it to SSH_ASKPASS. */
@@ -93,6 +105,28 @@ describe("AskpassManager", () => {
     const { asked, handle } = start(async () => "me");
     await ask(handle, { request: "Username for 'https://host':", host: "host" });
     expect(asked[0].password).toBe(false);
+  });
+
+  // Masking goes by what the prompt asks, not by the URL in its quotes.
+  it.each([
+    "Username for 'https://password-vault.example.com': ",
+    "Username for 'https://PIN.example.com': "
+  ])("does not mask a username prompt whose URL says password or PIN: %s", async (request) => {
+    const { asked, handle } = start(async () => "me");
+    await ask(handle, { request, host: "" });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ placeholder: request, password: false });
+  });
+
+  it.each([
+    "Password for 'https://u@host': ",
+    "Enter passphrase for key '/home/u/.ssh/id_ed25519': ",
+    "Enter PIN for 'tok': "
+  ])("still masks a prompt that asks for a secret: %s", async (request) => {
+    const { asked, handle } = start(async () => "s3cret");
+    await ask(handle, { request, host: "" });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ placeholder: request, password: true });
   });
 
   it("answers a cancelled prompt with an empty string", async () => {
@@ -178,6 +212,57 @@ describe("AskpassManager", () => {
     expect(route.env.SSH_ASKPASS).toMatch(/askpass\.sh$/);
     expect(route.env.SSH_ASKPASS_REQUIRE).toBe("force");
     expect(route.env.NEO_GIT_GRAPH_ASKPASS_TOKEN).toBeTruthy();
+  });
+
+  // The user's own askpass (#532): with SSH_ASKPASS set and a display for
+  // it, ssh would call it anyway, and it may hold the key's passphrase in a
+  // keyring GING's prompt cannot reach.
+  it.each([{ DISPLAY: ":0" }, { WAYLAND_DISPLAY: "wayland-0" }])(
+    "leaves ssh to the user's own SSH_ASKPASS with %o, git's prompts still GING's",
+    (display) => {
+      start(async () => undefined, {
+        env: { SSH_ASKPASS: "/usr/bin/ksshaskpass", ...display }
+      });
+      for (const env of [
+        manager!.getEnv(),
+        manager!.route({ input: async () => undefined, choose: dismiss }).env
+      ]) {
+        expect(env).not.toHaveProperty("SSH_ASKPASS");
+        expect(env).not.toHaveProperty("SSH_ASKPASS_REQUIRE");
+        expect(env.GIT_ASKPASS).toMatch(/askpass\.sh$/);
+      }
+    }
+  );
+
+  it.each([
+    { SSH_ASKPASS: "/usr/bin/ksshaskpass" },
+    { SSH_ASKPASS: "", DISPLAY: ":0" },
+    { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" }
+  ])("still points ssh at GING's helper with only %o", (env) => {
+    start(async () => undefined, { env });
+    const own = manager!.getEnv();
+    expect(own.SSH_ASKPASS).toBe(own.GIT_ASKPASS);
+    expect(own.SSH_ASKPASS).toMatch(/askpass\.sh$/);
+    expect(own.SSH_ASKPASS_REQUIRE).toBe("force");
+  });
+
+  it("hands git the user's own SSH_ASKPASS as it is, read from the environment GING runs in", () => {
+    const saved = { ...process.env };
+    try {
+      process.env.SSH_ASKPASS = "/usr/bin/ksshaskpass";
+      process.env.SSH_ASKPASS_REQUIRE = "prefer";
+      process.env.DISPLAY = ":0";
+      manager = new AskpassManager({ input: async () => undefined, choose: dismiss }, os.tmpdir());
+      const child = gitChildEnv(manager.getEnv());
+      expect(child.SSH_ASKPASS).toBe("/usr/bin/ksshaskpass");
+      expect(child.SSH_ASKPASS_REQUIRE).toBe("prefer");
+      expect(child.GIT_ASKPASS).toMatch(/askpass\.sh$/);
+    } finally {
+      for (const key of ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "DISPLAY"]) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    }
   });
 
   it("asks a host key confirmation as a choice, its fingerprint in the detail, and answers yes", async () => {
@@ -388,13 +473,27 @@ function run(
   });
 }
 
+/** The sh git runs GIT_ASKPASS with (#531): Git for Windows' own `bin/sh.exe`
+ *  on Windows, which its default install keeps off `PATH`; `sh` elsewhere. */
+const shell = gitSh();
+
 /** `sh askpass.sh '<prompt>'`, as git runs GIT_ASKPASS. */
 function runScript(prompt: string, env: NodeJS.ProcessEnv, cwd?: string): Promise<Run> {
   const script = path.join(helperDir, "askpass.sh").split("\\").join("/");
-  return run("sh", [script, prompt], env, cwd);
+  return run(shell.sh!, [script, prompt], env, cwd);
+}
+
+/** Lines a run wrote to stderr. */
+function stderrLines(res: Run): string[] {
+  return res.stderr.split(/\r?\n/).filter((line) => line !== "");
 }
 
 describe("askpass helper", () => {
+  // Without git's sh there is nothing to run the script with: skip, saying why.
+  beforeEach((ctx) => {
+    if (shell.missing !== undefined) ctx.skip(`no sh to run askpass.sh with: ${shell.missing}`);
+  });
+
   it("hands git's prompt to askpassMain as one argument, spaces and glob characters untouched", async () => {
     // Files the prompt's `*` and `?.txt` would match, were the shell to expand them.
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ging-askpass-glob-"));
@@ -458,6 +557,123 @@ describe("askpass helper", () => {
       { placeholder: prompt, prompt: "GING: https://example.com", password: false }
     ]);
   });
+
+  it("prints a no the server answered to ssh's shared connection question, exiting 0", async () => {
+    const { choose } = chooser(undefined);
+    start(async () => "", { choose, helpers: helperDir });
+    const res = await runScript("Allow shared connection to github.com? ", manager!.getEnv());
+    expect(res).toMatchObject({ code: 0, stdout: "no\n" });
+  });
+
+  // A FIDO key's user-presence notice (#532): ssh runs the helper with
+  // SSH_ASKPASS_PROMPT=none, reads no answer, and kills it once the key has
+  // been touched. Nobody is asked: the box would outlive the notice.
+  const PRESENCE =
+    "Confirm user presence for key ED25519-SK SHA256:3o4nW0f5pCq5KxAo3m1cBnM8wNNcU9jtYhH7Z0dXQmQ";
+
+  it("asks nobody for ssh's notice and exits 0 at once, logging one line", async () => {
+    // Whatever were asked would never be answered, and the helper would hang.
+    const chosen: string[] = [];
+    const { asked, logged } = start(() => new Promise<never>(() => {}), {
+      choose: (message) => {
+        chosen.push(message);
+        return new Promise<never>(() => {});
+      },
+      helpers: helperDir
+    });
+    const res = await runScript(PRESENCE, { ...manager!.getEnv(), SSH_ASKPASS_PROMPT: "none" });
+    expect(res.code).toBe(0);
+    expect(asked).toEqual([]);
+    expect(chosen).toEqual([]);
+    expect(logged).toEqual([expect.stringContaining(PRESENCE)]);
+  });
+
+  it("asks nobody for the notice of a route's git either", async () => {
+    const { asked } = start(() => new Promise<never>(() => {}), { helpers: helperDir });
+    const toRoute: InputOptions[] = [];
+    const route = manager!.route({
+      input: (options) => {
+        toRoute.push(options);
+        return new Promise<never>(() => {});
+      },
+      choose: () => new Promise<never>(() => {})
+    });
+    const res = await runScript(PRESENCE, { ...route.env, SSH_ASKPASS_PROMPT: "none" });
+    expect(res.code).toBe(0);
+    expect(asked).toEqual([]);
+    expect(toRoute).toEqual([]);
+  });
+
+  it("still asks a question ssh runs the helper for with SSH_ASKPASS_PROMPT=confirm", async () => {
+    const { chosen, choose } = chooser(0);
+    start(async () => "", { choose, helpers: helperDir });
+    const res = await runScript("Allow shared connection to github.com? ", {
+      ...manager!.getEnv(),
+      SSH_ASKPASS_PROMPT: "confirm"
+    });
+    expect(chosen).toHaveLength(1);
+    expect(res).toMatchObject({ code: 0, stdout: "yes\n" });
+  });
+
+  it("still asks for a passphrase without SSH_ASKPASS_PROMPT", async () => {
+    const { asked } = start(async () => "hunter2", { helpers: helperDir });
+    const prompt = "Enter passphrase for key '/home/u/.ssh/id_ed25519': ";
+    const res = await runScript(prompt, { ...manager!.getEnv(), SSH_ASKPASS_PROMPT: undefined });
+    expect(asked).toHaveLength(1);
+    expect(res).toMatchObject({ code: 0, stdout: "hunter2\n" });
+  });
+
+  // Fail closed (#529): when the helper gets no answer at all, it exits non-0
+  // with nothing on stdout, so ssh takes the question as a no and git's
+  // credential prompt fails instead of trying an empty one. One stderr line
+  // says why.
+
+  it("exits non-0 with an empty stdout and one stderr line when GING is no longer running", async () => {
+    // A handle nothing listens on: GING has exited and its server with it.
+    const id = Math.random().toString(36).slice(2);
+    const gone =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\ging-askpass-gone-${id}`
+        : path.join(helperDir, `gone-${id}.sock`);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ging-askpass-gone-"));
+    try {
+      const res = await runScript("Allow shared connection to github.com? ", {
+        TMPDIR: tmp.split("\\").join("/"),
+        NEO_GIT_GRAPH_ASKPASS_NODE: process.execPath,
+        NEO_GIT_GRAPH_ASKPASS_MAIN: path.join(helperDir, "askpassMain.js"),
+        NEO_GIT_GRAPH_ASKPASS_HANDLE: gone,
+        NEO_GIT_GRAPH_ASKPASS_TOKEN: undefined
+      });
+      expect(res.code).not.toBe(0);
+      expect(res.stdout).toBe("");
+      expect(stderrLines(res)).toEqual([expect.stringMatching(/GING is not running/)]);
+      // The answer file it never filled is gone too.
+      expect(fs.readdirSync(tmp)).toEqual([]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("exits non-0 with an empty stdout and one stderr line when the server's choose rejects", async () => {
+    const { choose } = chooser("fail");
+    start(async () => "", { choose, helpers: helperDir });
+    const res = await runScript("Allow shared connection to github.com? ", manager!.getEnv());
+    expect(res.code).not.toBe(0);
+    expect(res.stdout).toBe("");
+    expect(stderrLines(res)).toEqual([
+      expect.stringMatching(/GING failed to answer \(status 500\)/)
+    ]);
+  });
+
+  it("exits non-0 with an empty stdout and one stderr line when the server's input rejects", async () => {
+    start(() => Promise.reject(new Error("no UI")), { helpers: helperDir });
+    const res = await runScript("Username for 'https://example.com': ", manager!.getEnv());
+    expect(res.code).not.toBe(0);
+    expect(res.stdout).toBe("");
+    expect(stderrLines(res)).toEqual([
+      expect.stringMatching(/GING failed to answer \(status 500\)/)
+    ]);
+  });
 });
 
 describe("askpassMain", () => {
@@ -469,7 +685,10 @@ describe("askpassMain", () => {
 
   /** What the bundled askpassMain, run with `args`, posts to the IPC handle —
    *  read off a server of the test's own — and what it leaves for git. */
-  async function posted(args: string[]): Promise<{ body: unknown; res: Run; answer: string }> {
+  async function posted(
+    args: string[],
+    env: NodeJS.ProcessEnv = {}
+  ): Promise<{ body: unknown; res: Run; answer: string }> {
     const id = Math.random().toString(36).slice(2);
     const socketPath =
       process.platform === "win32"
@@ -491,7 +710,9 @@ describe("askpassMain", () => {
       const res = await run(process.execPath, [path.join(helperDir, "askpassMain.js"), ...args], {
         NEO_GIT_GRAPH_ASKPASS_HANDLE: socketPath,
         NEO_GIT_GRAPH_ASKPASS_PIPE: pipe,
-        NEO_GIT_GRAPH_ASKPASS_TOKEN: undefined
+        NEO_GIT_GRAPH_ASKPASS_TOKEN: undefined,
+        SSH_ASKPASS_PROMPT: undefined,
+        ...env
       });
       const answer = fs.existsSync(pipe) ? fs.readFileSync(pipe, "utf8") : "";
       return { body, res, answer };
@@ -541,6 +762,17 @@ describe("askpassMain", () => {
     expect(body).toEqual({
       request: "Username for 'https://example.com':",
       host: "https://example.com"
+    });
+  });
+
+  it("posts the SSH_ASKPASS_PROMPT ssh ran it with", async () => {
+    const { body } = await posted(["Confirm user presence for key ED25519-SK SHA256:abc"], {
+      SSH_ASKPASS_PROMPT: "none"
+    });
+    expect(body).toEqual({
+      request: "Confirm user presence for key ED25519-SK SHA256:abc",
+      host: "",
+      sshAskpassPrompt: "none"
     });
   });
 

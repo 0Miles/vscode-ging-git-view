@@ -4,11 +4,7 @@ import { AvatarManager } from "@ging/core/avatarManager";
 import { gitClientFactory } from "@ging/core/backend/gitClient";
 import { getCommitFileContent } from "@ging/core/backend/queries/commitFileContent";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
-import {
-  locateInKnownRepos,
-  reposNotYetKnown,
-  resolveToKnownRepo
-} from "@ging/core/backend/utils/repoMatch";
+import { locateInKnownRepos, resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import { AskpassManager } from "@ging/core/extension/askpass/askpassManager";
 import { createBranchActionDelegate } from "@ging/core/extension/branchActionDelegate";
 import { createBranchCleanup } from "@ging/core/extension/branchCleanupService";
@@ -49,6 +45,7 @@ import {
   registerBlameToggle
 } from "./extension/blameController";
 import { branchActionTarget, createBranchesView } from "./extension/branchesView";
+import { createBuiltinRepoMirror } from "./extension/builtinRepoMirror";
 import {
   findGraphTabs,
   GRAPH_VIEW_TYPE,
@@ -123,22 +120,19 @@ export function activate(context: vscode.ExtensionContext) {
   // Prompt for remote credentials when git asks: the askpass env is
   // passed only to this client's git children, never onto the shared host env.
   // The helpers ship beside this bundle, in out/.
-  const askpassManager = new AskpassManager(vscodePrompts, __dirname);
+  const askpassManager = new AskpassManager(vscodePrompts, __dirname, { logger });
   context.subscriptions.push(askpassManager);
   // Lets a rebase run a todo the extension wrote — see sequenceEditorManager.
   const sequenceEditor = new SequenceEditorManager(__dirname);
   context.subscriptions.push(sequenceEditor);
   const gitEnv = () => ({ ...askpassManager.getEnv(), ...sequenceEditor.getEnv() });
-  const gitClient = gitClientFactory(
-    extensionState.getLastActiveRepo() ?? "",
-    config.gitPath(),
-    logger.logCmd,
-    gitEnv()
-  );
   const repoManager = createRepoManager(extensionState, statusBarItem, config);
   const repoSearch = createRepoSearch(repoManager, config);
-  const repoWatcher = createRepoWatcher(repoManager, config, repoSearch);
   const scmRepoTracker = createScmRepoTracker();
+  const builtinRepoMirror = createBuiltinRepoMirror(repoManager, () =>
+    scmRepoTracker.getRepoPaths()
+  );
+  const repoWatcher = createRepoWatcher(repoManager, config, repoSearch, builtinRepoMirror.restore);
   // Every port but the watcher, which is the panel's own (see `adoptPanel`).
   const hostPorts: Omit<HostPorts, "watcher"> = {
     config,
@@ -225,7 +219,7 @@ export function activate(context: vscode.ExtensionContext) {
   // its bridge mutes and refreshes around them.
   // Both stopped on deactivate (#450, hostShutdown.ts).
   const currentRepo = () => extensionState.getLastActiveRepo();
-  const { runRepoMutation, fetchService } = createShutDownFetching({
+  const { runRepoMutation, fetchService, stoppable } = createShutDownFetching({
     watcher: () => currentWatcher,
     afterMutation: () => refreshAfterRemoteChange(),
     // Every fetch, and the auto-fetch timer.
@@ -240,6 +234,16 @@ export function activate(context: vscode.ExtensionContext) {
     },
     networkGit: { gitPath: config.gitPath, gitEnv: gitEnv(), onCommand: logger.logCmd }
   });
+  // The graph panel's: its Fetch button and its pushes are stopped on
+  // deactivate too (#539), in whichever repository the panel has moved it to.
+  const gitClient = stoppable(
+    gitClientFactory(
+      extensionState.getLastActiveRepo() ?? "",
+      config.gitPath(),
+      logger.logCmd,
+      gitEnv()
+    )
+  );
   fetchService.restartAutoFetch();
   context.subscriptions.push(fetchService);
   // Remote management, from the Remotes side-view and the command palette.
@@ -383,20 +387,9 @@ export function activate(context: vscode.ExtensionContext) {
 
   // Mirror VSCode's built-in git discovery into repoManager so the Graph webview
   // (which lives behind repoManager) can switch to any repo the user selects in the
-  // Source Control view. We only ADD — never remove — to avoid stomping on repoManager's
-  // own discovery. Built-in git spells a repo as git does, which may differ from the
-  // workspace search's spelling of the same repo (a link, a short name, another letter
-  // case); such a repo is already known and is not added twice (#435).
-  const mirrorBuiltinIntoRepoManager = () => {
-    const fresh = reposNotYetKnown(
-      scmRepoTracker.getRepoPaths(),
-      Object.keys(repoManager.getRepos())
-    );
-    for (const repoPath of fresh) repoManager.addRepo(repoPath);
-    if (fresh.length > 0) repoManager.sendRepos();
-  };
-  context.subscriptions.push(scmRepoTracker.onDidChangeRepos(mirrorBuiltinIntoRepoManager));
-  mirrorBuiltinIntoRepoManager();
+  // Source Control view; see `createBuiltinRepoMirror`.
+  context.subscriptions.push(scmRepoTracker.onDidChangeRepos(builtinRepoMirror.mirror));
+  builtinRepoMirror.mirror();
 
   // Inline blame follows the editor: each file is blamed in the known repository
   // that contains it, whatever the graph's current repository is. Created after

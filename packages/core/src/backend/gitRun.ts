@@ -100,7 +100,7 @@ export async function runNetworkGit(net: NetworkGit, repo: string, args: string[
 }
 
 /** The git subcommand `args` run, past any `-c <config>` before it. */
-function subcommand(args: readonly string[]): string | undefined {
+export function subcommand(args: readonly string[]): string | undefined {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "-c") i++;
     else if (!args[i].startsWith("-")) return args[i];

@@ -132,7 +132,8 @@ export type TabWindow<V, P extends TabPageLike> = {
   /** Show `worktree`, as `resolve` spells it, in the Tab of its repository —
    *  focused, switched to it — or in a Tab of its own when its repository has
    *  none. A Tab that could not show it when the app started shows it now.
-   *  Opened `into` a new tab still open (#501), its repository having no Tab
+   *  Opened `into` a new tab still open (#501) with nothing under way in it
+   *  (`TabPageLike.busy`, asked when it is opened), its repository having no Tab
    *  yet, that new tab becomes its Tab where it stands; its repository's Tab
    *  there already, that one is focused and the new tab closed. Settles once
    *  it shows, after any open, switch or restore asked before. */
@@ -217,12 +218,22 @@ export function createTabWindow<V, P extends TabPageLike>(
   type OpenTab = RepoTab<V, P>;
   type NewTab = Tab<NewTabContent<V, P>>;
 
+  /** The repository's Tab last in front: what the next session brings to the
+   *  front while a new tab is in front, as the Tab behind the Welcome page was
+   *  before #501. */
+  let repoFront: OpenTab | null = null;
+
   /** Save the list — its repositories' Tabs: a new tab is never kept (#501)
-   *  — then tell the window. */
+   *  — and the one in front, or with a new tab there the repository's Tab
+   *  last in front; then tell the window. */
   const changed = () => {
+    const focused = tabs.focused();
+    if (focused !== null && isRepoTab(focused)) repoFront = focused;
+    const listed = repoTabs();
+    const front = repoFront !== null && listed.includes(repoFront) ? repoFront : null;
     tabStates.save(
-      repoTabs().map((tab) => tab.content.state),
-      tabs.focused()?.content.state ?? null
+      listed.map((tab) => tab.content.state),
+      front?.content.state ?? null
     );
     deps.onChange();
   };
@@ -410,8 +421,14 @@ export function createTabWindow<V, P extends TabPageLike>(
               (tab) => !tab.content.standalone && tab.content.repository === worktree
             )) ??
         null;
-      /** The new tab it was asked from, while it is still one. */
-      const blank = newTabOf(into);
+      /** The new tab it was asked from, while it is still one with nothing
+       *  under way: a clone or a question started in it since it was asked
+       *  goes on there, and the repository opens in a Tab of its own. */
+      const from = newTabOf(into);
+      const blank = from !== null && !from.content.page.busy() ? from : null;
+      if (from !== null && blank === null) {
+        logger.log(`tabs: the new tab ${worktree} was asked from is busy, left as it is`);
+      }
       const movedOn = () => blank !== null && focusedId() !== asked.inFront;
       if (existing !== null) {
         if (identified && !existing.content.identified && tabs.rekey(existing.id, key)) {

@@ -41,7 +41,13 @@ export function gitClientFactory(
     const instance = simpleGit(gitOptions(forRepoPath, forGitPath));
     instance.env(gitChildEnv(gitEnv));
     if (onCommand !== undefined) {
-      instance.outputHandler((command, _stdout, _stderr, args) => onCommand(command, args));
+      instance.outputHandler((command, stdout, _stderr, args) =>
+        onCommand(
+          command,
+          args,
+          new Promise<void>((resolve) => stdout.once("close", () => resolve()))
+        )
+      );
     }
     return instance;
   };
@@ -57,6 +63,8 @@ export function gitClientFactory(
   // setGitPath ——都會再炸一次。那不是一次失敗,是一個持續產出錯誤結果的損毀狀態。
   return {
     getInstance: (): SimpleGit => git,
+    /** The repository it is bound to now: the last `setRepo` that took. */
+    getRepo: (): string | null => repoPath,
     setRepo(newRepoPath: string) {
       const next = create(newRepoPath, gitPath);
       repoPath = newRepoPath;

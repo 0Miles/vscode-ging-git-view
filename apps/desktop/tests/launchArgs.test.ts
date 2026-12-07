@@ -2,7 +2,12 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { parseForwardedLaunch, parseLaunchArgs } from "@ging/desktop/launchArgs";
+import {
+  forwardedCommandLine,
+  parseForwardedLaunch,
+  parseLaunchArgs,
+  relaunchArgs
+} from "@ging/desktop/launchArgs";
 
 const EXE = path.resolve("/opt/ging/ging");
 const WORK = path.resolve("/home/me/work");
@@ -84,5 +89,70 @@ describe("parseForwardedLaunch", () => {
     ["no working directory", { argv: [EXE, "repo"] }]
   ])("reads nothing from %s", (_, data) => {
     expect(parseForwardedLaunch(data, { defaultApp: false })).toBeNull();
+  });
+});
+
+describe("forwardedCommandLine", () => {
+  it("is a later launch's command line as it forwarded it", () => {
+    const data = { argv: [EXE, "repo"], workingDirectory: WORK };
+    expect(forwardedCommandLine(data)).toEqual({ argv: [EXE, "repo"], workingDirectory: WORK });
+  });
+
+  it.each([
+    ["nothing", undefined],
+    ["no command line", { workingDirectory: WORK }],
+    ["a command line that is not all strings", { argv: [EXE, 1], workingDirectory: WORK }],
+    ["no working directory", { argv: [EXE, "repo"] }]
+  ])("is none for %s", (_, data) => {
+    expect(forwardedCommandLine(data)).toBeNull();
+  });
+});
+
+// A launch that came while the app was quitting is started again once it has
+// gone (#539): by `app.relaunch`, in this process's working directory, not
+// the launch's own.
+describe("relaunchArgs", () => {
+  const OTHER = path.resolve("/somewhere/else");
+
+  it("is the launch's arguments, its repository from its own working directory", () => {
+    expect(
+      relaunchArgs(
+        { argv: [EXE, "--frobnicate", "--repo", "repo"], workingDirectory: WORK },
+        { defaultApp: false }
+      )
+    ).toEqual(["--frobnicate", "--repo", REPO]);
+    expect(
+      relaunchArgs({ argv: [EXE, "repo"], workingDirectory: WORK }, { defaultApp: false })
+    ).toEqual([REPO]);
+  });
+
+  it("keeps a repository given whole as it is", () => {
+    expect(
+      relaunchArgs({ argv: [EXE, "--repo", OTHER], workingDirectory: WORK }, { defaultApp: false })
+    ).toEqual(["--repo", OTHER]);
+  });
+
+  it("is nothing for a launch that named nothing", () => {
+    expect(relaunchArgs({ argv: [EXE], workingDirectory: WORK }, { defaultApp: false })).toEqual(
+      []
+    );
+  });
+
+  it("keeps the runtime's switches in an unpackaged build, and takes its app from the launch's working directory", () => {
+    const electron = path.resolve("/repo/node_modules/electron/dist/electron");
+    const argv = [electron, "--no-sandbox", ".", "--user-data-dir=/u", "--repo", "repo"];
+    expect(relaunchArgs({ argv, workingDirectory: WORK }, { defaultApp: true })).toEqual([
+      "--no-sandbox",
+      WORK,
+      "--user-data-dir=/u",
+      "--repo",
+      REPO
+    ]);
+  });
+
+  it("leaves a launch that named two repositories as it was: it opens nothing either way", () => {
+    expect(
+      relaunchArgs({ argv: [EXE, "one", "two"], workingDirectory: WORK }, { defaultApp: false })
+    ).toEqual(["one", "two"]);
   });
 });

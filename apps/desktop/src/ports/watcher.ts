@@ -54,6 +54,19 @@ export function watchOneOnDisk(onError: (message: string) => void): WatchOne {
   };
 }
 
+/** Which folder a path names now — a folder gone and come back is another
+ *  one, though at the same path — or null when it names none. The time it was
+ *  made as well as its inode: a file system may give a new folder the inode
+ *  of one just deleted. Looked at off the main thread (ADR-0027's #394
+ *  addendum): a network share that does not answer would freeze every
+ *  window. */
+function folderIdentity(repo: string): Promise<string | null> {
+  return fs.promises.stat(repo, { bigint: true }).then(
+    (stat) => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
+    () => null
+  );
+}
+
 /** `onRepoChange` is the graph refresh: called once the watched repository
  *  has changed and gone quiet again, never for a change made while muted. */
 export function createDesktopWatcher(
@@ -65,6 +78,21 @@ export function createDesktopWatcher(
   }: DesktopWatcherOptions = {}
 ): DesktopWatcher {
   let fsWatcher: fs.FSWatcher | null = null;
+  /** What `fsWatcher` watches: the path, and the folder it named then. */
+  let watched: { repo: string; folder: Promise<string | null> } | null = null;
+  /** The look at which folder a path names now, while one is under way:
+   *  every `isWatching` meanwhile shares it, so a share that does not answer
+   *  holds one look, not one for each reload of the graph. */
+  let looking: { repo: string; folder: Promise<string | null> } | null = null;
+  const lookAt = (repo: string) => {
+    if (looking?.repo === repo) return looking.folder;
+    const look = { repo, folder: folderIdentity(repo) };
+    looking = look;
+    void look.folder.finally(() => {
+      if (looking === look) looking = null;
+    });
+    return look.folder;
+  };
   let pending: NodeJS.Timeout | null = null;
   /** Changes are ignored until then: forever while muted, and for the grace
    *  after `unmute`. */
@@ -78,6 +106,7 @@ export function createDesktopWatcher(
   const stop = () => {
     fsWatcher?.close();
     fsWatcher = null;
+    watched = null;
     cancelPending();
   };
 
@@ -103,9 +132,20 @@ export function createDesktopWatcher(
           if (fsWatcher === watcher) stop();
         });
         fsWatcher = watcher;
+        // A look of its own: one already under way may have begun before
+        // the folder now there.
+        watched = { repo, folder: folderIdentity(repo) };
       } catch (e) {
         onError(`Cannot watch ${repo}: ${String(e)}`);
       }
+    },
+    // A watch on a folder that went away watches what is gone, though its path
+    // names a folder again (#523): a disk mounted again, a clone made anew.
+    async isWatching(repo) {
+      const at = watched;
+      if (fsWatcher === null || at === null || at.repo !== repo) return false;
+      const [then, now] = await Promise.all([at.folder, lookAt(repo)]);
+      return watched === at && then !== null && now === then;
     },
     mute() {
       resumeAt = Infinity;

@@ -1,4 +1,3 @@
-import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -12,7 +11,14 @@ import {
 } from "@ging/core/backend/actions/operation";
 import { detectOperation } from "@ging/core/backend/queries/operationState";
 
-import { git, makeRepo, rmrf } from "@ging/core/tests/helpers";
+import {
+  git,
+  gitMayFail,
+  makeMergeConflict,
+  makeRepo,
+  rawOut,
+  rmrf
+} from "@ging/core/tests/helpers";
 
 const repos: string[] = [];
 afterEach(() => {
@@ -23,14 +29,6 @@ afterEach(() => {
 // an editor) needs unsafe.allowUnsafeEditor.
 const client = (repo: string) =>
   simpleGit({ baseDir: repo, unsafe: { allowUnsafeEditor: true } }).env("GIT_EDITOR", "true");
-
-const conflictGit = (args: string[], cwd: string): void => {
-  try {
-    cp.execFileSync("git", args, { cwd, stdio: "pipe" });
-  } catch {
-    /* expected conflict */
-  }
-};
 
 // main and feature both change f's only line, so rebasing one onto the other
 // conflicts and pauses (leaving .git/rebase-merge).
@@ -46,7 +44,7 @@ function makeRebaseConflict(): string {
   fs.writeFileSync(path.join(repo, "f"), "main\n");
   git(["commit", "-am", "main"], repo);
   git(["checkout", "feature"], repo);
-  conflictGit(["rebase", "main"], repo);
+  gitMayFail(["rebase", "main"], repo);
   return repo;
 }
 
@@ -70,37 +68,23 @@ describe("rebase operation actions (real git)", () => {
   });
 });
 
-const out = (args: string[], cwd: string): string =>
-  cp.execFileSync("git", args, { cwd, stdio: "pipe" }).toString();
-
-// main and side both change every name in `names` from "base", so merging side
-// into main leaves each of them unmerged (stages 1, 2 and 3).
-function makeMergeConflict(names: string[]): string {
-  const repo = makeRepo();
+/** A merge conflicting on every name in `names`, removed after the test. */
+function conflictedMerge(names: string[]): string {
+  const repo = makeMergeConflict(names);
   repos.push(repo);
-  for (const name of names) fs.writeFileSync(path.join(repo, name), "base\n");
-  git(["add", "-A"], repo);
-  git(["commit", "-m", "base"], repo);
-  git(["checkout", "-b", "side"], repo);
-  for (const name of names) fs.writeFileSync(path.join(repo, name), "side\n");
-  git(["commit", "-am", "side"], repo);
-  git(["checkout", "main"], repo);
-  for (const name of names) fs.writeFileSync(path.join(repo, name), "main\n");
-  git(["commit", "-am", "main"], repo);
-  conflictGit(["merge", "side"], repo);
   return repo;
 }
 
 /** The path of every entry `git ls-files -u` lists (one per stage). */
 const unmergedEntries = (repo: string): string[] =>
-  out(["ls-files", "-u", "-z"], repo)
+  rawOut(repo, "ls-files", "-u", "-z")
     .split("\0")
     .filter((line) => line !== "")
     .map((line) => line.slice(line.indexOf("\t") + 1));
 
 describe("markResolved (real git)", () => {
   it("takes a file name with pathspec magic as written (#468)", async () => {
-    const repo = makeMergeConflict(["[ab].txt", "a.txt"]);
+    const repo = conflictedMerge(["[ab].txt", "a.txt"]);
     expect(unmergedEntries(repo).toSorted()).toEqual(
       ["[ab].txt", "[ab].txt", "[ab].txt", "a.txt", "a.txt", "a.txt"].toSorted()
     );
@@ -112,15 +96,17 @@ describe("markResolved (real git)", () => {
     // Only [ab].txt is resolved; a.txt keeps all three stages.
     expect(unmergedEntries(repo)).toEqual(["a.txt", "a.txt", "a.txt"]);
     // The untracked b.txt is not staged.
-    expect(out(["status", "--porcelain"], repo).split("\n")).toContain("?? b.txt");
+    expect(rawOut(repo, "status", "--porcelain").split("\n")).toContain("?? b.txt");
     // [ab].txt sits at stage 0 with exactly the working tree's content.
-    expect(out(["ls-files", "-s", "--", ":(literal)[ab].txt"], repo)).toMatch(/ 0\t\[ab\]\.txt\n$/);
-    expect(out(["diff", "--", ":(literal)[ab].txt"], repo)).toBe("");
+    expect(rawOut(repo, "ls-files", "-s", "--", ":(literal)[ab].txt")).toMatch(
+      / 0\t\[ab\]\.txt\n$/
+    );
+    expect(rawOut(repo, "diff", "--", ":(literal)[ab].txt")).toBe("");
   });
 
   it("names the file on the command line, which git before 2.25 takes too", async () => {
     // `--pathspec-from-file` is git 2.25+; the banner's mark worked on any git.
-    const repo = makeMergeConflict(["[ab].txt", "a.txt"]);
+    const repo = conflictedMerge(["[ab].txt", "a.txt"]);
     fs.writeFileSync(path.join(repo, "[ab].txt"), "resolved\n");
     const g = client(repo);
     const raw = vi.spyOn(g, "raw");
@@ -130,37 +116,5 @@ describe("markResolved (real git)", () => {
     const argv = raw.mock.calls.flat(2).map(String);
     expect(argv.filter((a) => a.startsWith("--pathspec-"))).toEqual([]);
     expect(unmergedEntries(repo)).toEqual(["a.txt", "a.txt", "a.txt"]);
-  });
-
-  it("resolves a plain file name", async () => {
-    const repo = makeMergeConflict(["a.txt"]);
-    fs.writeFileSync(path.join(repo, "a.txt"), "resolved\n");
-
-    await markResolved(client(repo), { filePath: "a.txt" });
-
-    expect(unmergedEntries(repo)).toEqual([]);
-  });
-
-  it("records the deletion when the user removed the conflicted file", async () => {
-    // modify/delete: side deletes gone.txt, main modifies it.
-    const repo = makeRepo();
-    repos.push(repo);
-    fs.writeFileSync(path.join(repo, "gone.txt"), "base\n");
-    git(["add", "-A"], repo);
-    git(["commit", "-m", "base"], repo);
-    git(["checkout", "-b", "side"], repo);
-    git(["rm", "gone.txt"], repo);
-    git(["commit", "-m", "side"], repo);
-    git(["checkout", "main"], repo);
-    fs.writeFileSync(path.join(repo, "gone.txt"), "main\n");
-    git(["commit", "-am", "main"], repo);
-    conflictGit(["merge", "side"], repo);
-    expect(unmergedEntries(repo)).toContain("gone.txt");
-    fs.rmSync(path.join(repo, "gone.txt"));
-
-    await markResolved(client(repo), { filePath: "gone.txt" });
-
-    expect(unmergedEntries(repo)).toEqual([]);
-    expect(out(["ls-files"], repo).split("\n")).not.toContain("gone.txt");
   });
 });

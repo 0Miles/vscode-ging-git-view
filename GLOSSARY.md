@@ -33,7 +33,8 @@ _Avoid_: graph repository, active repo, last active repo
 GING 已探索並納入管理的存放庫。來源(VS Code host 專屬)有二:工作區搜尋,以及內建 git 擴充功能已開啟的所有存放庫(含 submodule 與 worktree)。只有 known repository 能出現在存放庫選單中,但明確指名的路徑仍可繞過此集合直接開啟。
 這個集合同樣是跨工作階段保存的,所以它也可能列著已經不存在的目錄 —— 集合成員的身分不等於路徑仍然可用,兩者一樣由 `resolveCurrentRepo` 那組判準來分。圖形開機時要落在哪一個存放庫,由 host 端的 `pickBootRepo` 決定後送給 webview;webview 不從這個集合裡自己挑,它拿不到檔案系統。
 編輯器內的 inline blame 跟著編輯器走,不跟著 current repository 走:檔案一律在包含它的最深 known repository 裡 blame(submodule 與 worktree 裡的檔案因此用它自己的存放庫),不屬於任何 known repository 的檔案就不顯示;圖形在那期間顯示哪一個存放庫都不影響它。
-同一個存放庫的不同路徑拼法(經由 symlink / junction,或 Windows 上的 8.3 短檔名、不同大小寫)算同一個 known repository:先加入的拼法留在集合裡,另一種拼法不再重複加入;以另一種拼法開啟的檔案,也比對得到這個存放庫。
+同一個存放庫的不同路徑拼法(經由 symlink / junction,或 Windows 上的 8.3 短檔名、不同大小寫)算同一個 known repository:先加入的拼法留在集合裡,另一種拼法不再重複加入 —— 每條加入集合的路(內建 git、工作區搜尋、工作區監看)都經過同一個判斷([#521](https://github.com/0Miles/vscode-ging-git-view/issues/521));以另一種拼法開啟的檔案,也比對得到這個存放庫,巢狀的 worktree / clone 只以另一種拼法被知道時也歸到最內層的那一個。
+工作區監看移除存放庫後,內建 git 仍開著、仍在磁碟上的存放庫會立刻加回集合,不等內建 git 再回報。
 **桌面 host**:來源只有一個,就是使用者曾開啟、clone 或 init 的資料夾,包括從命令列指名開啟的。它不掃描子目錄,所以 submodule 要各自明確開啟,不會像 VS Code host 那樣自動列入。**最近使用清單**記的是**存放庫**(主 worktree 的路徑),不記個別的 worktree:從 linked worktree 開啟時，記的是它所屬的存放庫;Tab 顯示過的 worktree 也在集合裡(圖形的狀態存在那裡),但不列在清單上([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。
 _Avoid_: discovered repo, tracked repo
 
@@ -46,7 +47,7 @@ _Avoid_: working copy, checkout
 _Avoid_: window, 視窗, panel
 
 **新分頁**:
-還沒開存放庫的 **Tab**,內容是 **Welcome page**。它和存放庫 Tab 一樣在分頁列上可以聚焦、可以關閉，每個新分頁有自己的 view,所以同時開著的兩個新分頁各自獨立。在它裡面以 Open Folder、最近使用清單、Clone 或 Init 開啟一個存放庫:那個存放庫還沒開在別的 Tab,新分頁就原地(同位置、Tab 數不變)變成它的 Tab;已經開在另一個 Tab,就聚焦那個 Tab、關掉這個新分頁。它發起的 clone 屬於它：進度畫在它上面，帳密提示也問在它裡面，切到別的 Tab 時 clone 在背景繼續;關掉它就取消它的 clone。啟動時沒有要開的存放庫、關掉最後一個存放庫 Tab、關掉唯一的新分頁之後，視窗都補一個新分頁並聚焦它。存放庫 Tab 聚焦時從選單 Clone 或 Init,在空的新分頁裡進行(沒有就開一個)。新分頁不跨工作階段保存。分頁列上寫作「新分頁」(英文 New Tab、简体「新标签页」)。桌面 host 專屬([#501](https://github.com/0Miles/vscode-ging-git-view/issues/501),ADR-0035)。
+還沒開存放庫的 **Tab**,內容是 **Welcome page**。它和存放庫 Tab 一樣在分頁列上可以聚焦、可以關閉，每個新分頁有自己的 view,所以同時開著的兩個新分頁各自獨立。在它裡面以 Open Folder、最近使用清單、Clone 或 Init 開啟一個存放庫:那個存放庫還沒開在別的 Tab,新分頁就原地(同位置、Tab 數不變)變成它的 Tab;已經開在另一個 Tab,就聚焦那個 Tab、關掉這個新分頁。它發起的 clone 屬於它：進度畫在它上面，帳密提示也問在它裡面，切到別的 Tab 時 clone 在背景繼續;關掉它就取消它的 clone。啟動時沒有要開的存放庫、關掉最後一個存放庫 Tab、關掉唯一的新分頁之後，視窗都補一個新分頁並聚焦它。存放庫 Tab 聚焦時從選單 Clone 或 Init,在空的新分頁裡進行(沒有就開一個)。新分頁不跨工作階段保存。分頁列上寫作「新分頁」(英文 New Tab、简体「新标签页」)。桌面 host 專屬([#501](https://github.com/0Miles/vscode-ging-git-view/issues/501),ADR-0036)。
 _Avoid_: empty tab, blank tab, 空白分頁, Welcome tab
 
 **Welcome page**:

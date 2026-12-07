@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import os from "node:os";
@@ -14,6 +14,7 @@ import { APP_DIR, ELECTRON, launchApp } from "./launch";
 import { answerMessageBoxes, clickMenu, menuEnabled } from "./mainProcess";
 import {
   expectOnlyNewTab,
+  firstGraphDrawn,
   focusedNewTabPage,
   focusedTabPage,
   stripTabs,
@@ -159,7 +160,7 @@ test("the Tabs come back after a restart, in order, the focused one in front", a
       { title: path.basename(second.path), focused: false }
     ]);
   const page = await focusedTabPage(electronApp, 2);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(first.commits.length);
+  await firstGraphDrawn(page, first.commits.length);
   const logged = await closeAndReadLog();
   expect(logged).toContain(`tabs: restoring ${spelled(first)}`);
   expect(logged).not.toContain("ERROR:");
@@ -326,10 +327,10 @@ test("two Tabs fetching from servers that ask for credentials each ask in their 
     await answerMessageBoxes(electronApp);
     const window = await windowPage(electronApp);
     const firstPage = await focusedTabPage(electronApp);
-    await expect(firstPage.locator("#commitTable tr.commit")).toHaveCount(repos[0].commits.length);
+    await firstGraphDrawn(firstPage, repos[0].commits.length);
     await launchAgain("--repo", repos[1].path);
     const secondPage = await focusedTabPage(electronApp, 2);
-    await expect(secondPage.locator("#commitTable tr.commit")).toHaveCount(repos[1].commits.length);
+    await firstGraphDrawn(secondPage, repos[1].commits.length);
     const [firstTab, secondTab] = await window.locator("#tabStrip .tab").all();
 
     // The menu's fetch runs in the focused Tab: the first, then the second,
@@ -377,7 +378,7 @@ test("closing a Tab while its git waits on a prompt lets that git go", async () 
     await answerMessageBoxes(electronApp);
     const window = await windowPage(electronApp);
     const page = await focusedTabPage(electronApp);
-    await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+    await firstGraphDrawn(page, repo.commits.length);
     const tab = window.locator("#tabStrip .tab");
     await fetchAsking(electronApp, tab, page, server.asking);
     expect(server.openConnections()).toBeGreaterThan(0);
@@ -519,6 +520,74 @@ test("quitting while a Tab's graph's Fetch button waits on a server that never a
   } finally {
     await app?.close();
     app = null;
+    await server.close();
+  }
+});
+
+/** The processes of this test's app running now, by its user data folder:
+ *  one started by `app.relaunch`, which Playwright does not hold. */
+function appProcesses(): number[] {
+  const userData = `--user-data-dir=${path.join(scratch, "userData")}`;
+  return execFileSync("ps", ["-A", "-o", "pid=,command="], { encoding: "utf8" })
+    .split("\n")
+    .filter((line) => line.includes(userData))
+    .map((line) => Number(line.trim().split(" ")[0]));
+}
+
+function signal(pid: number, name: NodeJS.Signals): void {
+  try {
+    process.kill(pid, name);
+  } catch {
+    /* gone already */
+  }
+}
+
+// While quitting waits on the git it stopped, the window is gone and the
+// single-instance lock still held: a launch then is handed to the app that is
+// going (#539). It is not lost: the app starts again once it has gone, and
+// opens what that launch named.
+test("a launch while quitting waits on a stopped git starts the app again, opening what it named", async () => {
+  // A POSIX shell for the helper; on Windows `taskkill /F` ends it with the rest.
+  test.skip(process.platform === "win32", "the helper that outlives its kill is a shell script");
+  // A credential helper that a kill does not end, holding git's stderr:
+  // quitting waits on it for all of its QUIT_WAITS_FOR_GIT_MS.
+  const helperPidFile = path.join(scratch, "helper-pid");
+  const helper = path.join(scratch, "stubborn-helper");
+  writeFileSync(
+    helper,
+    `#!/bin/sh\ntrap '' TERM HUP INT\necho $$ > '${helperPidFile}'\nexec sleep 60\n`,
+    { mode: 0o755 }
+  );
+  const server = await serverAskingForCredentials();
+  const repo = repoFetchingFrom(server);
+  execFileSync("git", ["config", "credential.helper", helper], { cwd: repo.path, env });
+  const named = fixtureRepo();
+  try {
+    const electronApp = await launch("--repo", repo.path);
+    await answerMessageBoxes(electronApp);
+    const window = await windowPage(electronApp);
+    const page = await focusedTabPage(electronApp);
+    await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+    expect(await clickMenu(electronApp, FETCH_REMOTE)).toBe(true);
+    await expect.poll(() => existsSync(helperPidFile), { timeout: 15_000 }).toBe(true);
+    const exited = new Promise((resolve) => electronApp.process().once("exit", resolve));
+
+    await electronApp.evaluate(({ app: electron }) => electron.quit());
+    await window.waitForEvent("close");
+    // Handed to the app that is quitting, which takes it: this one exits 0.
+    await launchAgain("--repo", named.path);
+    await exited;
+    app = null;
+
+    const log = () => readFileSync(path.join(scratch, "userData", "logs", "main.log"), "utf8");
+    expect(log()).toContain("launch: came while quitting, starting again with it once quit");
+    // The app again, by itself, with what the launch named open in a Tab.
+    await expect.poll(log, { timeout: 30_000 }).toContain(`launch: opening ${spelled(named)}`);
+  } finally {
+    if (existsSync(helperPidFile)) signal(Number(readFileSync(helperPidFile, "utf8")), "SIGKILL");
+    // The app `app.relaunch` started: Playwright does not hold it.
+    appProcesses().forEach((pid) => signal(pid, "SIGTERM"));
+    await expect.poll(appProcesses, { timeout: 15_000 }).toEqual([]);
     await server.close();
   }
 });

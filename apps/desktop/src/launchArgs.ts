@@ -27,8 +27,35 @@ const REPO_SWITCH = "--repo";
  */
 export type LaunchRuntime = { defaultApp: boolean };
 
-/** One argument, or `--repo` with its path, and the repository it names. */
-type Claim = { tokens: string[]; repo: string | null };
+/** One argument, or `--repo` with its path, and the repository it names:
+ *  `at` is where that path is in the command line. */
+type Claim = { tokens: string[]; repo: string | null; at: number };
+
+/** Where the user's arguments start in `argv`, and, in an unpackaged build,
+ *  where the app's path is (-1 when there is none, or in a packaged build). */
+function userArgs(argv: string[], { defaultApp }: LaunchRuntime): { start: number; app: number } {
+  if (!defaultApp) return { start: 1, app: -1 };
+  // The runtime's switches, then the app's path, then the user's arguments.
+  const app = argv.findIndex((arg, i) => i > 0 && !isSwitch(arg));
+  return app === -1 ? { start: argv.length, app } : { start: app + 1, app };
+}
+
+/** Each of the user's arguments once, in order, with the repository it would
+ *  open, if any; and the one claim taken, when exactly one names one. */
+function readClaims(argv: string[], runtime: LaunchRuntime) {
+  const claims: Claim[] = [];
+  for (let i = userArgs(argv, runtime).start; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === REPO_SWITCH && i + 1 < argv.length && !isSwitch(argv[i + 1])) {
+      claims.push({ tokens: [arg, argv[i + 1]], repo: argv[i + 1], at: i + 1 });
+      i++;
+    } else {
+      claims.push({ tokens: [arg], repo: isSwitch(arg) ? null : arg, at: i });
+    }
+  }
+  const naming = claims.filter((c): c is Claim & { repo: string } => c.repo !== null);
+  return { claims, taken: naming.length === 1 ? naming[0] : null };
+}
 
 /**
  * Read a command line down to the one thing it may ask for: a repository, as
@@ -44,44 +71,48 @@ type Claim = { tokens: string[]; repo: string | null };
  */
 export function parseLaunchArgs(
   { argv, workingDirectory }: LaunchCommandLine,
-  { defaultApp }: LaunchRuntime
+  runtime: LaunchRuntime
 ): LaunchRequest {
-  let args = argv.slice(1);
-  if (defaultApp) {
-    // The runtime's switches, then the app's path, then the user's arguments.
-    const appPath = args.findIndex((arg) => !isSwitch(arg));
-    args = appPath === -1 ? [] : args.slice(appPath + 1);
-  }
-
-  // Each argument once, in order, with the repository it would open, if any.
-  const claims: Claim[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === REPO_SWITCH && i + 1 < args.length && !isSwitch(args[i + 1])) {
-      claims.push({ tokens: [arg, args[i + 1]], repo: args[i + 1] });
-      i++;
-    } else {
-      claims.push({ tokens: [arg], repo: isSwitch(arg) ? null : arg });
-    }
-  }
-
-  const naming = claims.filter((c): c is Claim & { repo: string } => c.repo !== null);
-  const taken = naming.length === 1 ? naming[0] : null;
+  const { claims, taken } = readClaims(argv, runtime);
   return {
     repo: taken === null ? null : path.resolve(workingDirectory, taken.repo),
     ignored: claims.filter((c) => c !== taken).flatMap((c) => c.tokens)
   };
 }
 
-/** Read what a later launch forwarded; `null` when the data is not a
- *  {@link LaunchCommandLine} (a build that forwards nothing, or something else
+/** What a later launch forwarded, when it is a {@link LaunchCommandLine};
+ *  `null` otherwise (a build that forwards nothing, or something else
  *  entirely). */
-export function parseForwardedLaunch(data: unknown, runtime: LaunchRuntime): LaunchRequest | null {
+export function forwardedCommandLine(data: unknown): LaunchCommandLine | null {
   if (typeof data !== "object" || data === null) return null;
   const { argv, workingDirectory } = data as Partial<Record<keyof LaunchCommandLine, unknown>>;
   if (!Array.isArray(argv) || !argv.every((arg) => typeof arg === "string")) return null;
   if (typeof workingDirectory !== "string") return null;
-  return parseLaunchArgs({ argv, workingDirectory }, runtime);
+  return { argv, workingDirectory };
+}
+
+/** Read what a later launch forwarded; `null` when the data is not a
+ *  {@link LaunchCommandLine}. */
+export function parseForwardedLaunch(data: unknown, runtime: LaunchRuntime): LaunchRequest | null {
+  const commandLine = forwardedCommandLine(data);
+  return commandLine === null ? null : parseLaunchArgs(commandLine, runtime);
+}
+
+/**
+ * The arguments for Electron's `app.relaunch` that start the app as
+ * `commandLine` asked (#539): a launch that came while the app was quitting,
+ * started again once it has gone. Its own arguments, after its executable,
+ * with the repository it names — and in an unpackaged build the app's path —
+ * taken from its own working directory: the new process starts in this one's.
+ */
+export function relaunchArgs(commandLine: LaunchCommandLine, runtime: LaunchRuntime): string[] {
+  const { argv, workingDirectory } = commandLine;
+  const args = [...argv];
+  const { app } = userArgs(argv, runtime);
+  if (app !== -1) args[app] = path.resolve(workingDirectory, argv[app]);
+  const { taken } = readClaims(argv, runtime);
+  if (taken !== null) args[taken.at] = path.resolve(workingDirectory, taken.repo);
+  return args.slice(1);
 }
 
 function isSwitch(arg: string): boolean {
