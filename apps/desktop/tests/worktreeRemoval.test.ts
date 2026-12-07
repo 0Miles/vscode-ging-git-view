@@ -112,6 +112,9 @@ function setUp() {
     noticePage: () => {
       throw new Error("no notice is shown here");
     },
+    welcomePage: () => {
+      throw new Error("no new tab is opened here");
+    },
     load: (view, id) => view.loads.push(id),
     disposeView: () => {},
     onChange: () => {}

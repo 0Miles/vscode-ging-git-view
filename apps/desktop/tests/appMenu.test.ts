@@ -309,23 +309,19 @@ describe("the application menu", () => {
     }
   });
 
-  // While a clone is asked for or running, nothing that would open a Tab over
-  // the Welcome page its prompts and progress are drawn on (#395).
+  // A clone runs in a new tab of its own (#501): opening a repository, or
+  // starting another clone, covers nothing of it.
   it.each([
-    [MENU_IDS.cloneRepository, true, false],
-    [MENU_IDS.openFolder, true, false],
-    [MENU_IDS.openRecent, true, false],
-    [MENU_IDS.initRepository, true, false],
-    [MENU_IDS.settings, true, true],
-    [MENU_IDS.versionInfo, true, true],
-    [MENU_IDS.setGitUserDetails, true, true]
-  ])("enables %s %s with no clone, %s with one under way", (id, idle, cloning) => {
-    const enabled = (busy: boolean) =>
-      entry(template(mockCommands(), { focus: "welcome", recentRepos: ["/r"], cloning: busy }), id)
-        ?.enabled ?? true;
-
-    expect(enabled(false)).toBe(idle);
-    expect(enabled(true)).toBe(cloning);
+    MENU_IDS.cloneRepository,
+    MENU_IDS.openFolder,
+    MENU_IDS.openRecent,
+    MENU_IDS.initRepository
+  ])("enables %s whatever is in front", (id) => {
+    for (const focus of FOCUSES) {
+      expect(
+        entry(template(mockCommands(), { focus, recentRepos: ["/r"] }), id)?.enabled ?? true
+      ).toBe(true);
+    }
   });
 
   it("lists Open Recent's repositories, each by an id of its own, and opens the one clicked", () => {
@@ -514,7 +510,7 @@ describe("the application menu", () => {
     expect([...seen]).toEqual(expect.arrayContaining(Object.values(MENU_IDS)));
   });
 
-  it("takes its focus from the focused Tab: its graph, its notice, or no Tab at all", () => {
+  it("takes its focus from the focused Tab: its graph, its notice, or a new tab's Welcome page", () => {
     expect(menuFocus({ graph: true })).toBe("graph");
     expect(menuFocus({ graph: false })).toBe("notice");
     expect(menuFocus(null)).toBe("welcome");

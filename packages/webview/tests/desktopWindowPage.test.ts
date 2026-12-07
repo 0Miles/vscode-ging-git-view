@@ -1,25 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type {
-  ClonePanel,
-  WelcomeContent,
-  WindowStateMessage
-} from "@ging/webview/desktop/window/protocol";
+import type { WindowStateMessage } from "@ging/webview/desktop/window/protocol";
 import { svgIcons } from "@ging/webview/utils/icons";
 
 import { createVscodeMock, hear } from "./setup";
 import { startDesktop } from "./startDesktop";
 
 // The desktop entry on the window's own page (#393): the tab strip, drawn from
-// what the host sends and asking it to focus or close a Tab, and the Welcome
-// page under it, with the host prompt listener the Welcome page asks through.
-// The webview E2E (e2e/webview/windowPage.spec.ts) drives it in a real browser.
+// what the host sends and asking it to focus or close a Tab — a new tab
+// (#501) among them, whose Welcome page is a view of its own
+// (desktopWelcomePage.test.ts). The webview E2E
+// (e2e/webview/windowPage.spec.ts) drives it in a real browser.
 
 async function load() {
   vi.resetModules();
   const mock = createVscodeMock();
   document.documentElement.dataset.gingPage = "window";
-  document.body.innerHTML = '<div id="tabStrip" hidden></div><main id="welcome"></main>';
+  document.body.innerHTML = '<div id="tabStrip" hidden></div>';
   await startDesktop();
   return mock;
 }
@@ -33,7 +30,8 @@ const STATE: WindowStateMessage = {
       tooltip: "/repos/alpha",
       focused: false,
       asking: true,
-      standalone: false
+      standalone: false,
+      newTab: false
     },
     {
       id: 7,
@@ -41,50 +39,20 @@ const STATE: WindowStateMessage = {
       tooltip: "/repos/beta",
       focused: true,
       asking: false,
-      standalone: false
+      standalone: false,
+      newTab: false
     }
   ],
-  notice: null,
-  welcome: null,
-  clone: null,
   strings: { closeTab: "Close Tab" }
-};
-
-const WELCOME: WelcomeContent = {
-  recent: [
-    { path: "/repos/beta", name: "<beta>", missing: false },
-    { path: "/gone/alpha", name: "alpha", missing: true }
-  ],
-  strings: {
-    openFolder: "Open Folder...",
-    cloneRepo: "Clone Repository...",
-    initRepo: "Initialize Repository...",
-    recent: "Recent",
-    noRecent: "Repositories you open are listed here.",
-    missing: "Not found",
-    forget: "Remove from Recent"
-  }
 };
 
 const strip = () => document.getElementById("tabStrip")!;
 const tabs = () => Array.from(strip().querySelectorAll<HTMLElement>(".tab"));
 
-/** A clone running, as the host shows it (#395). */
-const CLONE: ClonePanel = {
-  title: "Cloning https://example.com/<app>.git",
-  folder: "into /work/app",
-  stage: "Connecting...",
-  percent: null,
-  cancelling: false,
-  cancel: "Cancel"
-};
-const panel = () => document.getElementById("clonePanel")!;
-const part = (selector: string) => panel().querySelector<HTMLElement>(selector)!;
-
 describe("the desktop entry on the window's page", () => {
-  it("says it listens, for the tab strip and for the Welcome page's prompts", async () => {
+  it("says it listens for the tab strip, and for no prompt: it asks none (#501)", async () => {
     const mock = await load();
-    expect(mock.sentMessages).toEqual([{ command: "windowReady" }, { command: "hostPromptReady" }]);
+    expect(mock.sentMessages).toEqual([{ command: "windowReady" }]);
   });
 
   it("draws the Tabs the host sends, the focused one and the one asking marked", async () => {
@@ -111,7 +79,8 @@ describe("the desktop entry on the window's page", () => {
       tooltip: "/repos/alpha-feature",
       focused: false,
       asking: false,
-      standalone: true
+      standalone: true,
+      newTab: false
     };
     hear({ ...STATE, tabs: [...STATE.tabs, worktreeTab] });
 
@@ -145,229 +114,73 @@ describe("the desktop entry on the window's page", () => {
     expect(tabs()).toHaveLength(2);
   });
 
-  it("hides the strip with no Tab, and says on the Welcome page why, when there is a why", async () => {
-    await load();
-    hear(STATE);
+  it("draws a new tab as any Tab, told apart, and marked asking behind another (#501)", async () => {
+    const mock = await load();
+    const newTab = {
+      id: 12,
+      title: "New Tab",
+      tooltip: "New Tab",
+      focused: false,
+      asking: true,
+      standalone: false,
+      newTab: true
+    };
+    hear({ ...STATE, tabs: [...STATE.tabs, newTab] });
+
+    const entry = tabs()[2];
+    expect(entry.classList.contains("newTab")).toBe(true);
+    expect(tabs()[1].classList.contains("newTab")).toBe(false);
+    expect(entry.querySelector(".tabTitle")!.textContent).toBe("New Tab");
+    expect(entry.querySelector(".tabAsking")).not.toBeNull();
+    expect(entry.querySelector(".tabClose")).not.toBeNull();
+
+    // Become a repository's Tab where it stands: the same entry, no longer new.
     hear({
       ...STATE,
-      tabs: [],
-      notice: { title: "Unable to load GING", detail: "Cannot open <x>." }
+      tabs: [...STATE.tabs, { ...newTab, title: "gamma", tooltip: "/repos/gamma", newTab: false }]
     });
+    expect(tabs()[2]).toBe(entry);
+    expect(entry.classList.contains("newTab")).toBe(false);
+    mock.sentMessages.length = 0;
+    entry.click();
+    expect(mock.sentMessages).toEqual([{ command: "focusTab", id: 12 }]);
+  });
+
+  // The strip comes again whenever a Tab's asking changes: an entry being
+  // pressed must be the one still there when the press ends.
+  it("keeps the strip in the host's order as Tabs come and go, each entry changed in place", async () => {
+    await load();
+    hear(STATE);
+    const [alpha] = tabs();
+
+    hear({
+      ...STATE,
+      tabs: [
+        {
+          id: 9,
+          title: "gamma",
+          tooltip: "/repos/gamma",
+          focused: true,
+          asking: false,
+          standalone: false,
+          newTab: false
+        },
+        { ...STATE.tabs[0], asking: false }
+      ]
+    });
+
+    expect(tabs().map((tab) => tab.dataset.tabId)).toEqual(["9", "3"]);
+    expect(tabs()[1]).toBe(alpha);
+    expect(alpha.querySelector(".tabAsking")).toBeNull();
+    expect(tabs()[0].querySelector(".tabTitle")!.textContent).toBe("gamma");
+  });
+
+  it("hides the strip while there is no Tab", async () => {
+    await load();
+    hear(STATE);
+    hear({ ...STATE, tabs: [] });
 
     expect(strip().hidden).toBe(true);
-    const welcome = document.getElementById("welcome")!;
-    expect(welcome.querySelector("h2")!.textContent).toBe("Unable to load GING");
-    expect(welcome.querySelector("p")!.textContent).toBe("Cannot open <x>.");
-  });
-
-  it("offers Open Folder, Initialize Repository and the recent list, a folder that is gone marked", async () => {
-    await load();
-    hear({ ...STATE, tabs: [], welcome: WELCOME });
-
-    const welcome = document.getElementById("welcome")!;
-    expect(
-      Array.from(welcome.querySelectorAll(".welcomeAction")).map((b) => b.textContent)
-    ).toEqual(["Open Folder...", "Clone Repository...", "Initialize Repository..."]);
-    expect(welcome.querySelector("h3")!.textContent).toBe("Recent");
-    const rows = Array.from(welcome.querySelectorAll<HTMLElement>(".recentRepo"));
-    expect(
-      rows.map((row) => ({
-        name: row.querySelector(".recentName")!.textContent,
-        path: row.querySelector(".recentPath")!.textContent,
-        missing: row.querySelector(".recentMissing")?.textContent ?? null,
-        marked: row.classList.contains("missing")
-      }))
-    ).toEqual([
-      { name: "<beta>", path: "/repos/beta", missing: null, marked: false },
-      { name: "alpha", path: "/gone/alpha", missing: "Not found", marked: true }
-    ]);
-    expect(rows[0].querySelector(".recentForget")!.getAttribute("aria-label")).toBe(
-      "Remove from Recent"
-    );
-  });
-
-  it("says the recent list is empty when it is", async () => {
-    await load();
-    hear({ ...STATE, tabs: [], welcome: { ...WELCOME, recent: [] } });
-
-    const welcome = document.getElementById("welcome")!;
-    expect(welcome.querySelector(".recentList")).toBeNull();
-    expect(welcome.querySelector(".recentEmpty")!.textContent).toBe(
-      "Repositories you open are listed here."
-    );
-  });
-
-  it("asks the host to open a folder, initialize one, open or forget a recent repository", async () => {
-    const mock = await load();
-    hear({ ...STATE, tabs: [], welcome: WELCOME });
-    mock.sentMessages.length = 0;
-    const welcome = document.getElementById("welcome")!;
-
-    welcome.querySelector<HTMLElement>('[data-welcome="openFolder"] span')!.click();
-    welcome.querySelector<HTMLElement>('[data-welcome="cloneRepo"]')!.click();
-    welcome.querySelector<HTMLElement>('[data-welcome="initRepo"]')!.click();
-    welcome.querySelectorAll<HTMLElement>(".recentName")[1].click();
-    welcome.querySelectorAll<HTMLElement>(".recentForget")[0].click();
-    welcome.querySelector<HTMLElement>("h3")!.click();
-
-    expect(mock.sentMessages).toEqual([
-      { command: "openFolder" },
-      { command: "cloneRepo" },
-      { command: "initRepo" },
-      { command: "openRecent", path: "/gone/alpha" },
-      { command: "forgetRecent", path: "/repos/beta" }
-    ]);
-  });
-
-  describe("a clone running (#395)", () => {
-    it("is shown over the Welcome page, which takes no clicks meanwhile, the way out focused", async () => {
-      await load();
-      hear({ ...STATE, tabs: [], welcome: WELCOME });
-      expect(panel().hidden).toBe(true);
-
-      hear({ ...STATE, tabs: [], welcome: WELCOME, clone: CLONE });
-
-      expect(panel().hidden).toBe(false);
-      expect(document.getElementById("welcome")!.inert).toBe(true);
-      expect(part(".cloneTitle").textContent).toBe("Cloning https://example.com/<app>.git");
-      expect(part(".cloneFolder").textContent).toBe("into /work/app");
-      expect(part(".cloneStage").textContent).toBe("Connecting...");
-      // Not known yet: no value, and the bar says so.
-      expect(part(".cloneBar").classList.contains("indeterminate")).toBe(true);
-      expect(part(".cloneBar").hasAttribute("aria-valuenow")).toBe(false);
-      expect(document.activeElement).toBe(part(".cloneCancel"));
-    });
-
-    it("changes in place as it goes, so the Cancel button is the same one throughout", async () => {
-      const mock = await load();
-      hear({ ...STATE, tabs: [], welcome: WELCOME, clone: CLONE });
-      const cancel = part(".cloneCancel");
-
-      hear({
-        ...STATE,
-        tabs: [],
-        welcome: WELCOME,
-        clone: { ...CLONE, stage: "Receiving objects:  45% (9/20)", percent: 45 }
-      });
-
-      expect(part(".cloneCancel")).toBe(cancel);
-      expect(part(".cloneStage").textContent).toBe("Receiving objects:  45% (9/20)");
-      expect(part(".cloneBar").classList.contains("indeterminate")).toBe(false);
-      expect(part(".cloneBar").getAttribute("aria-valuenow")).toBe("45");
-      expect(part(".cloneBarFill").style.width).toBe("45%");
-      mock.sentMessages.length = 0;
-      cancel.click();
-      expect(mock.sentMessages).toEqual([{ command: "cancelClone" }]);
-    });
-
-    it("disables Cancel once asked, and goes when the clone is done", async () => {
-      await load();
-      hear({ ...STATE, tabs: [], welcome: WELCOME, clone: CLONE });
-
-      hear({ ...STATE, tabs: [], welcome: WELCOME, clone: { ...CLONE, cancelling: true } });
-      expect((part(".cloneCancel") as HTMLButtonElement).disabled).toBe(true);
-
-      hear({ ...STATE, tabs: [], welcome: WELCOME });
-      expect(panel().hidden).toBe(true);
-      expect(document.getElementById("welcome")!.inert).toBe(false);
-    });
-  });
-
-  describe("a clone running with Tabs open (#461)", () => {
-    const cloneEntry = () => strip().querySelector<HTMLElement>(".cloneTab");
-    const unfocused = STATE.tabs.map((tab) => ({ ...tab, focused: false }));
-
-    it("puts an entry for it after the Tabs, in front while no Tab is, with no close button", async () => {
-      await load();
-      hear({ ...STATE, tabs: unfocused, welcome: WELCOME, clone: CLONE });
-
-      const entry = cloneEntry()!;
-      expect(strip().lastElementChild).toBe(entry);
-      expect(entry.querySelector(".tabTitle")!.textContent).toBe(
-        "Cloning https://example.com/<app>.git"
-      );
-      expect(entry.classList.contains("focused")).toBe(true);
-      expect(entry.getAttribute("aria-selected")).toBe("true");
-      expect(entry.querySelector(".tabClose")).toBeNull();
-      expect(tabs().filter((tab) => tab.classList.contains("focused"))).toEqual([entry]);
-      expect(entry.querySelector(".cloneTabBar")!.classList.contains("indeterminate")).toBe(true);
-    });
-
-    it("shows how far it has got, and stays behind a Tab brought forward", async () => {
-      await load();
-      hear({ ...STATE, clone: { ...CLONE, percent: 45 } });
-
-      const entry = cloneEntry()!;
-      expect(entry.classList.contains("focused")).toBe(false);
-      expect(entry.querySelector<HTMLElement>(".cloneTabBar .cloneBarFill")!.style.width).toBe(
-        "45%"
-      );
-    });
-
-    it("asks the host to bring the clone forward when clicked, and goes when it is done", async () => {
-      const mock = await load();
-      hear({ ...STATE, clone: CLONE });
-      mock.sentMessages.length = 0;
-
-      cloneEntry()!.click();
-      expect(mock.sentMessages).toEqual([{ command: "showClone" }]);
-
-      hear(STATE);
-      expect(cloneEntry()).toBeNull();
-    });
-
-    // Progress comes several times a second: an entry being pressed must be
-    // the one still there when the press ends.
-    it("changes the strip's entries in place as the clone goes, never drawn anew", async () => {
-      const mock = await load();
-      hear({ ...STATE, clone: CLONE });
-      const entry = cloneEntry()!;
-      const [alpha, beta] = tabs();
-      const close = beta.querySelector<HTMLElement>(".tabClose")!;
-
-      hear({ ...STATE, tabs: unfocused, clone: { ...CLONE, percent: 60 } });
-      mock.sentMessages.length = 0;
-      entry.click();
-      alpha.click();
-      close.click();
-
-      expect(entry.isConnected && alpha.isConnected && beta.isConnected).toBe(true);
-      expect(entry.classList.contains("focused")).toBe(true);
-      expect(beta.classList.contains("focused")).toBe(false);
-      expect(entry.querySelector<HTMLElement>(".cloneBarFill")!.style.width).toBe("60%");
-      expect(mock.sentMessages).toEqual([
-        { command: "showClone" },
-        { command: "focusTab", id: 3 },
-        { command: "closeTab", id: 7 }
-      ]);
-    });
-
-    it("keeps the strip in the host's order as Tabs come and go", async () => {
-      await load();
-      hear({ ...STATE, clone: CLONE });
-      const [alpha] = tabs();
-
-      hear({
-        ...STATE,
-        tabs: [
-          {
-            id: 9,
-            title: "gamma",
-            tooltip: "/repos/gamma",
-            focused: true,
-            asking: false,
-            standalone: false
-          },
-          { ...STATE.tabs[0], asking: false }
-        ],
-        clone: CLONE
-      });
-
-      expect(tabs().map((tab) => tab.dataset.tabId ?? "clone")).toEqual(["9", "3", "clone"]);
-      expect(tabs()[1]).toBe(alpha);
-      expect(alpha.querySelector(".tabAsking")).toBeNull();
-      expect(tabs()[0].querySelector(".tabTitle")!.textContent).toBe("gamma");
-    });
   });
 
   it("ignores messages that are not the window's state", async () => {
