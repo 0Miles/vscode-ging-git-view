@@ -4,6 +4,7 @@ import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import type { GitSpawnOptions, GitSpawnResult } from "@ging/core/backend/gitSpawn";
 import { createGraphInstance } from "@ging/desktop/graphInstance";
 import { createRecentRepos } from "@ging/desktop/recentRepos";
 import { createSharedServices } from "@ging/desktop/sharedServices";
@@ -50,6 +51,48 @@ vi.mock("@ging/core/extension/stashWatch", async (importOriginal) => {
       actual.createStashViewWatch({ ...deps, debounceMs: stashWatchDebounce.ms ?? deps.debounceMs })
   };
 });
+
+/** The paths `fs.statSync` is made to fail for, each look at one recorded:
+ *  a selectRepo of the current repository must not look at its folder on the
+ *  main thread (#523 review), where a network share that does not answer
+ *  freezes every window. */
+const syncLooks = vi.hoisted(() => ({ refused: new Set<string>(), at: [] as string[] }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const statSync = ((p: fs.PathLike, ...rest: unknown[]) => {
+    if (syncLooks.refused.has(String(p))) {
+      syncLooks.at.push(String(p));
+      throw new Error(`statSync of ${String(p)}: the main thread must not wait on it`);
+    }
+    return (actual.statSync as (...args: unknown[]) => unknown)(p, ...rest);
+  }) as typeof actual.statSync;
+  return { ...actual, statSync, default: { ...actual, statSync } };
+});
+
+/** Git paths that answer as set here instead of running a git: one that
+ *  cannot start, or one that ran and failed, the way no real git on the test
+ *  machine can be made to on cue (#523). Every other git path runs git. */
+const fakedGits = vi.hoisted(() => new Map<string, GitSpawnResult | { rejects: unknown }>());
+vi.mock("@ging/core/backend/gitSpawn", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@ging/core/backend/gitSpawn")>();
+  return {
+    ...actual,
+    spawnGit: (options: GitSpawnOptions) => {
+      const faked = fakedGits.get(options.gitPath);
+      if (faked === undefined) return actual.spawnGit(options);
+      return "rejects" in faked ? Promise.reject(faked.rejects) : Promise.resolve(faked);
+    }
+  };
+});
+
+/** A git path that runs through a file, which `spawn` itself throws for
+ *  (ENOTDIR on POSIX): the file goes when the test finishes. */
+function gitPathThroughFile(): string {
+  const dir = makeTempDir("ngg-git-through-file-");
+  onTestFinished(() => rmrf(dir));
+  fs.writeFileSync(path.join(dir, "file"), "");
+  return toRepoPath(path.join(dir, "file", "git"));
+}
 
 const EMAIL = "alice@example.com";
 
@@ -379,6 +422,104 @@ describe("a graph instance", () => {
     expect(recent.list()).toEqual([expect.objectContaining({ path: unmounted, missing: true })]);
   });
 
+  describe("keeps its own repository when git could not say it is none (#523)", () => {
+    /** A git path set up in `fakedGits` to answer `result`, until the test
+     *  ends. */
+    const fakeGit = (result: GitSpawnResult | { rejects: unknown }) => {
+      const gitPath = `/fake/git-${fakedGits.size}`;
+      fakedGits.set(gitPath, result);
+      onTestFinished(() => void fakedGits.delete(gitPath));
+      return gitPath;
+    };
+    const spawnFails = (code: string) =>
+      fakeGit({ kind: "error", error: Object.assign(new Error(`spawn ${code}`), { code }) });
+    const exits128 = (stderr: string) =>
+      fakeGit({ kind: "ok", exitCode: 128, stdout: Buffer.from(""), stderr });
+
+    it.each([
+      ["a git path naming no git", () => "/no/such/folder/git", "ENOENT"],
+      // The real spawnGit, which rejects here: Node's spawn throws.
+      ["a git path running through a file (ENOTDIR)", gitPathThroughFile, "could not be run"],
+      [
+        "git failing to start with no pipes, as for EMFILE",
+        () => fakeGit({ rejects: new TypeError("Cannot read properties of undefined") }),
+        "could not be run"
+      ],
+      ["git failing to start: ENOENT", () => spawnFails("ENOENT"), "ENOENT"],
+      ["git failing to start: EBUSY", () => spawnFails("EBUSY"), "EBUSY"],
+      ["git failing to start: EMFILE", () => spawnFails("EMFILE"), "EMFILE"],
+      [
+        "git refusing it for its owner (dubious ownership)",
+        () => exits128("fatal: detected dubious ownership in repository at '/x'\n"),
+        "dubious ownership"
+      ]
+    ])("with %s", async (_case, gitPath, said) => {
+      const { shared, repos, open, logged } = setUp();
+      const page = open(repos[0]);
+      const other = open(repos[1]);
+      const before = sentOf(page.posted, "loadRepos").length;
+      const otherBefore = sentOf(other.posted, "loadRepos").length;
+      vi.spyOn(shared, "gitPath").mockReturnValue(gitPath());
+
+      await page.receive({ command: "loadRepos", check: true });
+
+      expect(Object.keys(shared.repoSource.getRepos()).toSorted()).toEqual(
+        [repos[0], repos[1]].toSorted()
+      );
+      // Nothing dropped: answered as an unchecked loadRepos is, once, and no
+      // other Tab told of a change.
+      expect(sentOf(page.posted, "loadRepos").slice(before)).toEqual([
+        expect.objectContaining({ lastActiveRepo: repos[0] })
+      ]);
+      expect(sentOf(other.posted, "loadRepos")).toHaveLength(otherBefore);
+      const kept = logged.filter((line) => line.endsWith(", kept in the known set"));
+      expect(kept).toEqual([expect.stringContaining(repos[0])]);
+      expect(kept[0]).toContain(said);
+      expect(logged.filter((line) => line.includes("dropped from the known set"))).toEqual([]);
+    });
+
+    it("but drops it when git ran and said it is not a git repository", async () => {
+      const { shared, repos, open, logged } = setUp();
+      const page = open(repos[0]);
+      vi.spyOn(shared, "gitPath").mockReturnValue(
+        exits128("fatal: not a git repository (or any of the parent directories): .git\n")
+      );
+
+      await page.receive({ command: "loadRepos", check: true });
+
+      expect(shared.repoSource.getRepos()).toEqual({});
+      expect(logged).toContain(
+        `tabs: ${repos[0]} is no Git repository any more, dropped from the known set`
+      );
+    });
+
+    it("with a linked worktree whose main repository cannot be reached now", async () => {
+      const { shared, repos, open, logged } = setUp();
+      const main = repos[0];
+      const root = makeTempDir("ngg-wt-");
+      const linked = toRepoPath(path.join(root, "wt"));
+      git(["worktree", "add", "-q", "-b", "wt", linked], main);
+      onTestFinished(() => rmrf(root));
+      const page = open(linked);
+      // The main repository's disk not mounted: git would say of the
+      // worktree "not a git repository".
+      fs.renameSync(main, `${main}-unmounted`);
+      onTestFinished(() => fs.renameSync(`${main}-unmounted`, main));
+      const before = sentOf(page.posted, "loadRepos").length;
+
+      await page.receive({ command: "loadRepos", check: true });
+
+      expect(Object.keys(shared.repoSource.getRepos())).toContain(linked);
+      expect(sentOf(page.posted, "loadRepos").slice(before)).toEqual([
+        expect.objectContaining({ lastActiveRepo: linked })
+      ]);
+      expect(logged).toContain(
+        `tabs: ${linked}'s Git folder ${main}/.git/worktrees/wt cannot be reached now, kept in the known set`
+      );
+      expect(logged.filter((line) => line.includes("dropped from the known set"))).toEqual([]);
+    });
+  });
+
   it("answers the graph's requests from its repository", async () => {
     const { repos, open, logged } = setUp();
     const page = open(repos[0]);
@@ -411,6 +552,41 @@ describe("a graph instance", () => {
     expect(sentOf(page.posted, "loadBranches")).toEqual([
       expect.objectContaining({ head: "main", checkedOutElsewhere: { wip: linked } })
     ]);
+  });
+
+  it("watches its folder again once it went away and came back, when its repository is selected again (#523)", async () => {
+    const { repos, open, logged } = setUp();
+    const repo = repos[0];
+    const page = open(repo);
+    await page.receive({ command: "selectRepo", repo });
+    // From here on, a look at its folder on the main thread fails, and is
+    // seen.
+    syncLooks.refused.add(repo);
+    onTestFinished(() => {
+      syncLooks.refused.clear();
+      syncLooks.at.length = 0;
+    });
+    // Selected again while still watched: nothing to do, and no look.
+    await page.receive({ command: "selectRepo", repo });
+    // The folder away — a disk taken out — and another back at its path: the
+    // disk mounted again.
+    const away = `${repo}-away`;
+    fs.renameSync(repo, away);
+    onTestFinished(() => rmrf(away));
+    fs.cpSync(away, repo, { recursive: true });
+    // Whatever the copy itself made the old watch do is over.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    await page.receive({ command: "selectRepo", repo });
+    expect(syncLooks.at).toEqual([]);
+    const before = sentOf(page.posted, "refresh").length;
+    git(["commit", "-q", "--allow-empty", "-m", "outside"], repo);
+
+    await vi.waitFor(() => expect(sentOf(page.posted, "refresh").length).toBeGreaterThan(before), {
+      timeout: 5000,
+      interval: 50
+    });
+    expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
   });
 
   it("stops watching its folder when disposed of, even when another part of it throws (#510)", async () => {

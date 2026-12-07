@@ -177,6 +177,11 @@ export function fakePorts() {
   const changeOutside = (repo: string) => {
     if (repo === watching.repo && !watching.muted) held.refreshes++;
   };
+  /** The watcher stops of its own accord, as a real one does when the
+   *  folder it watches goes away. */
+  const watcherStops = () => {
+    watching.repo = null;
+  };
   const reply = <A extends PromptReply>(own: A): A =>
     answers.replies.length > 0 ? (answers.replies.shift() as A) : own;
   const ports: HostPorts = {
@@ -328,6 +333,7 @@ export function fakePorts() {
         calls.push(["watcher.start", repo]);
         watching.repo = repo;
       },
+      isWatching: async (repo) => watching.repo === repo,
       mute: () => {
         calls.push(["mute"]);
         watching.muted = true;
@@ -371,5 +377,5 @@ export function fakePorts() {
     },
     logger: { log: record("log"), logError: record("logError"), reveal: record("reveal") }
   };
-  return { ports, calls, answers, held, changeOutside };
+  return { ports, calls, answers, held, changeOutside, watcherStops };
 }
