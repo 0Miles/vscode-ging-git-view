@@ -12,7 +12,14 @@ import { TAB_STRIP_HEIGHT } from "@ging/webview/desktop/window/protocol";
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, ELECTRON, launchApp } from "./launch";
 import { answerMessageBoxes, clickMenu, menuEnabled } from "./mainProcess";
-import { focusedTabPage, stripTabs, tabPage, windowPage } from "./tabPages";
+import {
+  expectOnlyNewTab,
+  focusedNewTabPage,
+  focusedTabPage,
+  stripTabs,
+  tabPage,
+  windowPage
+} from "./tabPages";
 
 // The desktop window's Tabs (#393): a repository per Tab, at most one Tab per
 // repository, the list kept across restarts, and each Tab's prompts asked in
@@ -186,7 +193,7 @@ test("a Tab whose folder has gone comes back saying so, until it is closed", asy
   expect((await stripTabs(window)).map(({ title }) => title)).toEqual([path.basename(kept.path)]);
 });
 
-test("closing the last Tab shows the Welcome page, with nothing to run the graph's commands on", async () => {
+test("closing the last Tab opens a new tab in its place, with nothing to run the graph's commands on", async () => {
   const repo = fixtureRepo();
   const electronApp = await launch("--repo", repo.path);
   const window = await windowPage(electronApp);
@@ -195,9 +202,11 @@ test("closing the last Tab shows the Welcome page, with nothing to run the graph
 
   await window.locator("#tabStrip .tab .tabClose").click();
 
-  await expect(window.locator("#tabStrip")).toBeHidden();
-  await expect(window.locator("#welcome")).toBeVisible();
-  await expect.poll(() => electronApp.windows().length).toBe(1);
+  await expectOnlyNewTab(window);
+  const welcome = await focusedNewTabPage(electronApp);
+  await expect(welcome.locator("#welcome .welcomeActions")).toBeVisible();
+  // The window's page and the new tab's: the closed Tab's page is gone.
+  await expect.poll(() => electronApp.windows().length).toBe(2);
   expect(await menuEnabled(electronApp, FETCH_REMOTE)).toBe(false);
   expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
@@ -376,7 +385,7 @@ test("closing a Tab while its git waits on a prompt lets that git go", async () 
     await tab.locator(".tabClose").click();
 
     // The prompt answered as dismissed: git is done, and so is its connection.
-    await expect(window.locator("#tabStrip")).toBeHidden();
+    await expectOnlyNewTab(window);
     await expect.poll(server.openConnections, { timeout: 15_000 }).toBe(0);
     expect(await closeAndReadLog()).not.toContain("ERROR:");
   } finally {
@@ -430,7 +439,7 @@ test("closing a Tab while its fetch waits on a server that never answers stops t
     await tab.locator(".tabClose").click();
 
     // Nothing but a kill ends this git: the server never answers.
-    await expect(window.locator("#tabStrip")).toBeHidden();
+    await expectOnlyNewTab(window);
     await expect.poll(server.openConnections, { timeout: 15_000 }).toBe(0);
     expect(await closeAndReadLog()).not.toContain("ERROR:");
   } finally {
@@ -484,7 +493,7 @@ test("closing a Tab while its graph's Fetch button waits on a server that never 
 
     await window.locator("#tabStrip .tab .tabClose").click();
 
-    await expect(window.locator("#tabStrip")).toBeHidden();
+    await expectOnlyNewTab(window);
     await expect.poll(server.openConnections, { timeout: 15_000 }).toBe(0);
     expect(await closeAndReadLog()).not.toContain("ERROR:");
   } finally {

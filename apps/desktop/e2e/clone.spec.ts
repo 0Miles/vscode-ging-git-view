@@ -17,16 +17,25 @@ import {
   messageBoxes
 } from "./mainProcess";
 import { startStallingRemote, type StallingRemote } from "./stallingRemote";
-import { focusedTabPage, stripTabs, windowPage } from "./tabPages";
+import {
+  focusedNewTabPage,
+  focusedTabPage,
+  newTabPage,
+  stripTabs,
+  tabPage,
+  windowPage
+} from "./tabPages";
 import { startUnauthorizedRemote, type UnauthorizedRemote } from "./unauthorizedRemote";
 
-// Clone Repository (#395), end to end: from the Welcome page's button or the
-// menu, the URL typed in the Welcome page's host prompt overlay, the folder
+// Clone Repository (#395), end to end: from a new tab's Welcome page (#501)
+// or the menu, the URL typed in that page's host prompt overlay, the folder
 // answered in place of the system's dialog (ADR-0032), core's clone run by
-// the main process, its progress over the Welcome page, and the repository
-// opened in a Tab. The network is local only: a `file://` bare repository,
-// the 401 server of #392 for credentials asked through askpass, and a server
-// that never answers for a clone to cancel.
+// the main process, its progress over the new tab's Welcome page, and the
+// repository opened in the new tab's place. The clone is the new tab's: it
+// goes on behind other Tabs, which mark the new tab when it asks. The network
+// is local only: a `file://` bare repository, the 401 server of #392 for
+// credentials asked through askpass, and a server that never answers for a
+// clone to cancel.
 
 const CLONE_REPOSITORY = "ging.cloneRepository";
 
@@ -70,33 +79,19 @@ async function closeAndReadLog(): Promise<string> {
   return readFileSync(path.join(scratch, "userData", "logs", "main.log"), "utf8");
 }
 
-/** Answer the Welcome page's URL prompt with `url`. */
-async function typeUrl(window: Page, url: string): Promise<void> {
-  const input = window.locator("#hostPromptInput");
-  await expect(window.locator("#hostPrompt")).toBeVisible();
+/** Answer a new tab's URL prompt with `url`. */
+async function typeUrl(welcome: Page, url: string): Promise<void> {
+  const input = welcome.locator("#hostPromptInput");
+  await expect(welcome.locator("#hostPrompt")).toBeVisible();
   await expect(input).toHaveAttribute("placeholder", "https://example.com/owner/repository.git");
   await expect(input).toBeFocused();
-  await window.keyboard.type(url);
-  await window.keyboard.press("Enter");
+  await welcome.keyboard.type(url);
+  await welcome.keyboard.press("Enter");
 }
 
-test.beforeEach(() => {
-  scratch = mkdtempSync(path.join(os.tmpdir(), "ging-e2e-"));
-  // No system config, an empty global one, and never the terminal: no
-  // credential helper answers in the user's place, so git asks (ADR-0032).
-  env = isolatedGitEnv(path.join(scratch, "home"));
-  cleanUp = [];
-  servers = [];
-});
-
-test.afterEach(async () => {
-  await app?.close();
-  app = null;
-  await Promise.all(servers.map((server) => server.close()));
-  [scratch, ...cleanUp].forEach((dir) => rmSync(dir, { recursive: true, force: true }));
-});
-
-test("Clone Repository clones a file:// remote into the folder chosen and opens it in a Tab", async () => {
+/** A bare `file://` remote of a fixture repository, and the folder to clone
+ *  it into. */
+function fileRemote() {
   const fixture = makeFixtureRepo(env);
   cleanUp.push(fixture.path);
   const remote = path.join(scratch, "project.git");
@@ -106,155 +101,10 @@ test("Clone Repository clones a file:// remote into the folder chosen and opens 
   });
   const parent = path.join(scratch, "clones");
   mkdirSync(parent);
-  const url = pathToFileURL(remote).href;
+  return { fixture, url: pathToFileURL(remote).href, parent };
+}
 
-  const electronApp = await launch();
-  const window = await windowPage(electronApp);
-  await answerFolderDialog(electronApp, parent);
-  await window.getByRole("button", { name: "Clone Repository..." }).click();
-  await typeUrl(window, url);
-
-  // The repository, in a folder named after it, in a Tab of its own.
-  const page = await focusedTabPage(electronApp);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(fixture.commits.length);
-  expect((await stripTabs(window)).map(({ title }) => title)).toEqual(["project"]);
-  const folder = path.join(parent, "project");
-  const cloned = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: folder, env })
-    .toString()
-    .trim();
-  expect(await folderDialogs(electronApp)).toEqual([
-    { properties: ["openDirectory", "createDirectory"], buttonLabel: "Clone Here" }
-  ]);
-  // Opened as Open Folder opens one: first in Open Recent.
-  await expect
-    .poll(() =>
-      electronApp.evaluate(({ Menu }) =>
-        Menu.getApplicationMenu()
-          ?.getMenuItemById("ging.openRecent")
-          ?.submenu?.items.map((item) => item.id)
-      )
-    )
-    .toEqual([`ging.openRecent:${cloned}`]);
-  // With a Tab in front too (#461).
-  expect(await menuEnabled(electronApp, CLONE_REPOSITORY)).toBe(true);
-
-  const logged = await closeAndReadLog();
-  expect(logged).toContain(`clone: ${url} into ${folder}`);
-  expect(logged).toContain(`clone: cloned ${cloned}`);
-  expect(logged).not.toContain("ERROR:");
-});
-
-test("a remote that asks for credentials asks on the Welcome page, and a clone it turns away leaves no folder", async () => {
-  const remote: UnauthorizedRemote = await startUnauthorizedRemote();
-  servers.push(remote);
-  const host = new URL(remote.url).host;
-  const parent = path.join(scratch, "clones");
-  mkdirSync(parent);
-
-  const electronApp = await launch();
-  const window = await windowPage(electronApp);
-  await answerFolderDialog(electronApp, parent);
-  await answerMessageBoxes(electronApp);
-  await window.getByRole("button", { name: "Clone Repository..." }).click();
-  await typeUrl(window, remote.url);
-
-  // The clone's progress is up, and git's askpass asks over it, on the
-  // Welcome page: there is no Tab to ask in.
-  const panel = window.locator("#clonePanel");
-  await expect(panel).toBeVisible();
-  await expect(panel.locator(".cloneTitle")).toHaveText(`Cloning ${remote.url}`);
-  const input = window.locator("#hostPromptInput");
-  await expect(window.locator("#hostPromptTitle")).toHaveText(`GING: http://${host}`);
-  // git's whole prompt, `Username for '<url>': ` (#445).
-  await expect(input).toHaveAttribute("placeholder", /^Username for '/);
-  await window.keyboard.type("alice");
-  await window.keyboard.press("Enter");
-  await expect(input).toHaveAttribute("placeholder", /^Password for '/);
-  await expect(input).toHaveAttribute("type", "password");
-  await window.keyboard.type("s3cret");
-  await window.keyboard.press("Enter");
-
-  // Turned away again, git gives up: said in a box over the window, in the
-  // app's words before git's own, which are git's business.
-  await expect
-    .poll(() => messageBoxes(electronApp))
-    .toEqual([
-      expect.objectContaining({
-        type: "error",
-        message: expect.stringMatching(/^Unable to Clone Repository: \S/)
-      })
-    ]);
-  await expect(panel).toBeHidden();
-  expect(existsSync(path.join(parent, "repo"))).toBe(false);
-  await expect(window.locator("#tabStrip")).toBeHidden();
-  const retries = remote.requests.filter(
-    (request) => request.url.includes("/info/refs") && request.authorization !== undefined
-  );
-  expect(retries.length).toBeGreaterThanOrEqual(1);
-  expect(new Set(retries.map((request) => request.authorization))).toEqual(
-    new Set([`Basic ${Buffer.from("alice:s3cret").toString("base64")}`])
-  );
-
-  const logged = await closeAndReadLog();
-  expect(logged).toContain("clone: did not clone");
-  expect(logged).not.toContain("ERROR:");
-});
-
-test("Cancel stops git, every process of it, and removes the folder it made; nothing opens over the clone meanwhile", async () => {
-  const remote: StallingRemote = await startStallingRemote();
-  servers.push(remote);
-  const fixture = makeFixtureRepo(env);
-  cleanUp.push(fixture.path);
-  const parent = path.join(scratch, "clones");
-  mkdirSync(parent);
-  const folder = path.join(parent, "repo");
-
-  const electronApp = await launch();
-  const window = await windowPage(electronApp);
-  await answerFolderDialog(electronApp, parent);
-  // From the menu this time: with no Tab, its entry is enabled.
-  expect(await menuEnabled(electronApp, CLONE_REPOSITORY)).toBe(true);
-  await clickMenu(electronApp, CLONE_REPOSITORY);
-  await typeUrl(window, remote.url);
-
-  // git has reached the remote, made the folder, and waits on an answer
-  // that never comes; one clone at a time meanwhile.
-  const panel = window.locator("#clonePanel");
-  await expect(panel).toBeVisible();
-  await expect.poll(() => remote.requests()).toBeGreaterThan(0);
-  expect(existsSync(folder)).toBe(true);
-  await expect.poll(() => menuEnabled(electronApp, CLONE_REPOSITORY)).toBe(false);
-  // Nothing that would open a Tab over the clone's panel is offered...
-  expect(
-    await Promise.all(
-      ["ging.openFolder", "ging.initRepository"].map((id) => menuEnabled(electronApp, id))
-    )
-  ).toEqual([false, false]);
-  // ...and a later launch naming a repository waits for the clone.
-  await launchAgainWith(fixture.path);
-  await expect(window.locator("#tabStrip")).toBeHidden();
-  await expect(panel).toBeVisible();
-
-  await panel.getByRole("button", { name: "Cancel" }).click();
-
-  await expect(panel).toBeHidden();
-  await expect.poll(() => existsSync(folder)).toBe(false);
-  // Nothing of git's is left holding the remote's connection.
-  await expect.poll(() => remote.connections()).toBe(0);
-  // What the launch named opens once the clone is done.
-  await expect
-    .poll(async () => (await stripTabs(window)).map(({ title }) => title))
-    .toEqual([path.basename(fixture.path)]);
-
-  const logged = await closeAndReadLog();
-  expect(logged).toContain("launch: a clone is under way, opening what was named once it is done");
-  expect(logged).toContain("clone: cancelling");
-  expect(logged).toContain("clone: cancelled");
-  expect(logged).not.toContain("ERROR:");
-});
-
-/** How many views the window shows over its own page: the Tab in front's,
- *  or none while the Welcome page is in front (#461). */
+/** How many views the window shows over its own page: the Tab in front's. */
 function viewsInWindow(electronApp: ElectronApplication): Promise<number> {
   return electronApp.evaluate(
     ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children.length
@@ -280,26 +130,238 @@ function noteKeyboard(electronApp: ElectronApplication): Promise<void> {
   });
 }
 
-/** The window's own page was the last handed the keyboard (`noteKeyboard`). */
-function keyboardInWindowPage(electronApp: ElectronApplication): Promise<boolean> {
-  return electronApp.evaluate(
-    ({ BrowserWindow }) =>
-      (globalThis as { gingKeyboardTo?: number }).gingKeyboardTo ===
-      BrowserWindow.getAllWindows()[0].webContents.id
-  );
+/** The page of Tab `id` was the last handed the keyboard (`noteKeyboard`). */
+function keyboardInTab(electronApp: ElectronApplication, id: number): Promise<boolean> {
+  return electronApp.evaluate(({ webContents }, tab) => {
+    const noted = (globalThis as { gingKeyboardTo?: number }).gingKeyboardTo;
+    const page = webContents
+      .getAllWebContents()
+      .find(
+        (contents) =>
+          new URL(contents.getURL() || "about:blank").searchParams.get("id") === String(tab)
+      );
+    return page !== undefined && page.id === noted;
+  }, id);
 }
 
-test("with a Tab open, Clone Repository brings the Welcome page forward and opens the clone in a Tab after it", async () => {
-  const fixture = makeFixtureRepo(env);
-  cleanUp.push(fixture.path);
-  const remote = path.join(scratch, "project.git");
-  execFileSync("git", ["clone", "--bare", "--template=", fixture.path, remote], {
-    env,
-    stdio: "pipe"
-  });
+test.beforeEach(() => {
+  scratch = mkdtempSync(path.join(os.tmpdir(), "ging-e2e-"));
+  // No system config, an empty global one, and never the terminal: no
+  // credential helper answers in the user's place, so git asks (ADR-0032).
+  env = isolatedGitEnv(path.join(scratch, "home"));
+  cleanUp = [];
+  servers = [];
+});
+
+test.afterEach(async () => {
+  await app?.close();
+  app = null;
+  await Promise.all(servers.map((server) => server.close()));
+  [scratch, ...cleanUp].forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+});
+
+test("Clone Repository clones a file:// remote into the folder chosen, the new tab it was asked in becoming its Tab", async () => {
+  const { fixture, url, parent } = fileRemote();
+
+  const electronApp = await launch();
+  const window = await windowPage(electronApp);
+  const welcome = await focusedNewTabPage(electronApp);
+  const [newTab] = await stripTabs(window);
+  await answerFolderDialog(electronApp, parent);
+  await welcome.getByRole("button", { name: "Clone Repository..." }).click();
+  await typeUrl(welcome, url);
+
+  // The repository, in a folder named after it, in the new tab's place.
+  const page = await focusedTabPage(electronApp);
+  await expect(page.locator("#commitTable tr.commit")).toHaveCount(fixture.commits.length);
+  expect(await stripTabs(window)).toEqual([{ id: newTab.id, title: "project", focused: true }]);
+  const folder = path.join(parent, "project");
+  const cloned = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: folder, env })
+    .toString()
+    .trim();
+  expect(await folderDialogs(electronApp)).toEqual([
+    { properties: ["openDirectory", "createDirectory"], buttonLabel: "Clone Here" }
+  ]);
+  // Opened as Open Folder opens one: first in Open Recent.
+  await expect
+    .poll(() =>
+      electronApp.evaluate(({ Menu }) =>
+        Menu.getApplicationMenu()
+          ?.getMenuItemById("ging.openRecent")
+          ?.submenu?.items.map((item) => item.id)
+      )
+    )
+    .toEqual([`ging.openRecent:${cloned}`]);
+  expect(await menuEnabled(electronApp, CLONE_REPOSITORY)).toBe(true);
+
+  const logged = await closeAndReadLog();
+  expect(logged).toContain(`clone: ${url} into ${folder}`);
+  expect(logged).toContain(`clone: cloned ${cloned}`);
+  expect(logged).not.toContain("ERROR:");
+});
+
+test("a remote that asks for credentials asks in the new tab, and a clone it turns away leaves no folder", async () => {
+  const remote: UnauthorizedRemote = await startUnauthorizedRemote();
+  servers.push(remote);
+  const host = new URL(remote.url).host;
   const parent = path.join(scratch, "clones");
   mkdirSync(parent);
-  const url = pathToFileURL(remote).href;
+
+  const electronApp = await launch();
+  const window = await windowPage(electronApp);
+  const welcome = await focusedNewTabPage(electronApp);
+  await answerFolderDialog(electronApp, parent);
+  await answerMessageBoxes(electronApp);
+  await welcome.getByRole("button", { name: "Clone Repository..." }).click();
+  await typeUrl(welcome, remote.url);
+
+  // The clone's progress is up, and git's askpass asks over it, in the new
+  // tab it was started in.
+  const panel = welcome.locator("#clonePanel");
+  await expect(panel).toBeVisible();
+  await expect(panel.locator(".cloneTitle")).toHaveText(`Cloning ${remote.url}`);
+  const input = welcome.locator("#hostPromptInput");
+  await expect(welcome.locator("#hostPromptTitle")).toHaveText(`GING: http://${host}`);
+  // git's whole prompt, `Username for '<url>': ` (#445).
+  await expect(input).toHaveAttribute("placeholder", /^Username for '/);
+  await welcome.keyboard.type("alice");
+  await welcome.keyboard.press("Enter");
+  await expect(input).toHaveAttribute("placeholder", /^Password for '/);
+  await expect(input).toHaveAttribute("type", "password");
+  await welcome.keyboard.type("s3cret");
+  await welcome.keyboard.press("Enter");
+
+  // Turned away again, git gives up: said in a box over the window, in the
+  // app's words before git's own, which are git's business.
+  await expect
+    .poll(() => messageBoxes(electronApp))
+    .toEqual([
+      expect.objectContaining({
+        type: "error",
+        message: expect.stringMatching(/^Unable to Clone Repository: \S/)
+      })
+    ]);
+  await expect(panel).toBeHidden();
+  expect(existsSync(path.join(parent, "repo"))).toBe(false);
+  // The new tab stays, empty again.
+  expect((await stripTabs(window)).map(({ title }) => title)).toEqual(["New Tab"]);
+  const retries = remote.requests.filter(
+    (request) => request.url.includes("/info/refs") && request.authorization !== undefined
+  );
+  expect(retries.length).toBeGreaterThanOrEqual(1);
+  expect(new Set(retries.map((request) => request.authorization))).toEqual(
+    new Set([`Basic ${Buffer.from("alice:s3cret").toString("base64")}`])
+  );
+
+  const logged = await closeAndReadLog();
+  expect(logged).toContain("clone: did not clone");
+  expect(logged).not.toContain("ERROR:");
+});
+
+test("Cancel stops git, every process of it, and removes the folder it made; meanwhile other new tabs and Tabs open beside it", async () => {
+  const remote: StallingRemote = await startStallingRemote();
+  servers.push(remote);
+  const fixture = makeFixtureRepo(env);
+  cleanUp.push(fixture.path);
+  const parent = path.join(scratch, "clones");
+  mkdirSync(parent);
+  const folder = path.join(parent, "repo");
+
+  const electronApp = await launch();
+  const window = await windowPage(electronApp);
+  const cloning = await focusedNewTabPage(electronApp);
+  const [first] = await stripTabs(window);
+  await answerFolderDialog(electronApp, parent);
+  // From the menu this time: the empty new tab in front is where it runs.
+  expect(await menuEnabled(electronApp, CLONE_REPOSITORY)).toBe(true);
+  await clickMenu(electronApp, CLONE_REPOSITORY);
+  await typeUrl(cloning, remote.url);
+
+  // git has reached the remote, made the folder, and waits on an answer
+  // that never comes.
+  const panel = cloning.locator("#clonePanel");
+  await expect(panel).toBeVisible();
+  await expect.poll(() => remote.requests()).toBeGreaterThan(0);
+  expect(existsSync(folder)).toBe(true);
+
+  // The menu's Clone again: that new tab is busy, so another opens for it,
+  // with a view and a Welcome page of its own.
+  await clickMenu(electronApp, CLONE_REPOSITORY);
+  const second = await focusedNewTabPage(electronApp, 2);
+  const [, secondTab] = await stripTabs(window);
+  expect(secondTab.id).not.toBe(first.id);
+  await expect(second.locator("#hostPrompt")).toBeVisible();
+  await expect(second.locator("#clonePanel")).toBeHidden();
+  await expect(second.locator(".welcomeActions")).toBeVisible();
+  expect(await newTabPage(electronApp, first.id)).toBe(cloning);
+  // Not this time: the prompt dismissed, it stays an empty new tab.
+  await second.keyboard.press("Escape");
+  await expect(second.locator("#hostPrompt")).toBeHidden();
+
+  // A later launch naming a repository: it takes the empty new tab's place,
+  // beside the clone, which goes on.
+  await launchAgainWith(fixture.path);
+  await expect
+    .poll(async () => (await stripTabs(window)).map(({ title, focused }) => [title, focused]))
+    .toEqual([
+      ["New Tab", false],
+      [path.basename(fixture.path), true]
+    ]);
+  expect((await stripTabs(window))[1].id).toBe(secondTab.id);
+
+  // Back to the clone's new tab, to cancel it.
+  await window.locator(`#tabStrip .tab[data-tab-id="${first.id}"]`).click();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "Cancel" }).click();
+
+  await expect(panel).toBeHidden();
+  await expect.poll(() => existsSync(folder)).toBe(false);
+  // Nothing of git's is left holding the remote's connection.
+  await expect.poll(() => remote.connections()).toBe(0);
+  expect((await stripTabs(window)).map(({ title }) => title)).toEqual([
+    "New Tab",
+    path.basename(fixture.path)
+  ]);
+
+  const logged = await closeAndReadLog();
+  expect(logged).toContain("clone: cancelling");
+  expect(logged).toContain("clone: cancelled");
+  expect(logged).not.toContain("ERROR:");
+});
+
+test("closing a new tab with a clone running cancels it and removes the folder it made", async () => {
+  const remote: StallingRemote = await startStallingRemote();
+  servers.push(remote);
+  const parent = path.join(scratch, "clones");
+  mkdirSync(parent);
+  const folder = path.join(parent, "repo");
+
+  const electronApp = await launch();
+  const window = await windowPage(electronApp);
+  const welcome = await focusedNewTabPage(electronApp);
+  const [cloning] = await stripTabs(window);
+  await answerFolderDialog(electronApp, parent);
+  await welcome.getByRole("button", { name: "Clone Repository..." }).click();
+  await typeUrl(welcome, remote.url);
+  await expect(welcome.locator("#clonePanel")).toBeVisible();
+  await expect.poll(() => existsSync(folder)).toBe(true);
+
+  await window.locator(`#tabStrip .tab[data-tab-id="${cloning.id}"] .tabClose`).click();
+
+  // Another new tab in its place, and the clone gone with the one it was in.
+  await expect
+    .poll(async () => (await stripTabs(window)).map(({ id, title }) => [id === cloning.id, title]))
+    .toEqual([[false, "New Tab"]]);
+  await expect.poll(() => existsSync(folder)).toBe(false);
+  await expect.poll(() => remote.connections()).toBe(0);
+
+  const logged = await closeAndReadLog();
+  expect(logged).toContain("clone: cancelled");
+  expect(logged).not.toContain("ERROR:");
+});
+
+test("with a Tab open, Clone Repository opens a new tab for it, which becomes the clone's Tab (#461)", async () => {
+  const { fixture, url, parent } = fileRemote();
   const opened = path.basename(fixture.path);
 
   const electronApp = await launch();
@@ -312,25 +374,27 @@ test("with a Tab open, Clone Repository brings the Welcome page forward and open
   expect(await menuEnabled(electronApp, CLONE_REPOSITORY)).toBe(true);
   await noteKeyboard(electronApp);
   await clickMenu(electronApp, CLONE_REPOSITORY);
-  // The keyboard goes from the Tab to the Welcome page brought forward.
-  await expect.poll(() => keyboardInWindowPage(electronApp)).toBe(true);
 
-  // The URL is asked on the Welcome page, in front — its own entries drawn
-  // under the prompt: no Tab focused, no view over it.
-  await expect(window.locator("#hostPrompt")).toBeVisible();
-  await expect(window.locator("#welcome .welcomeActions")).toBeVisible();
-  expect(await viewsInWindow(electronApp)).toBe(0);
-  expect((await stripTabs(window)).map(({ focused }) => focused)).toEqual([false]);
-  await typeUrl(window, url);
+  // The URL is asked in a new tab opened after the Tab, in front, its own
+  // entries drawn under the prompt; the keyboard goes there with it.
+  const welcome = await focusedNewTabPage(electronApp, 2);
+  const [, newTab] = await stripTabs(window);
+  expect(newTab).toMatchObject({ title: "New Tab", focused: true });
+  await expect.poll(() => keyboardInTab(electronApp, newTab.id)).toBe(true);
+  await expect(welcome.locator("#hostPrompt")).toBeVisible();
+  await expect(welcome.locator("#welcome .welcomeActions")).toBeVisible();
+  expect(await viewsInWindow(electronApp)).toBe(1);
+  await typeUrl(welcome, url);
 
-  // The clone in a Tab of its own after the one that was open, focused.
+  // The clone in the new tab's place, after the one that was open, focused.
   await expect
     .poll(async () => (await stripTabs(window)).map(({ title, focused }) => [title, focused]))
     .toEqual([
       [opened, false],
       ["project", true]
     ]);
-  const page = await focusedTabPage(electronApp, 2);
+  expect((await stripTabs(window))[1].id).toBe(newTab.id);
+  const page = await tabPage(electronApp, newTab.id);
   await expect(page.locator("#commitTable tr.commit")).toHaveCount(fixture.commits.length);
   expect(await viewsInWindow(electronApp)).toBe(1);
 
@@ -339,11 +403,11 @@ test("with a Tab open, Clone Repository brings the Welcome page forward and open
   expect(logged).not.toContain("ERROR:");
 });
 
-test("with a Tab in front, a credential the clone needs brings the Welcome page forward to ask it", async () => {
+test("with another Tab in front, the clone goes on in its new tab, marked on the strip while it asks, and asks there once focused", async () => {
   const fixture = makeFixtureRepo(env);
   cleanUp.push(fixture.path);
-  // Held: git waits on its first request until the user has gone back to
-  // the Tab.
+  // Held: git waits on its first request until the user has gone to the
+  // other Tab.
   const remote: UnauthorizedRemote = await startUnauthorizedRemote({ hold: true });
   servers.push(remote);
   const parent = path.join(scratch, "clones");
@@ -353,59 +417,55 @@ test("with a Tab in front, a credential the clone needs brings the Welcome page 
   const electronApp = await launch();
   const window = await windowPage(electronApp);
   await launchAgainWith(fixture.path);
-  await expect
-    .poll(async () => (await stripTabs(window)).map(({ focused }) => focused))
-    .toEqual([true]);
-  await answerFolderDialog(electronApp, parent);
-  await answerMessageBoxes(electronApp);
-  expect(await menuEnabled(electronApp, CLONE_REPOSITORY)).toBe(true);
-  await clickMenu(electronApp, CLONE_REPOSITORY);
-  await typeUrl(window, remote.url);
-
-  // The clone's entry on the strip, after the Tab, with no close button.
-  const cloneTab = window.locator("#tabStrip .cloneTab");
-  await expect(cloneTab).toHaveText(`Cloning ${remote.url}`);
-  await expect(cloneTab.locator(".tabClose")).toHaveCount(0);
-  const tab = window.locator("#tabStrip .tab[data-tab-id]");
-  const panel = window.locator("#clonePanel");
-
-  // Clicking the Tab brings it forward; the clone goes on, its entry stays.
-  await tab.click();
-  await expect.poll(() => viewsInWindow(electronApp)).toBe(1);
-  await expect(cloneTab).toBeVisible();
-  await expect(cloneTab).not.toHaveClass(/focused/);
-  // Clicking the clone's entry brings the Welcome page and its panel back.
-  await cloneTab.click();
-  await expect.poll(() => viewsInWindow(electronApp)).toBe(0);
-  await expect(panel).toBeVisible();
-  await expect(window.locator("#tabStrip .tab[data-tab-id].focused")).toHaveCount(0);
-  // Back to the Tab, and only then does git get its 401.
-  await tab.click();
-  await expect.poll(() => viewsInWindow(electronApp)).toBe(1);
-  remote.release();
-
-  // The Username prompt, git's whole prompt (#445), brings the Welcome page
-  // forward over the Tab.
-  const input = window.locator("#hostPromptInput");
-  await expect(input).toHaveAttribute("placeholder", /^Username for '/);
-  await expect(window.locator("#hostPrompt")).toBeVisible();
-  await expect(panel).toBeVisible();
-  await expect.poll(() => viewsInWindow(electronApp)).toBe(0);
-  await expect(cloneTab).toHaveClass(/focused/);
-  await expect(window.locator("#tabStrip .tab[data-tab-id].focused")).toHaveCount(0);
-  await window.keyboard.type("alice");
-  await window.keyboard.press("Enter");
-  await expect(input).toHaveAttribute("placeholder", /^Password for '/);
-  await window.keyboard.type("s3cret");
-  await window.keyboard.press("Enter");
-
-  // Turned away, nothing opens, and the Tab is in front again.
-  await expect.poll(() => messageBoxes(electronApp)).toHaveLength(1);
-  await expect(cloneTab).toHaveCount(0);
+  // The repository's Tab, in place of the new tab the window started on —
+  // not that new tab, which a Clone started in it would keep (#501).
   await expect
     .poll(async () => (await stripTabs(window)).map(({ title, focused }) => [title, focused]))
     .toEqual([[opened, true]]);
+  await answerFolderDialog(electronApp, parent);
+  await answerMessageBoxes(electronApp);
+  await clickMenu(electronApp, CLONE_REPOSITORY);
+  const welcome = await focusedNewTabPage(electronApp, 2);
+  const [repoTab, newTab] = await stripTabs(window);
+  await typeUrl(welcome, remote.url);
+  const panel = welcome.locator("#clonePanel");
+  await expect(panel).toBeVisible();
+
+  // The other Tab brought forward; the clone goes on behind it.
+  const repoEntry = window.locator(`#tabStrip .tab[data-tab-id="${repoTab.id}"]`);
+  const newEntry = window.locator(`#tabStrip .tab[data-tab-id="${newTab.id}"]`);
+  await repoEntry.click();
+  await expect(repoEntry).toHaveClass(/focused/);
+  await expect(newEntry.locator(".tabAsking")).toHaveCount(0);
+  remote.release();
+
+  // git's Username prompt (#445), asked in the new tab behind: the strip
+  // marks it, and the Tab in front stays in front.
+  await expect(newEntry.locator(".tabAsking")).toHaveCount(1);
+  await expect(repoEntry).toHaveClass(/focused/);
   expect(await viewsInWindow(electronApp)).toBe(1);
+  const input = welcome.locator("#hostPromptInput");
+  await expect(input).toHaveAttribute("placeholder", /^Username for '/);
+
+  // Focusing the new tab shows the question, over its clone.
+  await newEntry.click();
+  await expect(newEntry).toHaveClass(/focused/);
+  await expect(newEntry.locator(".tabAsking")).toHaveCount(0);
+  await expect(welcome.locator("#hostPrompt")).toBeVisible();
+  await expect(panel).toBeVisible();
+  await welcome.keyboard.type("alice");
+  await welcome.keyboard.press("Enter");
+  await expect(input).toHaveAttribute("placeholder", /^Password for '/);
+  await welcome.keyboard.type("s3cret");
+  await welcome.keyboard.press("Enter");
+
+  // Turned away, nothing opens: the new tab stays, empty again.
+  await expect.poll(() => messageBoxes(electronApp)).toHaveLength(1);
+  await expect(panel).toBeHidden();
+  expect((await stripTabs(window)).map(({ title, focused }) => [title, focused])).toEqual([
+    [opened, false],
+    ["New Tab", true]
+  ]);
   expect(existsSync(path.join(parent, "repo"))).toBe(false);
 
   const logged = await closeAndReadLog();

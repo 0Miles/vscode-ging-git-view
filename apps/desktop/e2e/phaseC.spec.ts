@@ -27,7 +27,7 @@ import {
   standInTerminals,
   terminalsStarted
 } from "./mainProcess";
-import { focusedTabPage, stripTabs, windowPage } from "./tabPages";
+import { focusedNewTabPage, focusedTabPage, stripTabs, windowPage } from "./tabPages";
 
 // Phase C's acceptance walk (#401, epic #291): "someone without VS Code can
 // open, clone and init repositories, see the graph, perform the graph's
@@ -210,23 +210,25 @@ test("phase C: open, clone and init repositories, act on the graph through a rem
   const window = await windowPage(electronApp);
   if (terminalRecord === null) await standInTerminals(electronApp);
 
-  await step("someone without VS Code starts the app: the Welcome page", async () => {
-    await expect(window.locator("#welcome .welcomeActions")).toBeVisible();
-    await expect(window.locator("#tabStrip")).toBeHidden();
+  let welcome!: Page;
+  await step("someone without VS Code starts the app: the Welcome page, in a new tab", async () => {
+    welcome = await focusedNewTabPage(electronApp);
+    await expect(welcome.locator("#welcome .welcomeActions")).toBeVisible();
+    expect((await stripTabs(window)).map(({ title }) => title)).toEqual(["New Tab"]);
   });
 
   let project!: Page;
   await step("clone a repository, its remote asking for credentials", async () => {
     await answerFolderDialog(electronApp, clones);
-    await window.getByRole("button", { name: "Clone Repository..." }).click();
-    await expect(window.locator("#hostPromptInput")).toBeFocused();
-    await window.keyboard.type(remote!.url);
-    await window.keyboard.press("Enter");
-    // There is no Tab yet: git's askpass asks on the Welcome page.
-    await expect(window.locator("#clonePanel")).toBeVisible();
-    await answerCredentials(window);
-    // git's own clone, then the Tab it is opened in.
-    await expect(window.locator("#tabStrip .tab")).toHaveCount(1, GIT_WORK);
+    await welcome.getByRole("button", { name: "Clone Repository..." }).click();
+    await expect(welcome.locator("#hostPromptInput")).toBeFocused();
+    await welcome.keyboard.type(remote!.url);
+    await welcome.keyboard.press("Enter");
+    // git's askpass asks in the new tab the clone was started in.
+    await expect(welcome.locator("#clonePanel")).toBeVisible();
+    await answerCredentials(welcome);
+    // git's own clone, then the new tab becoming its Tab.
+    await expect(window.locator("#tabStrip .tab:not(.newTab)")).toHaveCount(1, GIT_WORK);
     project = await focusedTabPage(electronApp);
     expect((await stripTabs(window)).map(({ title }) => title)).toEqual(["project"]);
     expect(
@@ -285,8 +287,7 @@ test("phase C: open, clone and init repositories, act on the graph through a rem
     const fresh = await focusedTabPage(electronApp, 3);
     await expect(fresh.locator("#repoTitleName")).toHaveText("new-project");
 
-    // With a Tab open, Clone is offered too: the Welcome page it is asked
-    // and shown on is brought forward over the Tabs for it (#461).
+    // With a Tab open, Clone is offered too: in a new tab of its own (#501).
     expect(await menuEnabled(electronApp, "ging.cloneRepository")).toBe(true);
   });
 

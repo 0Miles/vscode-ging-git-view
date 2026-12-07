@@ -14,14 +14,14 @@ import {
   standInTerminals,
   terminalsStarted
 } from "./mainProcess";
-import { focusedTabPage, windowPage } from "./tabPages";
+import { focusedNewTabPage, focusedTabPage, windowPage } from "./tabPages";
 
 // The application menu, the desktop host's entry to core's command services
 // (#396). Each entry is triggered as the E2E can — `getMenuItemById(id).click()`
 // in the main process, which hands the click no window and does not check
 // `enabled`, so `enabled` is read beside it — and what it did is read where
-// the product shows it: the focused Tab's page, the Welcome page, a window of
-// its own, a system dialog answered in its place (ADR-0032). Accelerators are
+// the product shows it: the focused Tab's page, a new tab's Welcome page, a
+// window of its own, a system dialog answered in its place (ADR-0032). Accelerators are
 // the template's, held by appMenu.test.ts.
 
 /** The graph's entries: none has anything to run on without a graph. */
@@ -187,9 +187,9 @@ test("Open in Terminal starts the system's terminal in the focused Tab's reposit
   expect(await closeAndReadLog()).not.toMatch(/ERROR:/);
 });
 
-test("with no Tab, the graph's entries are not offered, and Set Git User Details asks on the Welcome page", async () => {
+test("with a new tab in front, the graph's entries are not offered, and Set Git User Details asks on its Welcome page", async () => {
   const electronApp = await launch();
-  const window = await windowPage(electronApp);
+  const window = await focusedNewTabPage(electronApp);
   await expect(window.locator("#welcome")).toBeVisible();
   const askedBoxes = await answerMessageBoxes(electronApp);
 
@@ -227,7 +227,7 @@ test("with a Tab whose folder has gone in front, nothing that asks is offered, a
   rmSync(repo.path, { recursive: true, force: true });
 
   // Brought back saying why it shows no graph: no instance to run a command,
-  // no listener to ask on, and the Welcome page under it out of sight.
+  // no listener to ask on.
   electronApp = await launch();
   const page = await focusedTabPage(electronApp);
   await expect(page.locator("p")).toContainText("not a Git repository");

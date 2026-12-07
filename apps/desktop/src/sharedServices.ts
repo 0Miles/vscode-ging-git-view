@@ -119,7 +119,10 @@ export function createSharedServices({
   const config = createDesktopConfig(settings);
   const storage = openDesktopStorage(userDataPath, { onError: logger.logError });
   const extensionState = new ExtensionState(storage);
-  const repoSource = createDesktopRepoSource(extensionState, { gitPath: desktopGitPath });
+  const repoSource = createDesktopRepoSource(extensionState, {
+    gitPath: desktopGitPath,
+    log: logger.log
+  });
 
   const avatarManager = new AvatarManager(
     { gitPath: desktopGitPath, gitLabToken: config.gitLabToken },

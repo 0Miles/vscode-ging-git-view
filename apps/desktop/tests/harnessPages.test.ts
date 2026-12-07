@@ -51,15 +51,21 @@ function bodyMarkup(html: string): string {
   return html.slice(body, html.indexOf("<script", body));
 }
 
-const pages: Record<"graph" | "settings" | "window", string> = {
+const pages: Record<"graph" | "settings" | "window" | "welcome", string> = {
   graph: "",
   settings: "",
-  window: ""
+  window: "",
+  welcome: ""
 };
 
 beforeAll(() => {
-  const written = { graph: "desktop", settings: "desktop-settings", window: "desktop-window" };
-  for (const page of ["graph", "settings", "window"] as const) {
+  const written = {
+    graph: "desktop",
+    settings: "desktop-settings",
+    window: "desktop-window",
+    welcome: "desktop-welcome"
+  };
+  for (const page of ["graph", "settings", "window", "welcome"] as const) {
     execFileSync(process.execPath, [
       HARNESS,
       "--entry=desktop",
@@ -120,5 +126,9 @@ describe("the webview harness's desktop pages", () => {
 
   it("writes the window's page as buildDesktopPage does", () => {
     expect(pages.window).toBe(expectedPage({ window: true }));
+  });
+
+  it("writes a new tab's Welcome page as buildDesktopPage does (#501)", () => {
+    expect(pages.welcome).toBe(expectedPage({ welcome: true }));
   });
 });
