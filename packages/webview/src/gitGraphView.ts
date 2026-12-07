@@ -45,6 +45,14 @@ import type { LocalizedStrings } from "@ging/webview/webviewL10n";
 import { BatchRun, type BatchRunCommand, type BatchRunOptions } from "./batchRun";
 import { defaultCheckedRefs, groupToggleState, mergeCheckedRefs } from "./branchCleanup";
 import { attachBranchDrag, type BranchDrop } from "./branchDrag";
+import {
+  applySelectionGesture,
+  emptySelection,
+  selectionGesture,
+  selectionView,
+  selectOnly,
+  type SelectionRows
+} from "./commitSelection";
 import { applyDialogMemory, extractDialogMemory } from "./dialogMemory";
 import { createErrorReporter } from "./errorReporting";
 import { buildFindMatches, planFindLoad, resolveFindCurrent, type FindMatch } from "./find";
@@ -289,7 +297,7 @@ function serializeExpandedCommit(
   expandedCommit: ExpandedCommit | null
 ): SerializedExpandedCommit | null {
   if (expandedCommit === null) return null;
-  const { srcElem: _src, compareWithSrcElem: _cmp, fileTree, ...rest } = expandedCommit;
+  const { srcElem: _src, fileTree, ...rest } = expandedCommit;
   return { ...rest, fileTree: fileTree !== null ? serializeGitFileTree(fileTree) : null };
 }
 
@@ -300,11 +308,27 @@ function deserializeExpandedCommit(
   expandedCommit: SerializedExpandedCommit | null
 ): ExpandedCommit | null {
   if (!expandedCommit) return null;
+  // A state saved before the selection was a set (#552) carries the compared
+  // commit's hash; the selection holds it now (see restoreSelection).
+  const { compareWithHash: _with, ...rest } = expandedCommit;
+  return { ...rest, srcElem: null, fileTree: deserializeGitFileTree(expandedCommit.fileTree) };
+}
+
+/** The selection a saved state restores to. A state saved before the
+ *  selection was a set (#552) has none, and restores to the commits its Commit
+ *  Details View showed: the expanded one, plus the one CTRL-compared with it,
+ *  with the expanded one as anchor and main row — so the panel comes back
+ *  under the same row. Rows that cannot be selected, or are no longer loaded,
+ *  drop out when the table is drawn. */
+function restoreSelection(state: WebViewState): CommitSelection {
+  if (state.selection !== undefined) return state.selection;
+  const saved = state.expandedCommit;
+  if (!saved) return emptySelection();
+  const withHash = saved.compareWithHash ?? null;
   return {
-    ...expandedCommit,
-    srcElem: null,
-    compareWithSrcElem: null,
-    fileTree: deserializeGitFileTree(expandedCommit.fileTree)
+    hashes: withHash !== null ? [saved.hash, withHash] : [saved.hash],
+    anchor: saved.hash,
+    primary: saved.hash
   };
 }
 
@@ -591,6 +615,11 @@ class GitGraphView {
   private pendingScrollRestore: number | null = null;
   private showRemoteBranches: boolean = true;
   private expandedCommit: ExpandedCommit | null = null;
+  /** The commit selection (#552, ADR-0037). The Commit Details View is drawn
+   *  from it — {@link showSelection} — save for a stash's details, which open
+   *  with nothing selected. Its rows wear `commitDetailsOpen`, and no other row
+   *  does ({@link paintSelection}). */
+  private selection: CommitSelection = emptySelection();
   // The CDV identity already scrolled into view, so a redraw of the same view
   // does not scroll again. Null whenever no CDV is open.
   private cdvBroughtIntoView: string | null = null;
@@ -830,6 +859,7 @@ class GitGraphView {
         this.currentRepo = prevState.currentRepo;
         this.maxCommits = prevState.maxCommits;
         this.expandedCommit = deserializeExpandedCommit(prevState.expandedCommit);
+        this.selection = restoreSelection(prevState);
         this.avatars = prevState.avatars;
         // Restore remotes before rendering the saved commits: folding a remote
         // branch label into its local head needs the remote names to split
@@ -2335,6 +2365,7 @@ class GitGraphView {
       maxCommits: this.maxCommits,
       showRemoteBranches: this.showRemoteBranches,
       expandedCommit: serializeExpandedCommit(this.expandedCommit),
+      selection: this.selection,
       columnVisibility: this.columnVisibility,
       alwaysAcceptCheckoutCommit: this.alwaysAcceptCheckoutCommit
     });
@@ -2553,11 +2584,12 @@ class GitGraphView {
    *  - `renderTable`'s re-attach picks the row an inline Commit Details View is
    *    `insertAfter`'d onto, so a dialog row put the **panel inside the modal**,
    *    and set `expandedCommit.id` to the `NaN` a row with no `data-id` parses
-   *    to. The worst of them. It resolves *two* rows, and the second is the
-   *    easiest of all of these to overlook: the panel only ever goes after the
-   *    primary, so where the panel lands says nothing about where the compared
-   *    row came from — it shows instead in which row the comparison anchors
-   *    itself to, and it wants a test of its own for exactly that reason;
+   *    to. The worst of them. The selection's other rows are the easiest of
+   *    all of these to overlook: the panel goes after one row only, so where
+   *    it lands says nothing about where the rest came from — they show
+   *    instead in which rows wear the selection ({@link paintSelection}, a
+   *    sweep of `#commitTable` since #552), and that wants a test of its own
+   *    for exactly that reason;
    *  - {@link commitDetailsNavigateGraph} (by id) and the `commitBodyHash` chip
    *    both hand what they find to `loadCommitDetails`, which is the same wound
    *    one step earlier: it takes the row as the panel's new source;
@@ -2893,58 +2925,68 @@ class GitGraphView {
     this.renderFooter();
     const applyGraphColumnWidth = this.makeTableResizable();
 
-    if (this.expandedCommit !== null) {
+    if (this.expandedCommit === null) {
+      // No view, so nothing selected: the two go together.
+      this.selection = { ...this.selection, hashes: [] };
+    } else {
+      // The selection keeps only rows the graph still draws and may select; a
+      // state saved before stashes were kept out of it (#552) drops them here.
+      const rows = this.selectionRows();
+      this.selection = {
+        ...this.selection,
+        hashes: this.selection.hashes.filter(rows.selectable)
+      };
       // The graph's row, and this is the read the dialog's copy hurt most:
       // `elem` becomes the row an inline panel is `insertAfter`'d onto a few
       // lines down, so answering with a dialog row moved the Commit Details View
       // into the modal — and, the row carrying no `data-id`, set the expanded
       // commit's id to `NaN` on the way. See {@link graphRowByHash}.
-      const elem = this.graphRowByHash(this.expandedCommit.hash);
-      if (elem === null) {
+      const expanded = this.expandedCommit;
+      const elem = this.graphRowByHash(expanded.hash);
+      const view = selectionView(this.selection, rows);
+      const sameView =
+        view !== null &&
+        view.panel === expanded.hash &&
+        (view.compare?.from ?? null) === expanded.compareFromHash &&
+        (view.compare?.to ?? null) === expanded.compareToHash;
+      // A stash's details, which stand with nothing selected.
+      const stashView = view === null && elem !== null && !rows.selectable(expanded.hash);
+      if (elem !== null && (sameView || stashView)) {
+        expanded.id = parseInt(elem.dataset.id!);
+        expanded.srcElem = elem;
+        this.paintSelection();
+        this.saveState();
+        if (expanded.compareFromHash !== null && expanded.compareToHash !== null) {
+          if (expanded.compareFileChanges !== null && expanded.fileTree !== null) {
+            this.showCommitComparison(
+              expanded.compareFromHash,
+              expanded.compareToHash,
+              expanded.compareFileChanges,
+              expanded.fileTree
+            );
+          } else {
+            this.requestCdv();
+          }
+        } else if (expanded.commitDetails !== null && expanded.fileTree !== null) {
+          this.showCommitDetails(expanded.commitDetails, expanded.fileTree);
+        } else {
+          this.requestCdv();
+        }
+      } else if (view !== null) {
+        // Part of the selection left the loaded set, so the view it asks for
+        // is another one — a comparison whose other end went falls back to the
+        // main row's own details. Known gap in the "a redraw moves nothing"
+        // guarantee: that view is an opening, so it does scroll into view.
+        // Appending pages cannot reach it (nothing leaves the loaded set), but
+        // a soft refresh that drops a selected commit can.
+        this.showSelection();
+      } else {
         // The expanded commit is no longer loaded. An inline panel was already
         // discarded with the re-rendered table, but a docked panel lives in
         // <body> and must be removed explicitly.
         this.clearExpandedCommit();
-        this.saveState();
-      } else {
-        this.expandedCommit.id = parseInt(elem.dataset.id!);
-        this.expandedCommit.srcElem = elem;
-        if (this.expandedCommit.compareWithHash !== null) {
-          // Re-bind the compared commit's row too; if it scrolled out of
-          // the loaded set, fall back to the primary commit's own details.
-          // Known gap in the "a redraw moves nothing" guarantee: that fallback
-          // reopens a different CDV, so it does scroll into view. Appending
-          // pages cannot reach it (nothing leaves the loaded set), but a soft
-          // refresh that drops the compared commit can.
-          const compareElem = this.graphRowByHash(this.expandedCommit.compareWithHash);
-          this.expandedCommit.compareWithSrcElem = compareElem;
-          this.saveState();
-          if (compareElem === null) {
-            this.loadCommitDetails(elem);
-          } else if (
-            this.expandedCommit.compareFileChanges !== null &&
-            this.expandedCommit.fileTree !== null &&
-            this.expandedCommit.compareFromHash !== null &&
-            this.expandedCommit.compareToHash !== null
-          ) {
-            this.showCommitComparison(
-              this.expandedCommit.compareFromHash,
-              this.expandedCommit.compareToHash,
-              this.expandedCommit.compareFileChanges,
-              this.expandedCommit.fileTree
-            );
-          } else {
-            this.loadCommitComparison(compareElem);
-          }
-        } else {
-          this.saveState();
-          if (this.expandedCommit.commitDetails !== null && this.expandedCommit.fileTree !== null) {
-            this.showCommitDetails(this.expandedCommit.commitDetails, this.expandedCommit.fileTree);
-          } else {
-            this.loadCommitDetails(elem);
-          }
-        }
       }
+      this.saveState();
     }
     // All three restores run after the expanded commit has been re-bound to its
     // new row: the panel is by now either redrawn from cache, with file rows and
@@ -3515,29 +3557,36 @@ class GitGraphView {
     // hash but no id — `loadCommitDetails` parsed `NaN` for one, asked the host
     // for a commit the graph had never loaded, and closed the panel standing
     // behind the dialog before it did (#144).
+    //
+    // A click changes the selection by the modifiers held — click, CTRL/CMD,
+    // Shift, CTRL/CMD + Shift — and the Commit Details View follows it (#552,
+    // ADR-0037; the gestures themselves are in `commitSelection.ts`).
     this.addGraphListenerToClass("commit", "click", (e: Event) => {
-      const mouseEvent = e as MouseEvent;
-      let sourceElem = <HTMLElement>(<Element>e.target).closest(".commit")!;
+      const sourceElem = <HTMLElement>(<Element>e.target).closest(".commit")!;
       const hash = sourceElem.dataset.hash!;
-      if (
-        (mouseEvent.ctrlKey || mouseEvent.metaKey) &&
-        this.expandedCommit !== null &&
-        this.expandedCommit.hash !== hash
-      ) {
-        // CTRL/CMD-click a second commit to compare it with the expanded one;
-        // clicking the already-compared commit again toggles back to details.
-        if (this.expandedCommit.compareWithHash === hash) {
-          this.hideCommitComparison();
+      const gesture = selectionGesture(e as MouseEvent);
+      const rows = this.selectionRows();
+      if (gesture === "click" && !rows.selectable(hash)) {
+        // A stash is never selected, but a click still opens its details, and
+        // a second click closes them, as it always did (ruling 3 of #552).
+        if (this.expandedCommit !== null && this.expandedCommit.hash === hash) {
+          this.hideCommitDetails();
         } else {
-          this.loadCommitComparison(sourceElem);
+          this.loadCommitDetails(sourceElem);
         }
-      } else if (this.expandedCommit !== null && this.expandedCommit.hash === hash) {
-        // Clicking the anchored (primary) row again closes the view, whether a
-        // single-commit details or a comparison is open.
-        this.hideCommitDetails();
-      } else {
-        this.loadCommitDetails(sourceElem);
+        return;
       }
+      // CTRL/CMD on a stash changes nothing at all — not the selection, and so
+      // not a stash's details standing open either (ruling 3 of #552).
+      if (gesture === "toggle" && !rows.selectable(hash)) return;
+      this.selection = applySelectionGesture(this.selection, gesture, hash, rows);
+      this.showSelection();
+      this.saveState();
+    });
+    // Shift + click extends the selection, so the browser must not extend its
+    // text selection over the rows in between as well.
+    this.addGraphListenerToClass("commit", "mousedown", (e: Event) => {
+      if ((e as MouseEvent).shiftKey) e.preventDefault();
     });
     this.addGraphContextMenuListener("unsavedChanges", (e: Event) => {
       e.stopPropagation();
@@ -6289,43 +6338,165 @@ class GitGraphView {
   }
 
   /* Commit Details */
+  /** Select `sourceElem`'s commit alone and open its details — what a click
+   *  does, and what every other way of moving the view onto one commit does
+   *  too (the arrow keys, Find, a locate, a hash link in a commit body). A
+   *  stash opens its details with nothing selected (ruling 3 of #552). */
   private loadCommitDetails(sourceElem: HTMLElement) {
+    const rows = this.selectionRows();
+    this.selection = selectOnly(sourceElem.dataset.hash!, rows);
+    if (this.selection.hashes.length === 0) {
+      this.openCdv(sourceElem, null);
+    } else {
+      this.showSelection();
+    }
+    this.saveState();
+  }
+
+  /** The loaded rows in screen order, and which of them may be selected:
+   *  commit rows, not the uncommitted-changes row and not a stash. */
+  private selectionRows(): SelectionRows {
+    return {
+      order: this.commits.map((commit) => commit.hash),
+      selectable: (hash) => {
+        const index = this.commitLookup[hash];
+        return (
+          hash !== "*" &&
+          index !== undefined &&
+          !this.commits[index].refs.some((ref) => ref.type === "stash")
+        );
+      }
+    };
+  }
+
+  /** Mark the selection on the graph: every selected row wears
+   *  `commitDetailsOpen` and no other row does (ruling 2 of #552), so that one
+   *  class is both what the user sees and what a test reads. A stash's row,
+   *  open but never selected, wears `stashDetailsOpen` instead, which looks the
+   *  same. */
+  private paintSelection() {
+    const selected = new Set(this.selection.hashes);
+    const stash =
+      this.expandedCommit !== null && selected.size === 0 ? this.expandedCommit.hash : null;
+    this.tableElem.querySelectorAll<HTMLElement>("tr.commit").forEach((row) => {
+      row.classList.toggle("commitDetailsOpen", selected.has(row.dataset.hash!));
+      row.classList.toggle("stashDetailsOpen", row.dataset.hash === stash);
+    });
+  }
+
+  /** Bring the Commit Details View in line with the selection: closed for none,
+   *  one commit's details for one, and the comparison of the bottommost with
+   *  the topmost for more — hung under the main row while it is selected, and
+   *  under the topmost selected row once it is not ({@link selectionView}).
+   *  A view already showing what the selection asks for is left alone, so
+   *  CTRL-clicking a row between the two ends asks the host nothing. */
+  private showSelection() {
+    const view = selectionView(this.selection, this.selectionRows());
+    if (view === null) {
+      this.hideCommitDetails();
+      this.paintSelection();
+      return;
+    }
+    const row = this.graphRowByHash(view.panel);
+    if (row === null) return;
+    const from = view.compare?.from ?? null;
+    const to = view.compare?.to ?? null;
+    const expanded = this.expandedCommit;
+    const sameContent =
+      expanded !== null &&
+      expanded.compareFromHash === from &&
+      expanded.compareToHash === to &&
+      (from !== null || expanded.hash === view.panel);
+    if (expanded !== null && sameContent) {
+      const moved = expanded.hash !== view.panel;
+      expanded.id = parseInt(row.dataset.id!);
+      expanded.hash = view.panel;
+      expanded.srcElem = row;
+      this.paintSelection();
+      if (!moved) return;
+      // The same comparison, under another row: the main row left the
+      // selection. Redrawn from what is already here when it has arrived;
+      // otherwise the panel goes, and comes back under the new row with it.
+      if (expanded.compareFileChanges !== null && expanded.fileTree !== null) {
+        this.showCommitComparison(from!, to!, expanded.compareFileChanges, expanded.fileTree);
+      } else {
+        document.getElementById("commitDetails")?.remove();
+        this.renderGraph();
+      }
+      return;
+    }
+    if (expanded !== null && expanded.hash === view.panel && view.compare !== null) {
+      // The panel stays under its row and is asked for another comparison;
+      // what it shows now stays up until that arrives.
+      expanded.id = parseInt(row.dataset.id!);
+      expanded.srcElem = row;
+      expanded.compareFromHash = view.compare.from;
+      expanded.compareToHash = view.compare.to;
+      expanded.compareFileChanges = null;
+      expanded.fileTree = null;
+      this.paintSelection();
+      this.requestCdv();
+      return;
+    }
+    this.openCdv(row, view.compare);
+  }
+
+  /** Open a Commit Details View under `row`: one commit's details, or the
+   *  comparison `compare` names. Whatever view was open goes first. */
+  private openCdv(row: HTMLElement, compare: { from: string; to: string } | null) {
     // A docked panel is coming straight back, so the space it takes stays
     // reserved until it does — see `clearExpandedCommit`.
     this.hideCommitDetails(true);
     this.expandedCommit = {
-      id: parseInt(sourceElem.dataset.id!),
-      hash: sourceElem.dataset.hash!,
-      srcElem: sourceElem,
+      id: parseInt(row.dataset.id!),
+      hash: row.dataset.hash!,
+      srcElem: row,
       commitDetails: null,
       fileTree: null,
-      compareWithHash: null,
-      compareWithSrcElem: null,
-      compareFromHash: null,
-      compareToHash: null,
+      compareFromHash: compare?.from ?? null,
+      compareToHash: compare?.to ?? null,
       compareFileChanges: null
     };
+    this.paintSelection();
     this.saveState();
-    const idx = this.commitLookup[sourceElem.dataset.hash!];
+    this.requestCdv();
+  }
+
+  /** Ask the host for what the open view shows: the comparison, or the one
+   *  commit's details. */
+  private requestCdv() {
+    const expanded = this.expandedCommit;
+    if (expanded === null) return;
+    if (expanded.compareFromHash !== null && expanded.compareToHash !== null) {
+      sendMessage({
+        command: "compareCommits",
+        repo: this.currentRepo!,
+        fromHash: expanded.compareFromHash,
+        toHash: expanded.compareToHash
+      });
+      return;
+    }
+    const idx = this.commitLookup[expanded.hash];
     const isStash = idx !== undefined && this.commits[idx].refs.some((r) => r.type === "stash");
     sendMessage({
       command: "commitDetails",
       repo: this.currentRepo!,
-      commitHash: sourceElem.dataset.hash!,
+      commitHash: expanded.hash,
       isStash
     });
   }
-  /** What the open CDV is showing: the expanded commit, plus the commit it is
-   *  being compared with. Two renders sharing an identity are the same view
-   *  drawn twice, which is what {@link renderCommitDetailsPanel} uses to tell
-   *  a redraw from an opening.
+  /** What the open CDV is showing: the row it hangs under, plus the two ends of
+   *  the comparison when there is one. Two renders sharing an identity are the
+   *  same view drawn twice, which is what {@link renderCommitDetailsPanel} uses
+   *  to tell a redraw from an opening.
    *
    *  A redraw that cannot keep the same identity is an opening by definition,
-   *  and does scroll: see renderTable's fallback for a compared commit that
+   *  and does scroll: see renderTable's fallback for a selected commit that
    *  left the loaded set. */
   private cdvIdentity(): string | null {
     if (this.expandedCommit === null) return null;
-    return this.expandedCommit.hash + "|" + (this.expandedCommit.compareWithHash ?? "");
+    const { hash, compareFromHash, compareToHash } = this.expandedCommit;
+    return hash + "|" + (compareFromHash ?? "") + "|" + (compareToHash ?? "");
   }
   /** The host could not load the expanded commit's details: close the view.
    *  If Find, or a locate, was leaving the centring of its row to this view's
@@ -6348,18 +6519,22 @@ class GitGraphView {
   }
 
   /** Tear down the Commit Details View DOM — an inline `<tr>` or a docked
-   *  `<body>`-level panel — clear both rows' highlights and the
+   *  `<body>`-level panel — clear the selection and its highlights and the
    *  `cdvDocked` body class, and reset the expanded-commit state. Every place
    *  that drops the expanded commit must go through this so a docked panel
    *  (which is NOT inside the re-rendered table) can never be orphaned.
    *
-   *  `anotherOpening` keeps `cdvDocked`, for a view about to be replaced by
-   *  another one (#256). The class is the page's bottom padding: dropped for
-   *  the round trip, the page is a panel's height shorter, and a user scrolled
-   *  to the bottom is clamped up by it — at once, too, since `renderGraph`
-   *  reads layout straight after — and pushed back when the panel arrives.
-   *  Whatever closes the view for good instead, an unanswerable request
-   *  included, comes through here without it and takes the class away. */
+   *  The selection goes with the view (#552): a selection with no view would
+   *  leave rows highlighted that nothing acts on. Its anchor and main row stay,
+   *  so a Shift + click after closing still ranges from where the user was.
+   *
+   *  `anotherOpening` keeps `cdvDocked`, and the selection, for a view about to
+   *  be replaced by another one (#256). The class is the page's bottom padding:
+   *  dropped for the round trip, the page is a panel's height shorter, and a
+   *  user scrolled to the bottom is clamped up by it — at once, too, since
+   *  `renderGraph` reads layout straight after — and pushed back when the panel
+   *  arrives. Whatever closes the view for good instead, an unanswerable
+   *  request included, comes through here without it and takes the class away. */
   private clearExpandedCommit(anotherOpening = false) {
     const panel = document.getElementById("commitDetails");
     if (panel !== null) panel.remove();
@@ -6367,14 +6542,12 @@ class GitGraphView {
     this.cdvBroughtIntoView = null;
     this.cdvFileTabStopMemory = null;
     this.centreOwedToDetails = null;
-    if (this.expandedCommit !== null) {
-      if (this.expandedCommit.srcElem !== null)
-        this.expandedCommit.srcElem.classList.remove("commitDetailsOpen");
-      if (this.expandedCommit.compareWithSrcElem !== null)
-        this.expandedCommit.compareWithSrcElem.classList.remove("commitDetailsOpen");
+    if (!anotherOpening) {
+      document.body.classList.remove("cdvDocked");
+      this.selection = { ...this.selection, hashes: [] };
     }
-    if (!anotherOpening) document.body.classList.remove("cdvDocked");
     this.expandedCommit = null;
+    this.paintSelection();
   }
 
   /** Whether the Commit Details View docks to the bottom of the window rather
@@ -6387,65 +6560,25 @@ class GitGraphView {
    *  commit while comparing, otherwise the expanded commit. */
   private get cdvHash(): string {
     if (this.expandedCommit === null) return "";
-    return this.expandedCommit.compareWithHash !== null &&
-      this.expandedCommit.compareToHash !== null
-      ? this.expandedCommit.compareToHash
-      : this.expandedCommit.hash;
+    return this.expandedCommit.compareToHash ?? this.expandedCommit.hash;
   }
 
-  /** The base revision for view-diff while comparing two commits;
-   *  undefined for a single-commit view (diffs against the commit's parent). */
+  /** The base revision for view-diff while comparing commits; undefined for a
+   *  single-commit view (diffs against the commit's parent). */
   private get cdvFromHash(): string | undefined {
-    return this.expandedCommit !== null &&
-      this.expandedCommit.compareWithHash !== null &&
-      this.expandedCommit.compareFromHash !== null
-      ? this.expandedCommit.compareFromHash
-      : undefined;
+    return this.expandedCommit?.compareFromHash ?? undefined;
   }
 
-  /** CTRL/CMD-click a second commit while details are open to compare the two
-   * . The older commit (further down the list = larger row id) becomes the
-   *  "from"; requests the diff between them from the backend. */
-  private loadCommitComparison(compareElem: HTMLElement) {
-    if (this.expandedCommit === null || this.expandedCommit.srcElem === null) return;
-    const compareHash = compareElem.dataset.hash!;
-    // Drop a previously-compared row's highlight before switching targets.
-    if (
-      this.expandedCommit.compareWithSrcElem !== null &&
-      this.expandedCommit.compareWithSrcElem !== compareElem
-    ) {
-      this.expandedCommit.compareWithSrcElem.classList.remove("commitDetailsOpen");
-    }
-    const compareId = parseInt(compareElem.dataset.id!);
-    const fromHash = this.expandedCommit.id > compareId ? this.expandedCommit.hash : compareHash;
-    const toHash = this.expandedCommit.id > compareId ? compareHash : this.expandedCommit.hash;
-    this.expandedCommit.compareWithHash = compareHash;
-    this.expandedCommit.compareWithSrcElem = compareElem;
-    this.expandedCommit.compareFromHash = fromHash;
-    this.expandedCommit.compareToHash = toHash;
-    this.expandedCommit.compareFileChanges = null;
-    this.expandedCommit.fileTree = null;
-    compareElem.classList.add("commitDetailsOpen");
-    this.saveState();
-    sendMessage({ command: "compareCommits", repo: this.currentRepo!, fromHash, toHash });
-  }
-
-  /** The two commits a CTRL-click comparison has selected — the anchored row
-   *  and the one compared against it — or null while the Commit Details View is
-   *  showing a single commit. Unordered: the pair is whatever was clicked, and
-   *  each caller resolves the order its own operation needs. */
+  /** The two commits the comparison is between — the bottommost and topmost
+   *  selected — or null while the Commit Details View is showing a single
+   *  commit, or none. With two commits selected these are the two that were
+   *  CTRL-clicked. Unordered as far as callers go: each resolves the order its
+   *  own operation needs. */
   private comparedCommitPair(): [string, string] | null {
     const expanded = this.expandedCommit;
-    if (expanded === null || expanded.compareWithHash === null) return null;
-    return [expanded.hash, expanded.compareWithHash];
-  }
-
-  /** Close the comparison and fall back to the expanded commit's own details
-   * . `loadCommitDetails` resets the expanded-commit state (and clears the
-   *  compared row's highlight via `hideCommitDetails`) before re-requesting. */
-  private hideCommitComparison() {
-    if (this.expandedCommit === null || this.expandedCommit.srcElem === null) return;
-    this.loadCommitDetails(this.expandedCommit.srcElem);
+    if (expanded === null || expanded.compareFromHash === null || expanded.compareToHash === null)
+      return null;
+    return [expanded.compareToHash, expanded.compareFromHash];
   }
 
   /* Find Widget */
@@ -7472,7 +7605,9 @@ class GitGraphView {
     if (
       this.expandedCommit === null ||
       this.expandedCommit.srcElem === null ||
-      this.expandedCommit.hash !== commitDetails.hash
+      this.expandedCommit.hash !== commitDetails.hash ||
+      // A late answer for a view that has since become a comparison.
+      this.expandedCommit.compareFromHash !== null
     )
       return;
     let elem = document.getElementById("commitDetails");
@@ -7481,7 +7616,7 @@ class GitGraphView {
     if (this.config.fileTreeCompactFolders) compactGitFileTree(fileTree);
     this.expandedCommit.commitDetails = commitDetails;
     this.expandedCommit.fileTree = fileTree;
-    this.expandedCommit.srcElem.classList.add("commitDetailsOpen");
+    this.paintSelection();
     this.saveState();
 
     this.renderCommitDetailsPanel(
@@ -7602,7 +7737,6 @@ class GitGraphView {
     if (
       this.expandedCommit === null ||
       this.expandedCommit.srcElem === null ||
-      this.expandedCommit.compareWithHash === null ||
       this.expandedCommit.compareFromHash === null ||
       this.expandedCommit.compareToHash === null ||
       // Ignore a stale response that no longer matches the open comparison.
@@ -7616,9 +7750,7 @@ class GitGraphView {
     if (this.config.fileTreeCompactFolders) compactGitFileTree(fileTree);
     this.expandedCommit.compareFileChanges = fileChanges;
     this.expandedCommit.fileTree = fileTree;
-    this.expandedCommit.srcElem.classList.add("commitDetailsOpen");
-    if (this.expandedCommit.compareWithSrcElem !== null)
-      this.expandedCommit.compareWithSrcElem.classList.add("commitDetailsOpen");
+    this.paintSelection();
     this.saveState();
 
     const html = l10n.comparingCommits

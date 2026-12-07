@@ -336,10 +336,12 @@ describe("the Commit Details View file list's tab stop across a redraw", () => {
       fileRow("CHANGELOG.md").focus();
       graphRow("bbb222").focus();
 
+      // CTRL adds ccc333 to the selection (#552), so the comparison now runs
+      // from it, the bottommost, to aaa111, the topmost.
       receive({
         command: "compareCommits",
         fromHash: "ccc333",
-        toHash: "bbb222",
+        toHash: "aaa111",
         fileChanges: ["src/z.ts", "CHANGELOG.md"].map(change)
       });
       expect(fileRows().map((f) => filePathOf(f))).toEqual(["src/z.ts", "CHANGELOG.md"]);

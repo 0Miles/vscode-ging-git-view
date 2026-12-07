@@ -232,6 +232,7 @@ code {
 #commitTable tr.commit.contextMenuActive td,
 #commitTable tr.commit.dialogActive td,
 #commitTable tr.commit.commitDetailsOpen td,
+#commitTable tr.commit.stashDetailsOpen td,
 .commitList tr.commit:hover td,
 .commitList tr.commit.commitDetailsOpen td {
   background-color: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.15));
@@ -391,8 +392,10 @@ body.cdvDocked #commitTable .gitRef {
 /* The row whose Commit Details View is open is the selected row: use the shared
    selection colours. Hovering it keeps the selection colour (as native lists
    do) — this rule wins over the shared hover rule above because it comes later
-   at equal specificity. */
-#commitTable tr.commit.commitDetailsOpen td {
+   at equal specificity. A stash's row is open without being selected (#552)
+   and wears its own class, drawn the same. */
+#commitTable tr.commit.commitDetailsOpen td,
+#commitTable tr.commit.stashDetailsOpen td {
   background-color: var(--ging-selected-background);
   color: var(--ging-selected-foreground);
 }
@@ -2165,7 +2168,7 @@ body.branchDragging * {
 
    Last in the file on purpose: these tie on specificity with the find-match
    outlines above, and a focused row must show its focus, not its match. */
-#commitTable tr.commit:focus-visible:not(.commitDetailsOpen) td,
+#commitTable tr.commit:focus-visible:not(.commitDetailsOpen):not(.stashDetailsOpen) td,
 #commitTable tr.unsavedChanges:focus-visible td,
 #commitTable #tableColHeaders:focus-visible th,
 #commitDetails .gitFile:focus-visible,
