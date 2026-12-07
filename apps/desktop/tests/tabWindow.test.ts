@@ -791,6 +791,61 @@ describe("new tabs", () => {
     ]);
   });
 
+  /** x's Tab, then a opened from a new tab and b from another, git held on
+   *  a while the user does `moveOn`; what the strip shows once both settle. */
+  async function moveOnWhileOpensWait(
+    moveOn: (window: ReturnType<ReturnType<typeof setUp>["session"]>["window"], x: number) => void
+  ) {
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const gate = { holding: false };
+    const { folder, session } = setUp(async (target) => {
+      if (gate.holding) await held;
+      return folderIdentity(target);
+    });
+    const [x, a, b] = [folder(), folder(), folder()];
+    const { window, shown } = session();
+    const tabX = await window.openRepo(x);
+
+    gate.holding = true;
+    // New Tab, Open Recent a from it: a's open waits on git.
+    const openingA = window.openRepo(a, { into: window.emptyNewTab().id });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // New Tab, Open Recent b from it: b's open waits its turn behind a's.
+    const openingB = window.openRepo(b, { into: window.emptyNewTab().id });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    moveOn(window, tabX.id);
+    answer();
+    await Promise.all([openingA, openingB]);
+    return { x, a, b, strip: shown() };
+  }
+
+  it("leave a new tab the user asked for in front while earlier opens waited on git (#502)", async () => {
+    const { x, a, b, strip } = await moveOnWhileOpensWait((window) => window.emptyNewTab());
+
+    // The user moved on to a third new tab, not a's or b's open.
+    expect(strip).toEqual([
+      { repo: x, page: "graph", focused: false },
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: false },
+      { repo: null, page: "new tab", focused: true }
+    ]);
+  });
+
+  it("leave the Tab the user went back to in front while earlier opens waited on git (#502)", async () => {
+    const { x, a, b, strip } = await moveOnWhileOpensWait((window, tabX) =>
+      window.tabs.focus(tabX)
+    );
+
+    expect(strip).toEqual([
+      { repo: x, page: "graph", focused: true },
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: false }
+    ]);
+  });
+
   it("open a repository in a Tab of its own when the new tab it was asked from has closed", async () => {
     const { folder, session } = setUp();
     const [a, b] = [folder(), folder()];
