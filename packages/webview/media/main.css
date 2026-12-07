@@ -630,6 +630,38 @@ svg.fileIcon {
 .gitFileRename {
   cursor: help;
 }
+/* The diff of a selection of commits (#553): a notice when there is none to
+   show, and the files that depend on unselected commits, each listing the
+   selected commits that changed it. */
+.cdvSelectionNotice {
+  margin: 8px 0 0;
+  opacity: 0.85;
+}
+.cdvSelectionConflicts {
+  margin: 12px 0 0 10px;
+}
+.cdvSelectionConflictsTitle {
+  font-weight: bold;
+  opacity: 0.85;
+}
+.cdvSelectionConflict {
+  color: var(--vscode-gitDecoration-conflictingResourceForeground);
+}
+.cdvSelectionConflictCommit {
+  font: inherit;
+  color: var(--vscode-editor-foreground);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.cdvSelectionConflictCommit:hover {
+  text-decoration: underline;
+}
+.cdvSelectionConflictCommit:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+}
 
 /* Both axes are pinned on purpose. Avatars are requested square (`size=162` /
    `s=162`, see avatarManager), so height used to come out at 18px anyway — but

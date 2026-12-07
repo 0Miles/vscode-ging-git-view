@@ -2,7 +2,8 @@ import type {
   GitCommitDetails,
   GitCommitNode,
   GitFileChange,
-  GitResetMode
+  GitResetMode,
+  SelectionDiff
 } from "@ging/shared/backend/types";
 import * as GG from "@ging/shared/types";
 
@@ -161,12 +162,11 @@ declare global {
     srcElem: HTMLElement | null;
     commitDetails: GitCommitDetails | null;
     fileTree: GitFolder | null;
-    /** When more than one commit is selected: the bottommost and topmost of
-     *  them (older → newer on screen), and the diff between them. NULL
-     *  otherwise. */
-    compareFromHash: string | null;
-    compareToHash: string | null;
-    compareFileChanges: GitFileChange[] | null;
+    /** When more than one commit is selected: the selected commits, top to
+     *  bottom on screen, and — once the host has answered — the diff of the
+     *  selection itself (#553). NULL otherwise. */
+    compareHashes: string[] | null;
+    comparison: SelectionDiff | null;
   }
 
   interface GitFile {
@@ -199,8 +199,20 @@ declare global {
   /** ExpandedCommit as persisted in WebViewState: DOM references are dropped
    *  (they are re-bound to the freshly rendered rows on restore) and the file
    *  tree is stored in its serialized form. */
-  interface SerializedExpandedCommit extends Omit<ExpandedCommit, "srcElem" | "fileTree"> {
+  interface SerializedExpandedCommit extends Omit<
+    ExpandedCommit,
+    "srcElem" | "fileTree" | "compareHashes" | "comparison"
+  > {
     fileTree: SerializedGitFolder | null;
+    /** Absent in states saved before the selection's own diff (#553). */
+    compareHashes?: string[] | null;
+    comparison?: SelectionDiff | null;
+    /** Saved before the selection's own diff (#553): the two ends of the
+     *  comparison of the bottommost and topmost selected commits, and its
+     *  files. Never read: such a state asks the host again. */
+    compareFromHash?: string | null;
+    compareToHash?: string | null;
+    compareFileChanges?: GitFileChange[] | null;
     /** Saved before the selection was a set (#552): the second of the two
      *  CTRL-compared commits. Read only to restore such a state as the
      *  selection of both; never written. */
