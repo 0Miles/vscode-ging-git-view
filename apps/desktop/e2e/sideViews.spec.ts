@@ -512,6 +512,44 @@ test("the Worktrees view locks a worktree with its reason, prunes the one whose 
   expect(logged).not.toMatch(/ERROR:|"reportError"/);
 });
 
+test("a Tab on a linked worktree follows its commits, the branches it shares and the worktrees beside it, all made outside the app (#514)", async () => {
+  const linked = path.join(scratch, "linked-wt");
+  git("worktree", "add", "-b", "side", linked);
+  const listed = realpathSync.native(linked).replace(/\\/g, "/");
+  const page = await launchOnRepo();
+  await page.locator(`#worktreesView .sideViewRow[data-path="${listed}"]`).click();
+  await expect.poll(currentWorktree).toBe(listed);
+  const switched = await focusedTabPage(app!);
+  const rows = switched.locator("#commitTable tr.commit");
+  await expect(rows.first()).toBeVisible();
+  // Its watch on the git dirs in the main repository is up once git said
+  // where they are, soon after the graph asked for its first rows.
+  await switched.waitForTimeout(1_000);
+  const linkedGit = (...args: string[]) =>
+    execFileSync("git", args, { cwd: linked, env, stdio: ["ignore", "pipe", "pipe"] });
+
+  // A commit in the linked worktree, in a terminal: its HEAD's reflog and its
+  // branch in the main repository change, none of its own files.
+  linkedGit("commit", "--allow-empty", "-m", "made in the linked worktree");
+  await expect(rows.filter({ hasText: "made in the linked worktree" })).toHaveCount(1);
+
+  // A branch it shares, moved from the main worktree.
+  git("commit", "--allow-empty", "-m", "made in the main worktree");
+  await expect(rows.filter({ hasText: "made in the main worktree" })).toHaveCount(1);
+
+  // A worktree added beside it, and removed.
+  const third = path.join(scratch, "third-wt");
+  git("worktree", "add", "-b", "third", third);
+  const thirdListed = realpathSync.native(third).replace(/\\/g, "/");
+  const thirdRow = switched.locator(`#worktreesView .sideViewRow[data-path="${thirdListed}"]`);
+  await expect(thirdRow).toHaveCount(1);
+  git("worktree", "remove", third);
+  await expect(thirdRow).toHaveCount(0);
+
+  const logged = await closeAndReadLog();
+  expect(logged).not.toMatch(/ERROR:|"reportError"/);
+});
+
 /** The worktree the focused Tab is on, as its Worktrees view marks it
  *  current; null while no Tab's page shows one. */
 async function currentWorktree(): Promise<string | null> {
