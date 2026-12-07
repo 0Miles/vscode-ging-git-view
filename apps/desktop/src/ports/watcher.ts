@@ -75,6 +75,61 @@ function folderIdentity(repo: string): Promise<string | null> {
   );
 }
 
+/** A watched folder's guard: asked after each event on its watch whether the
+ *  folder is still the one watched, one look at a time. */
+type FolderGuard = {
+  /** The folder the path named when it was first watched. */
+  folder: Promise<string | null>;
+  /** An event was heard: look, or — a look under way — look again after it,
+   *  for the event may have come of the folder going after that look began. */
+  heard(): void;
+  /** Look no more. */
+  end(): void;
+};
+
+/**
+ * Guard `folder`: `gone` is called once, after an event, when the path names
+ * no folder, or another folder than the one watched. A recursive watch on a
+ * folder deleted under it is neither closed nor told an error: on Windows it
+ * sends rename events, named by the folder itself, without end (#515); on
+ * Linux the folder's own event may come while a look begun for an earlier one
+ * is still under way, which is why that look is followed by another.
+ */
+function folderGuard(folder: string, gone: () => void): FolderGuard {
+  // A look of its own: one already under way may have begun before the
+  // folder now there.
+  const then = folderIdentity(folder);
+  let looking = false;
+  let again = false;
+  let ended = false;
+  const look = () => {
+    looking = true;
+    void Promise.all([then, folderIdentity(folder)]).then(([was, now]) => {
+      looking = false;
+      const heardSince = again;
+      again = false;
+      if (ended) return;
+      // Not there, or another folder there: one never told apart at the
+      // start is not taken for gone while a folder is there.
+      if (now === null || (was !== null && now !== was)) {
+        ended = true;
+        gone();
+      } else if (heardSince) look();
+    });
+  };
+  return {
+    folder: then,
+    heard: () => {
+      if (ended) return;
+      if (looking) again = true;
+      else look();
+    },
+    end: () => {
+      ended = true;
+    }
+  };
+}
+
 /** `onRepoChange` is the graph refresh: called once the watched repository
  *  has changed and gone quiet again, never for a change made while muted —
  *  and once more when its folder went away, the watch stopped (#515), so the
@@ -88,15 +143,13 @@ export function createDesktopWatcher(
     outside
   }: DesktopWatcherOptions = {}
 ): DesktopWatcher {
-  /** What is watched: the path, the recursive watch on it, and the folder it
-   *  named then; and the watches of its git dirs outside it (#514). */
+  /** What is watched: the path, the recursive watch on it and its guard;
+   *  and the watches of its git dirs outside it (#514), each with its own. */
   let watched: {
     repo: string;
     root: fs.FSWatcher;
-    folder: Promise<string | null>;
-    outside: fs.FSWatcher[];
-    /** The look at whether its folder is still there, while one is under way. */
-    checking: boolean;
+    guard: FolderGuard;
+    outside: { watcher: fs.FSWatcher; guard: FolderGuard }[];
   } | null = null;
   /** The look at which folder a path names now, while one is under way:
    *  every `isWatching` meanwhile shares it, so a share that does not answer
@@ -123,7 +176,11 @@ export function createDesktopWatcher(
 
   const stop = () => {
     watched?.root.close();
-    watched?.outside.forEach((w) => w.close());
+    watched?.guard.end();
+    watched?.outside.forEach(({ watcher, guard }) => {
+      watcher.close();
+      guard.end();
+    });
     watched = null;
     cancelPending();
   };
@@ -138,45 +195,52 @@ export function createDesktopWatcher(
     }, debounceMs);
   };
 
-  /**
-   * Whether the folder `at` watches is still there, looked at after an event
-   * on it, one look at a time. A recursive watch on a folder deleted under it
-   * is neither closed nor told an error: on Windows it sends rename events,
-   * named by the folder itself, without end (#515). Stopped, then, and said
-   * once; a folder there again at the path is another one, as `isWatching`
-   * takes it, which `selectRepo` watches anew (#523).
-   */
-  const checkFolder = (at: NonNullable<typeof watched>) => {
-    if (at.checking) return;
-    at.checking = true;
-    void Promise.all([at.folder, folderIdentity(at.repo)]).then(([then, now]) => {
-      at.checking = false;
-      // Not there, or another folder there: one never told apart at the
-      // start is not taken for gone while a folder is there.
-      const gone = now === null || (then !== null && now !== then);
-      if (watched !== at || !gone) return;
-      stop();
-      onError(`Stopped watching ${at.repo}: the folder is not there any more`);
-      if (Date.now() >= resumeAt) onRepoChange();
-    });
+  /** The Tab's folder gone (#515): every watch stopped, said once, and the
+   *  graph told once — unless muted — so the Tab looks again and finds it
+   *  gone (#454). A folder there again at the path is another one, as
+   *  `isWatching` takes it, which `selectRepo` watches anew (#523). */
+  const folderGone = (at: NonNullable<typeof watched>) => {
+    if (watched !== at) return;
+    stop();
+    onError(`Stopped watching ${at.repo}: the folder is not there any more`);
+    if (Date.now() >= resumeAt) onRepoChange();
   };
 
   /** Watch `paths`, outside `at.repo`'s folder, for as long as `at` is
    *  watched. A file is watched through its folder, without recursion; the
    *  branches (`**`) with it. A folder that is not there — a reflog not kept,
-   *  a submodule with no worktrees — is not watched, and not said. */
+   *  a submodule with no worktrees — is not watched, and not said. One that
+   *  goes away — the main clone deleted under a linked worktree — has its
+   *  watch closed and is said once, as the Tab's own folder is: a recursive
+   *  watch left on it floods as the folder's would (#515). */
   const watchOutside = (at: NonNullable<typeof watched>, paths: WatchPath[]) => {
     for (const { base, glob } of paths) {
+      const recursive = glob === "**";
+      let entry: { watcher: fs.FSWatcher; guard: FolderGuard } | undefined;
+      const close = () => {
+        if (entry === undefined) return;
+        entry.watcher.close();
+        entry.guard.end();
+        at.outside = at.outside.filter((e) => e !== entry);
+      };
       try {
-        const recursive = glob === "**";
         const watcher = fs.watch(base, { recursive }, (_event, file) => {
+          if (entry === undefined || !at.outside.includes(entry)) return;
+          entry.guard.heard();
           if (recursive || glob === "*" || file === null || file === glob) changed();
         });
         watcher.on("error", (e) => {
           onError(`Stopped watching ${path.join(base, glob)}: ${String(e)}`);
-          watcher.close();
+          close();
         });
-        at.outside.push(watcher);
+        entry = {
+          watcher,
+          guard: folderGuard(base, () => {
+            close();
+            onError(`Stopped watching ${base}: the folder is not there any more`);
+          })
+        };
+        at.outside.push(entry);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
           onError(`Cannot watch ${path.join(base, glob)}: ${String(e)}`);
@@ -194,7 +258,7 @@ export function createDesktopWatcher(
          *  spelling; Node leaves it out when the platform does not say. */
         const root = fs.watch(repo, { recursive: true }, (_event, file) => {
           if (at === undefined || watched !== at) return;
-          checkFolder(at);
+          at.guard.heard();
           if (file !== null && !isWatchedRepoPath(file.replace(/\\/g, "/"))) return;
           changed();
         });
@@ -202,10 +266,14 @@ export function createDesktopWatcher(
           onError(`Stopped watching ${repo}: ${String(e)}`);
           if (watched?.root === root) stop();
         });
-        // A look of its own: one already under way may have begun before
-        // the folder now there.
-        at = { repo, root, folder: folderIdentity(repo), outside: [], checking: false };
-        watched = at;
+        const self: NonNullable<typeof watched> = {
+          repo,
+          root,
+          guard: folderGuard(repo, () => folderGone(self)),
+          outside: []
+        };
+        at = self;
+        watched = self;
       } catch (e) {
         onError(`Cannot watch ${repo}: ${String(e)}`);
         return;
@@ -214,6 +282,7 @@ export function createDesktopWatcher(
       const started = at;
       void Promise.resolve(outside(repo)).then(
         (paths) => {
+          // Stopped, or started on another worktree, since it was asked.
           if (watched === started) watchOutside(started, paths);
         },
         (e: unknown) => onError(`Cannot find the git dirs of ${repo}: ${String(e)}`)
@@ -224,7 +293,7 @@ export function createDesktopWatcher(
     async isWatching(repo) {
       const at = watched;
       if (at === null || at.repo !== repo) return false;
-      const [then, now] = await Promise.all([at.folder, lookAt(repo)]);
+      const [then, now] = await Promise.all([at.guard.folder, lookAt(repo)]);
       return watched === at && then !== null && now === then;
     },
     mute() {

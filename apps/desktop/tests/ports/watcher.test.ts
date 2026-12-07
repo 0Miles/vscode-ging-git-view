@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -24,8 +25,14 @@ const fakeWatches = vi.hoisted(() => ({
     folder: string;
     send: (event: string, file: string | null) => void;
     closed: () => number;
-  }[]
+  }[],
+  /** Every folder a watch was asked for, faked or not. */
+  asked: [] as string[]
 }));
+/** While `hold` is set, every `fs.promises.stat` answers what it found only
+ *  once `hold` settles: a look the watcher began before a folder went away,
+ *  answered after (#515 review F1). */
+const statHold = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const { EventEmitter: Emitter } = await import("node:events");
@@ -37,6 +44,7 @@ vi.mock("node:fs", async (importOriginal) => {
     return (actual.statSync as (...args: unknown[]) => unknown)(p, ...rest);
   }) as typeof actual.statSync;
   const watch = ((folder: fs.PathLike, ...rest: unknown[]) => {
+    fakeWatches.asked.push(String(folder));
     if (!fakeWatches.fake)
       return (actual.watch as (...args: unknown[]) => unknown)(folder, ...rest);
     const listener = rest.at(-1) as (event: string, file: string | null) => void;
@@ -53,7 +61,27 @@ vi.mock("node:fs", async (importOriginal) => {
     });
     return watcher;
   }) as typeof actual.watch;
-  return { ...actual, statSync, watch, default: { ...actual, statSync, watch } };
+  const promises = {
+    ...actual.promises,
+    stat: (async (...args: unknown[]) => {
+      const found = (actual.promises.stat as (...a: unknown[]) => Promise<unknown>)(...args).then(
+        (stat) => ({ stat }),
+        (error: unknown) => ({ error })
+      );
+      const hold = statHold.hold;
+      if (hold !== null) await hold;
+      const answer = await found;
+      if ("error" in answer) throw answer.error;
+      return answer.stat;
+    }) as typeof actual.promises.stat
+  };
+  return {
+    ...actual,
+    statSync,
+    watch,
+    promises,
+    default: { ...actual, statSync, watch, promises }
+  };
 });
 
 // The real watcher on real folders, with its two delays shortened so the
@@ -341,6 +369,36 @@ describe("the desktop Watcher on a linked worktree (#514)", () => {
     expect(s.refreshes()).toBe(1);
   });
 
+  it.each(["stop", "start another"] as const)(
+    "watches nothing of a worktree it was left by %s before git said where its git dirs are (review F3)",
+    async (leave) => {
+      let refreshes = 0;
+      const asks: { repo: string; answer: (paths: WatchPath[]) => void }[] = [];
+      const watcher = createDesktopWatcher(() => refreshes++, {
+        debounceMs: DEBOUNCE_MS,
+        resumeGraceMs: RESUME_GRACE_MS,
+        outside: (repo) => new Promise<WatchPath[]>((answer) => asks.push({ repo, answer }))
+      });
+      onTestFinished(() => watcher.stop());
+      const s = outsideSubject();
+      const left = await s.linkedWorktree("left");
+
+      watcher.start(left.worktree);
+      if (leave === "stop") watcher.stop();
+      else watcher.start((await s.linkedWorktree("other")).worktree);
+      fakeWatches.asked.length = 0;
+      // Git answers for the worktree left only now.
+      asks[0].answer(await findWatchPathsOutside({ gitPath: () => "git" })(left.worktree));
+      await wait(100);
+
+      // Nothing of it watched: none of its git dirs' folders asked for.
+      expect(fakeWatches.asked, leave).toEqual([]);
+      await s.put(path.join(left.gitDir, "HEAD"), "ref: refs/heads/main\n");
+      await s.settle();
+      expect(refreshes, leave).toBe(0);
+    }
+  );
+
   it("watches nothing there once stopped, nor while muted", async () => {
     const s = outsideSubject();
     const wt = await s.linkedWorktree();
@@ -376,6 +434,73 @@ describe("the desktop Watcher when its folder is deleted (#515)", () => {
     expect(watch.folder).toBe(repo);
     return { ...s, repo, watch };
   }
+
+  it("stops when its folder's own event comes while a look begun for an earlier one is under way (review F1)", async () => {
+    const s = faked();
+    const gate = new EventEmitter();
+    statHold.hold = once(gate, "open").then(() => {});
+    onTestFinished(() => {
+      statHold.hold = null;
+    });
+    // A file in it changed: a look begins, and finds the folder there...
+    s.watch.send("change", "f");
+    await wait(50);
+    // ...but answers only after the folder went, its own event come meanwhile,
+    // as Linux sends an `rm -rf` of it.
+    rmrf(s.repo);
+    s.watch.send("rename", "");
+    statHold.hold = null;
+    gate.emit("open");
+    await vi.waitFor(() => expect(s.watch.closed()).toBe(1));
+    expect(s.errors).toEqual([`Stopped watching ${s.repo}: the folder is not there any more`]);
+    await s.settle();
+    expect(s.errors).toHaveLength(1);
+  });
+
+  it("closes a watch outside its folder whose folder is gone, says so once, and keeps the Tab's (review F2)", async () => {
+    fakeWatches.fake = true;
+    fakeWatches.made.length = 0;
+    onTestFinished(() => {
+      fakeWatches.fake = false;
+      fakeWatches.made.length = 0;
+    });
+    const s = subject();
+    const repo = s.repo("linked");
+    // The main clone's branches, elsewhere: the main clone deleted under it.
+    const heads = path.join(s.repo("main"), "refs", "heads");
+    fs.mkdirSync(heads, { recursive: true });
+    let refreshes = 0;
+    const errors: string[] = [];
+    const watcher = createDesktopWatcher(() => refreshes++, {
+      debounceMs: DEBOUNCE_MS,
+      resumeGraceMs: RESUME_GRACE_MS,
+      onError: (message) => errors.push(message),
+      outside: async () => [{ base: heads, glob: "**" }]
+    });
+    onTestFinished(() => watcher.stop());
+    watcher.start(repo);
+    await vi.waitFor(() => expect(fakeWatches.made.map((w) => w.folder)).toContain(heads));
+    const [root, branches] = fakeWatches.made;
+
+    rmrf(heads);
+    for (let i = 0; i < 1000; i++) branches.send("rename", heads);
+    await vi.waitFor(() => expect(branches.closed()).toBe(1));
+    expect(errors).toEqual([`Stopped watching ${heads}: the folder is not there any more`]);
+    await s.settle();
+    const after = refreshes;
+
+    for (let i = 0; i < 1000; i++) branches.send("rename", heads);
+    await s.settle();
+    expect(refreshes).toBe(after);
+    expect(errors).toHaveLength(1);
+    expect(branches.closed()).toBe(1);
+    // The Tab's own folder is still there, and still watched.
+    expect(root.closed()).toBe(0);
+    expect(await watcher.isWatching(repo)).toBe(true);
+    root.send("change", "f");
+    await s.settle();
+    expect(refreshes).toBe(after + 1);
+  });
 
   it("stops at the first event naming the folder itself once it is gone, and says so once", async () => {
     const s = faked();
