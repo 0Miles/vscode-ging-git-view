@@ -1,7 +1,9 @@
 import * as cp from "node:child_process";
 
-/** Called for every spawned git command (binary + args), for logging. */
-export type GitCommandHandler = (command: string, args: string[]) => void;
+/** Called for every spawned git command (binary + args), for logging. A git
+ *  client's commands also bring `ended`, settled once the command's output has
+ *  closed: what a host times a command by, from its spawn (#490). */
+export type GitCommandHandler = (command: string, args: string[], ended?: Promise<void>) => void;
 
 // Disable coloured output on every command so user git config such as
 // color.branch = always can't inject ANSI escapes into the values we parse

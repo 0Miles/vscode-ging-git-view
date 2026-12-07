@@ -41,7 +41,13 @@ export function gitClientFactory(
     const instance = simpleGit(gitOptions(forRepoPath, forGitPath));
     instance.env(gitChildEnv(gitEnv));
     if (onCommand !== undefined) {
-      instance.outputHandler((command, _stdout, _stderr, args) => onCommand(command, args));
+      instance.outputHandler((command, stdout, _stderr, args) =>
+        onCommand(
+          command,
+          args,
+          new Promise<void>((resolve) => stdout.once("close", () => resolve()))
+        )
+      );
     }
     return instance;
   };

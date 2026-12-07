@@ -392,6 +392,36 @@ describe("a graph instance", () => {
     expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
   });
 
+  it("logs how long each step of its page's first graph took, once (#490)", async () => {
+    const { repos, open, logged } = setUp();
+    const page = open(repos[0]);
+    const load = async (token: number) => {
+      await page.receive({ command: "loadBranches", hard: false, token });
+      await page.receive({
+        command: "loadCommits",
+        repo: repos[0],
+        branchNames: [""],
+        maxCommits: 300,
+        hard: false,
+        token
+      });
+    };
+    const steps = () => logged.filter((line) => line.startsWith("firstGraph step "));
+
+    await page.receive({ command: "selectRepo", repo: repos[0] });
+    await load(1);
+    await expect.poll(() => steps().length).toBe(4);
+    await load(2);
+
+    expect(sentOf(page.posted, "loadCommits")).toHaveLength(2);
+    expect(steps()).toEqual([
+      expect.stringMatching(/^firstGraph step \d+\.\ds: page to loadBranches asked$/),
+      expect.stringMatching(/^firstGraph step \d+\.\ds: loadBranches$/),
+      expect.stringMatching(/^firstGraph step \d+\.\ds: git log$/),
+      expect.stringMatching(/^firstGraph step \d+\.\ds: loadCommits$/)
+    ]);
+  });
+
   it("tells the graph which branches other worktrees have checked out, and where (#508)", async () => {
     const { repos, open } = setUp();
     git(["branch", "wip"], repos[0]);
