@@ -70,11 +70,13 @@ import { type AppMenuCommands, appMenuTemplate, menuFocus } from "./appMenu";
 import { CHANNELS } from "./channels";
 import { createGraphInstance, type GraphInstance, type InstanceCommands } from "./graphInstance";
 import {
+  forwardedCommandLine,
   type LaunchCommandLine,
   type LaunchRequest,
   type LaunchRuntime,
   parseForwardedLaunch,
-  parseLaunchArgs
+  parseLaunchArgs,
+  relaunchArgs
 } from "./launchArgs";
 import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./page";
 import { keepPageInPlace } from "./pageGuard";
@@ -705,8 +707,32 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   logLaunch(launch, logger);
   // Asked of git while Electron gets ready, not after.
   const launchTarget = check(launch);
+  /** The log is written out and closed: the app is about to exit. */
+  let logClosed = false;
+  /** Once the app is quitting, the launches that came meanwhile (#539): the
+   *  window is gone but the single-instance lock is still this process's, so
+   *  each would come to nothing. Started again once it has gone; `null` is
+   *  what a launch forwarded nothing readable of. */
+  let launchesWhileQuitting: (LaunchCommandLine | null)[] | null = null;
+  /** Start the app again, as `commandLine` asked, once this process has gone. */
+  const relaunch = (commandLine: LaunchCommandLine | null) =>
+    app.relaunch(commandLine === null ? undefined : { args: relaunchArgs(commandLine, runtime) });
   // The later launch's own command line, not the `argv` beside it: see LaunchCommandLine.
   app.on("second-instance", (_event, _argv, _workingDirectory, data) => {
+    if (launchesWhileQuitting !== null) {
+      const commandLine = forwardedCommandLine(data);
+      // Not opened here, and the lock not let go early: the Tabs and the
+      // recent list are written out during the wait, and a process started
+      // before that would read the ones from before. Once the log is closed
+      // they are, and the app is a moment from exiting.
+      if (logClosed) {
+        relaunch(commandLine);
+      } else {
+        logger.log("launch: came while quitting, starting again with it once quit");
+        launchesWhileQuitting.push(commandLine);
+      }
+      return;
+    }
     const request = parseForwardedLaunch(data, runtime);
     if (request === null) {
       logger.log("launch: a later launch forwarded nothing readable");
@@ -737,11 +763,11 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   app.on("window-all-closed", () => app.quit());
   // The log and the state file are written out before the process goes, and
   // a clone cancelled has removed what it made (#395): quitting waits once for
-  // all three, then goes on.
-  let logClosed = false;
+  // all three, then goes on — and starts again for what launched meanwhile.
   app.on("will-quit", (event) => {
     if (logClosed) return;
     event.preventDefault();
+    launchesWhileQuitting ??= [];
     disposeWindow();
     void cloneEnded
       .then(async () => {
@@ -757,6 +783,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       })
       .finally(() => {
         logClosed = true;
+        launchesWhileQuitting?.forEach(relaunch);
         app.quit();
       });
   });
