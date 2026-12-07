@@ -143,10 +143,37 @@ beforeEach(() => {
   mock.clearMessages();
 });
 
-describe("with no anchor yet", () => {
-  it("treats a Shift + click as a click, and anchors there", () => {
+/** Redraw the graph from `list`, as a soft refresh that the host answered with
+ *  it would. */
+function reload(list: GitCommitNode[]) {
+  receive({
+    command: "loadCommits",
+    token: 0,
+    commits: list,
+    head: "c1",
+    moreCommitsAvailable: false,
+    hard: false
+  });
+}
+
+describe("with no anchor", () => {
+  it("opens a stash Shift-clicked after a fresh load, as a click does", () => {
+    click("stash", { shiftKey: true });
+    expect(selected()).toEqual([]);
+    expect(
+      mock.sentMessages.some((m) => m.command === "commitDetails" && m.commitHash === "stash")
+    ).toBe(true);
+    answer();
+    expect(panelRow()).toBe("stash");
+  });
+
+  it("treats a Shift + click as a click once the anchor left the loaded rows, and anchors there", () => {
+    // The anchor is the stash now; drop it from the loaded rows.
+    reload(commits.filter((c) => c.hash !== "stash"));
     click("c4", { shiftKey: true });
     expect(selected()).toEqual(["c4"]);
+    answer();
+    reload(commits);
     answer();
     click("c6", { shiftKey: true });
     expect(selected()).toEqual(["c4", "c5", "c6"]);
@@ -170,6 +197,18 @@ describe("a click", () => {
     click("c3");
     expect(selected()).toEqual(["c3"]);
     expect(mock.sentMessages.some((m) => m.command === "commitDetails")).toBe(true);
+  });
+
+  it("on the row that is the whole selection but not the main row keeps it open", () => {
+    start("c2");
+    click("c4", { ctrlKey: true });
+    answer();
+    click("c2", { ctrlKey: true });
+    answer();
+    click("c4");
+    answer();
+    expect(selected()).toEqual(["c4"]);
+    expect(panelRow()).toBe("c4");
   });
 
   it("on the row that is the whole selection closes the view (ruling 1)", () => {
@@ -223,6 +262,17 @@ describe("Shift + click", () => {
     click("c5", { ctrlKey: true });
     click("c7", { shiftKey: true });
     expect(selected()).toEqual(["c5", "c6", "c7"]);
+  });
+
+  it("moves focus to the Shift-clicked row", () => {
+    start("c2");
+    graphRow("c2").focus();
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true, shiftKey: true });
+    graphRow("c6").dispatchEvent(down);
+    click("c6", { shiftKey: true });
+    expect(down.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(graphRow("c6"));
+    expect(graphRow("c6").tabIndex).toBe(0);
   });
 
   it("prevents the browser's text selection on mousedown, and only then", () => {
@@ -308,6 +358,18 @@ describe("where the Commit Details View hangs (inline)", () => {
     click("c5", { ctrlKey: true });
     answer();
     expect(selected()).toEqual(["c2", "c3", "c4"]);
+    expect(panelRow()).toBe("c2");
+  });
+
+  it("moves to the topmost selected row once a main row in the middle is CTRL-removed", () => {
+    start("c3");
+    click("c2", { ctrlKey: true });
+    click("c4", { ctrlKey: true });
+    answer();
+    expect(panelRow()).toBe("c3");
+    click("c3", { ctrlKey: true });
+    answer();
+    expect(selected()).toEqual(["c2", "c4"]);
     expect(panelRow()).toBe("c2");
   });
 

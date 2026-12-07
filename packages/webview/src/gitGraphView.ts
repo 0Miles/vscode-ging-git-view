@@ -47,6 +47,7 @@ import { defaultCheckedRefs, groupToggleState, mergeCheckedRefs } from "./branch
 import { attachBranchDrag, type BranchDrop } from "./branchDrag";
 import {
   applySelectionGesture,
+  effectiveGesture,
   emptySelection,
   selectionGesture,
   selectionView,
@@ -3564,8 +3565,8 @@ class GitGraphView {
     this.addGraphListenerToClass("commit", "click", (e: Event) => {
       const sourceElem = <HTMLElement>(<Element>e.target).closest(".commit")!;
       const hash = sourceElem.dataset.hash!;
-      const gesture = selectionGesture(e as MouseEvent);
       const rows = this.selectionRows();
+      const gesture = effectiveGesture(this.selection, selectionGesture(e as MouseEvent), rows);
       if (gesture === "click" && !rows.selectable(hash)) {
         // A stash is never selected, but a click still opens its details, and
         // a second click closes them, as it always did (ruling 3 of #552).
@@ -3584,9 +3585,15 @@ class GitGraphView {
       this.saveState();
     });
     // Shift + click extends the selection, so the browser must not extend its
-    // text selection over the rows in between as well.
+    // text selection over the rows in between as well. Cancelling the
+    // mousedown also cancels the focus it would have given the row, so that is
+    // done here instead: the clicked row takes focus and the roving tab stop,
+    // as on any other click, or the arrow keys would step on from the row
+    // focus was left on.
     this.addGraphListenerToClass("commit", "mousedown", (e: Event) => {
-      if ((e as MouseEvent).shiftKey) e.preventDefault();
+      if (!(e as MouseEvent).shiftKey) return;
+      e.preventDefault();
+      this.graphTabStop.focusInPlace(<HTMLElement>(<Element>e.target).closest(".commit")!);
     });
     this.addGraphContextMenuListener("unsavedChanges", (e: Event) => {
       e.stopPropagation();

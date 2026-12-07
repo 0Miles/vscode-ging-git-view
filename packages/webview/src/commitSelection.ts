@@ -48,6 +48,23 @@ export function selectOnly(hash: string, rows: SelectionRows): CommitSelection {
   return { hashes: rows.selectable(hash) ? [hash] : [], anchor: hash, primary: hash };
 }
 
+/** The gesture a click really makes. With no anchor — none yet since the load,
+ *  or one that has left the loaded rows — there is no range, so Shift + click
+ *  is a click and CTRL/CMD + Shift + click a CTRL/CMD + click (ruling 4 of
+ *  #552). Resolved before anything else looks at the gesture, so a Shift +
+ *  click on a stash with no anchor opens the stash as a click does. */
+export function effectiveGesture(
+  sel: CommitSelection,
+  gesture: SelectionGesture,
+  rows: SelectionRows
+): SelectionGesture {
+  const anchored = sel.anchor !== null && rows.order.includes(sel.anchor);
+  if (anchored) return gesture;
+  if (gesture === "range") return "click";
+  if (gesture === "rangeApplyAnchor") return "toggle";
+  return gesture;
+}
+
 /** The selection after `gesture` on the row `hash`. */
 export function applySelectionGesture(
   sel: CommitSelection,
@@ -55,8 +72,7 @@ export function applySelectionGesture(
   hash: string,
   rows: SelectionRows
 ): CommitSelection {
-  const anchored = sel.anchor !== null && rows.order.includes(sel.anchor);
-  switch (gesture) {
+  switch (effectiveGesture(sel, gesture, rows)) {
     case "click":
       // Clicking the row that is the whole selection, and the main row, closes
       // the view: the one mouse gesture that ever did (ruling 1 of #552).
@@ -75,11 +91,8 @@ export function applySelectionGesture(
         primary: sel.primary
       };
     case "range":
-      // No anchor, no range: the click it would have extended (ruling 4).
-      if (!anchored) return applySelectionGesture(sel, "click", hash, rows);
       return { ...sel, hashes: rangeBetween(sel.anchor!, hash, rows) };
     case "rangeApplyAnchor": {
-      if (!anchored) return applySelectionGesture(sel, "toggle", hash, rows);
       // Every row of the range takes the anchor's state; rows outside it keep
       // theirs. Not a per-row toggle — the Windows selection guidelines'
       // "Selection Adjustment", which ADR-0037 quotes.
