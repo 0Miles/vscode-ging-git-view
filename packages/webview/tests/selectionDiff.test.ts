@@ -287,6 +287,30 @@ describe("a selection with holes", () => {
   });
 });
 
+describe("a selection with holes, while the diff of a changed selection is on its way", () => {
+  beforeAll(() => {
+    // Still drawn: {c2, c4}'s holes. CTRL adds c3, and the panel stays up until
+    // {c2, c3, c4}'s answer comes.
+    click("c3", { ctrlKey: true });
+    expect(mock.sentMessages).toMatchObject([{ command: "compareCommits" }]);
+    mock.clearMessages();
+  });
+
+  it("still offers only what the panel on screen can do", () => {
+    expect(fileRow()).not.toBeNull();
+    expect(hoverButtons()).toEqual(["gitFileCopyPath"]);
+    expect(fileMenu()).toEqual(["View Diff", "Copy File Path to Clipboard"]);
+  });
+
+  it("still diffs a file of the panel on screen, not the main row's own commit", () => {
+    fileRow().click();
+    expect(mock.sentMessages).toMatchObject([
+      { command: "viewDiff", fromHash: "c5", commitHash: "tmp999", newFilePath: "src/g.ts" }
+    ]);
+    mock.clearMessages();
+  });
+});
+
 describe("a selection with no single outer commit", () => {
   beforeAll(() => {
     const request = select("c1", "c3");

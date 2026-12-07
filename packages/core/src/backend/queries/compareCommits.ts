@@ -49,6 +49,34 @@ async function diff(git: SimpleGit, fromHash: string, toHash: string): Promise<G
   return parseDiffFileChanges(nameStatusLines, numStatLines, 0);
 }
 
+/** Commits per git call. Every selected hash goes on a command line, and a
+ *  Shift-selected stretch can run to thousands: a hundred sha256 hashes and
+ *  their separators stay well under Windows' 32767 characters. */
+const HASHES_PER_CALL = 100;
+
+function inCalls(hashes: string[]): string[][] {
+  const parts: string[][] = [];
+  for (let i = 0; i < hashes.length; i += HASHES_PER_CALL) {
+    parts.push(hashes.slice(i, i + HASHES_PER_CALL));
+  }
+  return parts;
+}
+
+/** The outer commit `ask` finds among `hashes`, asking at most
+ *  {@link HASHES_PER_CALL} of them at a time. `ask` answers for a part, or
+ *  null when the part has none. The outer commit of the whole is the outer
+ *  commit of whichever part holds it, and of the parts' answers together, so
+ *  it is never missed; whatever is found is a candidate the caller checks
+ *  against every selected commit. */
+async function outerCandidate(
+  hashes: string[],
+  ask: (part: string[]) => Promise<string | null>
+): Promise<string | null> {
+  if (hashes.length <= HASHES_PER_CALL) return ask(hashes);
+  const found = (await Promise.all(inCalls(hashes).map(ask))).filter((h) => h !== null);
+  return found.length === 0 ? null : outerCandidate(found, ask);
+}
+
 function lines(output: string): string[] {
   return output.split(eolRegex).filter((l) => l !== "");
 }
@@ -81,23 +109,34 @@ export async function compareCommits(
 async function selectionDiff(git: SimpleGit, hashes: string[]): Promise<SelectionDiff> {
   if (hashes.length === 0) throw new Error("No commits selected");
   // Full hashes, so the selection compares with what git prints below.
-  const selected = [
-    ...new Set(lines(await git.raw(["rev-parse", ...hashes.map((h) => h + "^{commit}")])))
-  ];
+  const resolved = await Promise.all(
+    inCalls(hashes).map((part) => git.raw(["rev-parse", ...part.map((h) => h + "^{commit}")]))
+  );
+  const selected = [...new Set(resolved.flatMap(lines))];
   const isSelected = new Set(selected);
 
-  // `T`: the only selected commit no other selected commit can reach. Any
-  // other count means lines of history that never meet at a selected tip.
-  const tips = lines(await git.raw(["merge-base", "--independent", ...selected]));
-  if (tips.length !== 1) return { kind: "noOuter" };
-  const tip = tips[0];
+  // `T`: the only selected commit no other selected commit can reach.
+  const tip = await outerCandidate(selected, async (part) => {
+    const tips = lines(await git.raw(["merge-base", "--independent", ...part]));
+    return tips.length === 1 ? tips[0] : null;
+  });
   // `L`: a selected commit every other selected commit descends from is their
   // best common ancestor, so this names it when there is one. Unrelated
   // histories have no common ancestor: git exits non-zero with nothing on
   // stderr, which simple-git does not treat as an error — hence the
   // membership check rather than a catch.
-  const bottom = (await git.raw(["merge-base", "--octopus", ...selected])).trim();
-  if (!isSelected.has(bottom)) return { kind: "noOuter" };
+  const bottom = await outerCandidate(selected, async (part) => {
+    const best = (await git.raw(["merge-base", "--octopus", ...part])).trim();
+    return part.includes(best) ? best : null;
+  });
+  if (tip === null || bottom === null) return { kind: "noOuter" };
+  // The candidates are only candidates once the selection is too long for one
+  // call: what makes them `L` and `T` is that every other selected commit
+  // descends from `L` and reaches `T`, which is exactly `--ancestry-path`.
+  const between = new Set(
+    lines(await git.raw(["rev-list", "--ancestry-path", bottom + ".." + tip]))
+  );
+  if (selected.some((h) => h !== bottom && !between.has(h))) return { kind: "noOuter" };
 
   // `L^`, the first parent, or the empty tree for a root commit.
   const bottomParents = lines(await git.raw(["rev-list", "--parents", "-n", "1", bottom]))[0]

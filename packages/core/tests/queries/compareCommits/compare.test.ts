@@ -1,3 +1,4 @@
+import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -71,6 +72,33 @@ function diffTreeListing(repo: string, from: string, to: string) {
   }));
 }
 
+/** `count` commits on main after `from`, each rewriting f to its number, made
+ *  in one fast-import; their hashes, oldest first. */
+function chain(repo: string, count: number, from: string): string[] {
+  let stream = "";
+  for (let i = 1; i <= count; i++) {
+    const content = i + "\n";
+    stream +=
+      "commit refs/heads/main\n" +
+      "committer T <t@t.com> " +
+      (1700000000 + i) +
+      " +0000\n" +
+      "data " +
+      content.length +
+      "\n" +
+      content +
+      (i === 1 ? "from " + from + "\n" : "") +
+      "M 100644 inline f\n" +
+      "data " +
+      content.length +
+      "\n" +
+      content +
+      "\n";
+  }
+  cp.execFileSync("git", ["fast-import", "--quiet"], { cwd: repo, input: stream });
+  return out(repo, "rev-list", "--reverse", "-n", String(count), "main").split("\n");
+}
+
 /** Everything a read must leave alone: refs, HEAD, the index, the working tree. */
 function repoSnapshot(repo: string) {
   return {
@@ -135,6 +163,58 @@ describe("compareCommits: a selection that is a whole range", () => {
     expect(byPath(result.fileChanges)).toEqual([
       { oldFilePath: "a.txt", newFilePath: "a.txt", type: "A", additions: 1, deletions: 0 },
       { oldFilePath: "f", newFilePath: "f", type: "A", additions: 2, deletions: 0 }
+    ]);
+  });
+
+  it("starts at L's first parent when L is a merge commit", async () => {
+    const r = newRepo();
+    const p = rev(r, "HEAD");
+    git(["checkout", "-q", "-b", "side"], r);
+    const side = commit(r, "S", { "s.txt": "s\n" });
+    git(["checkout", "-q", "main"], r);
+    commit(r, "Q", { "q.txt": "q\n" });
+    git(["merge", "-q", "--no-ff", "-m", "Q2", "side"], r);
+    const q2 = rev(r, "HEAD");
+    // L: a merge whose second parent its first already reaches, so `L^..T`
+    // is exactly {L, T} — and from the second parent it is not.
+    fs.writeFileSync(path.join(r, "l.txt"), "l\n");
+    git(["add", "l.txt"], r);
+    const tree = out(r, "write-tree");
+    const l = out(r, "commit-tree", tree, "-p", q2, "-p", side, "-m", "L");
+    git(["reset", "-q", "--hard", l], r);
+    const t = commit(r, "T", { "t.txt": "t\n" });
+    expect(p).not.toBe(q2);
+
+    const { result } = await compareCommits(simpleGit(r), { hashes: [t, l] });
+
+    expect(result).toMatchObject({ kind: "range", base: q2, tip: t });
+    if (result?.kind !== "range") throw new Error("not a range");
+    expect(byPath(result.fileChanges)).toEqual([
+      { oldFilePath: "l.txt", newFilePath: "l.txt", type: "A", additions: 1, deletions: 0 },
+      { oldFilePath: "t.txt", newFilePath: "t.txt", type: "A", additions: 1, deletions: 0 }
+    ]);
+  });
+
+  it("puts no more than a Windows command line's worth of hashes on any git command", async () => {
+    const r = newRepo();
+    const init = rev(r, "HEAD");
+    const count = 1000;
+    const hashes = chain(r, count, init).toReversed(); // newest first
+    // Windows refuses a command line over 32767 characters; this git does too.
+    const real = simpleGit(r);
+    const windowsLike = {
+      raw: (args: string[]) =>
+        ["git", ...args].join(" ").length > 32767
+          ? Promise.reject(new Error("spawn ENAMETOOLONG"))
+          : real.raw(args)
+    } as unknown as SimpleGit;
+
+    const { result } = await compareCommits(windowsLike, { hashes: hashes.toReversed() });
+
+    expect(result).toMatchObject({ kind: "range", base: init, tip: hashes[0] });
+    if (result?.kind !== "range") throw new Error("not a range");
+    expect(result.fileChanges).toEqual([
+      { oldFilePath: "f", newFilePath: "f", type: "M", additions: 1, deletions: 1 }
     ]);
   });
 
@@ -269,6 +349,59 @@ describe("compareCommits: a selection with holes", () => {
   });
 });
 
+describe("compareCommits: conflicts in a selection with holes", () => {
+  it("keeps a conflicting file out of the net diff under the name a later selected commit renamed it to", async () => {
+    const r = newRepo();
+    const body = (changes: Record<number, string>) =>
+      Array.from({ length: 30 }, (_, i) => changes[i + 1] ?? "line " + (i + 1)).join("\n") + "\n";
+    commit(r, "P", { f: body({}) });
+    const a = commit(r, "A", { f: body({ 1: "A1" }) });
+    commit(r, "B", { f: body({ 1: "A1", 15: "B15" }) });
+    const c = commit(r, "C", { f: body({ 1: "A1", 15: "C15" }) });
+    const d = commit(r, "D", { f: null, g: body({ 1: "A1", 15: "C15" }) });
+
+    const { result } = await compareCommits(simpleGit(r), { hashes: [d, a, c] });
+
+    expect(result).toMatchObject({ kind: "holes" });
+    if (result?.kind !== "holes") throw new Error("no holes");
+    expect(result.fileChanges).toEqual([]);
+    expect(result.conflicts).toEqual([
+      {
+        path: "f",
+        commits: [
+          { hash: a, oldFilePath: "f", newFilePath: "f", type: "M" },
+          { hash: c, oldFilePath: "f", newFilePath: "f", type: "M" },
+          { hash: d, oldFilePath: "f", newFilePath: "g", type: "R" }
+        ]
+      }
+    ]);
+  });
+
+  it("lists a root L among the commits that changed a conflicting file", async () => {
+    const r = newRepo(); // root adds f = "x"
+    const root = rev(r, "HEAD");
+    commit(r, "B", { f: "B\n" });
+    const c = commit(r, "C", { f: "C\n" });
+
+    const { result } = await compareCommits(simpleGit(r), { hashes: [c, root] });
+
+    expect(result).toMatchObject({
+      kind: "holes",
+      base: "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    });
+    if (result?.kind !== "holes") throw new Error("no holes");
+    expect(result.conflicts.map((x) => [x.path, x.commits.map((y) => y.hash)])).toEqual([
+      ["f", [root, c]]
+    ]);
+    expect(result.conflicts[0].commits[0]).toEqual({
+      hash: root,
+      oldFilePath: "f",
+      newFilePath: "f",
+      type: "A"
+    });
+  });
+});
+
 describe("compareCommits: a selection with no diff to show", () => {
   it("has no single outer commit for commits on two unrelated branches", async () => {
     const r = newRepo();
@@ -289,6 +422,33 @@ describe("compareCommits: a selection with no diff to show", () => {
     const right = commit(r, "R", { r: "r" });
 
     const { result } = await compareCommits(simpleGit(r), { hashes: [fork, left, right] });
+
+    expect(result).toEqual({ kind: "noOuter" });
+  });
+
+  it("has no single outer commit when the selection's common ancestor is not selected", async () => {
+    const r = newRepo();
+    commit(r, "X", { x: "x" }); // not selected: A and B fork from it
+    const a = commit(r, "A", { a: "a" });
+    git(["checkout", "-q", "-b", "other", "HEAD~1"], r);
+    const b = commit(r, "B", { b: "b" });
+    git(["checkout", "-q", "main"], r);
+    git(["merge", "-q", "--no-ff", "-m", "M", "other"], r);
+    const m = rev(r, "HEAD");
+
+    const { result } = await compareCommits(simpleGit(r), { hashes: [a, b, m] });
+
+    expect(result).toEqual({ kind: "noOuter" });
+  });
+
+  it("has no single outer commit for a long selection with one commit off its line", async () => {
+    const r = newRepo();
+    const line = chain(r, 100, rev(r, "HEAD"));
+    git(["checkout", "-q", "--orphan", "other"], r);
+    const off = commit(r, "O", { o: "o" });
+
+    // More than one git call's worth, the stray commit first.
+    const { result } = await compareCommits(simpleGit(r), { hashes: [off, ...line] });
 
     expect(result).toEqual({ kind: "noOuter" });
   });

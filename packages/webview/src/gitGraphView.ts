@@ -643,6 +643,12 @@ class GitGraphView {
   // The CDV identity already scrolled into view, so a redraw of the same view
   // does not scroll again. Null whenever no CDV is open.
   private cdvBroughtIntoView: string | null = null;
+  /** The selection's diff the Commit Details View on screen was drawn from;
+   *  null while it shows one commit, or nothing. Not `expandedCommit.comparison`:
+   *  that is the answer the view wants, and while a changed selection's answer
+   *  is on its way the old panel stays up — its file actions have to keep
+   *  acting on what it shows, not on a commit it does not show (#553). */
+  private cdvDrawnDiff: SelectionDiff | null = null;
   private maxCommits: number;
   // Whether the *next commit load to land* may take the viewport with it when
   // it puts focus back. Set by the one operation that shrinks the loaded set on
@@ -6445,6 +6451,7 @@ class GitGraphView {
         this.showCommitComparison(expanded.compareHashes, expanded.comparison, expanded.fileTree);
       } else {
         document.getElementById("commitDetails")?.remove();
+        this.cdvDrawnDiff = null;
         this.renderGraph();
       }
       return;
@@ -6563,6 +6570,7 @@ class GitGraphView {
     // The next CDV is an opening, however it compares to this one.
     this.cdvBroughtIntoView = null;
     this.cdvFileTabStopMemory = null;
+    this.cdvDrawnDiff = null;
     this.centreOwedToDetails = null;
     if (!anotherOpening) {
       document.body.classList.remove("cdvDocked");
@@ -6578,14 +6586,22 @@ class GitGraphView {
     return this.config.commitDetailsViewLocation === "Docked to Bottom";
   }
 
-  /** The diff of the selection the Commit Details View shows, when it has one
-   *  to show files of; null for a single commit, a diff not yet arrived, and a
-   *  selection with no diff to show. */
+  /** The diff of the selection the Commit Details View on screen shows, when
+   *  it has files to show; null for a single commit, no panel, and a selection
+   *  with no diff to show. */
   private get cdvSelectionDiff(): Extract<SelectionDiff, { kind: "range" | "holes" }> | null {
-    const comparison = this.expandedCommit?.comparison ?? null;
-    return comparison !== null && (comparison.kind === "range" || comparison.kind === "holes")
-      ? comparison
-      : null;
+    const drawn = this.cdvDrawnDiff;
+    return drawn !== null && (drawn.kind === "range" || drawn.kind === "holes") ? drawn : null;
+  }
+
+  /** Whether the files on screen are at a commit in history, so that what needs
+   *  one — open the file, view it at the revision, diff it with the working
+   *  file, reset it, and the host's own items — may be offered on them. Not for
+   *  a selection with holes, whose diff ends at a tree no commit points at
+   *  (#553). The one place this is decided: the file rows' buttons and their
+   *  menu both ask here. */
+  private get cdvAtCommit(): boolean {
+    return this.cdvDrawnDiff?.kind !== "holes";
   }
 
   /** The revision the Commit Details View's file actions act on: while it
@@ -7649,6 +7665,7 @@ class GitGraphView {
 
     if (this.config.fileTreeCompactFolders) compactGitFileTree(fileTree);
     this.expandedCommit.commitDetails = commitDetails;
+    this.cdvDrawnDiff = null;
     this.expandedCommit.fileTree = fileTree;
     this.paintSelection();
     this.saveState();
@@ -7781,6 +7798,7 @@ class GitGraphView {
     if (this.config.fileTreeCompactFolders) compactGitFileTree(fileTree);
     this.expandedCommit.comparison = comparison;
     this.expandedCommit.fileTree = fileTree;
+    this.cdvDrawnDiff = comparison;
     this.paintSelection();
     this.saveState();
 
@@ -8182,7 +8200,7 @@ class GitGraphView {
       // A selection's diff with holes ends at a tree no commit in history
       // points at, so nothing that needs a real commit is offered on it — the
       // host's own items included, which are all about the revision (#553).
-      const realRevision = this.expandedCommit.comparison?.kind !== "holes";
+      const realRevision = this.cdvAtCommit;
       const revisionActions = fileType !== "D" && realRevision;
       // Per-action visibility; each action can be hidden via config.
       const v = viewState.contextMenuActionsVisibility.commitDetailsViewFile;
@@ -8398,14 +8416,11 @@ class GitGraphView {
     fileTree: GitFolder,
     fileViewType: GG.FileViewType
   ): string {
-    const comparison = this.expandedCommit?.comparison ?? null;
-    if (comparison?.kind === "noOuter" || comparison?.kind === "unsupported") return "";
-    if (comparison?.kind !== "holes") {
-      return this.generateCdvFilesHtml(fileChanges, fileTree, fileViewType);
-    }
+    const drawn = this.cdvDrawnDiff;
+    if (drawn?.kind === "noOuter" || drawn?.kind === "unsupported") return "";
     return (
-      this.generateCdvFilesHtml(fileChanges, fileTree, fileViewType, false) +
-      this.selectionConflictsHtml(comparison.conflicts)
+      this.generateCdvFilesHtml(fileChanges, fileTree, fileViewType, this.cdvAtCommit) +
+      (drawn?.kind === "holes" ? this.selectionConflictsHtml(drawn.conflicts) : "")
     );
   }
 
