@@ -485,7 +485,9 @@ describe("the desktop Watcher when its folder is deleted (#515)", () => {
     rmrf(heads);
     for (let i = 0; i < 1000; i++) branches.send("rename", heads);
     await vi.waitFor(() => expect(branches.closed()).toBe(1));
-    expect(errors).toEqual([`Stopped watching ${heads}: the folder is not there any more`]);
+    await vi.waitFor(() =>
+      expect(errors).toEqual([`Stopped watching ${heads}: the folder is not there any more`])
+    );
     await s.settle();
     const after = refreshes;
 
@@ -501,6 +503,60 @@ describe("the desktop Watcher when its folder is deleted (#515)", () => {
     await s.settle();
     expect(refreshes).toBe(after + 1);
   });
+
+  it.each(["heard by the outside watches only", "heard by the Tab's watch last"] as const)(
+    "says one line when the Tab's folder goes with the folders outside it, %s (review F4)",
+    async (heard) => {
+      fakeWatches.fake = true;
+      fakeWatches.made.length = 0;
+      onTestFinished(() => {
+        fakeWatches.fake = false;
+        fakeWatches.made.length = 0;
+      });
+      const s = subject();
+      // A linked worktree kept inside its main clone (`main/.wt/x`), the main
+      // clone deleted whole: its git dirs and the Tab's folder go together.
+      const main = s.repo("main");
+      const repo = path.join(main, ".wt", "x");
+      const gitDir = path.join(main, ".git", "worktrees", "x");
+      const heads = path.join(main, ".git", "refs", "heads");
+      for (const folder of [repo, path.join(gitDir, "logs"), heads]) {
+        fs.mkdirSync(folder, { recursive: true });
+      }
+      let refreshes = 0;
+      const errors: string[] = [];
+      const watcher = createDesktopWatcher(() => refreshes++, {
+        debounceMs: DEBOUNCE_MS,
+        resumeGraceMs: RESUME_GRACE_MS,
+        onError: (message) => errors.push(message),
+        outside: async () => [
+          { base: gitDir, glob: "HEAD" },
+          { base: path.join(gitDir, "logs"), glob: "HEAD" },
+          { base: heads, glob: "**" }
+        ]
+      });
+      onTestFinished(() => watcher.stop());
+      watcher.start(repo);
+      await vi.waitFor(() => expect(fakeWatches.made).toHaveLength(4));
+      const [root, ...outsideWatches] = fakeWatches.made;
+      await wait(50);
+
+      // The git dirs go first, the Tab's folder after them.
+      rmrf(path.join(main, ".git"));
+      for (const w of outsideWatches) w.send("rename", "");
+      await wait(5);
+      rmrf(main);
+      if (heard === "heard by the Tab's watch last") root.send("rename", "");
+      await s.settle();
+
+      expect(errors).toEqual([`Stopped watching ${repo}: the folder is not there any more`]);
+      expect(root.closed()).toBe(1);
+      for (const w of outsideWatches) expect(w.closed()).toBe(1);
+      expect(await watcher.isWatching(repo)).toBe(false);
+      // The Tab is told, to find its folder gone (#454).
+      expect(refreshes).toBeGreaterThanOrEqual(1);
+    }
+  );
 
   it("stops at the first event naming the folder itself once it is gone, and says so once", async () => {
     const s = faked();

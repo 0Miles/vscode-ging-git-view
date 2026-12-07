@@ -206,13 +206,29 @@ export function createDesktopWatcher(
     if (Date.now() >= resumeAt) onRepoChange();
   };
 
+  /** A folder outside the Tab's gone, its watch closed: said once — unless
+   *  the Tab's own folder went in the same deletion (a linked worktree kept
+   *  inside its main clone, deleted whole), which the Tab's one line says
+   *  (#515). Looked at once the deletion has had a debounce to finish: it may
+   *  reach the Tab's folder only after this one. */
+  const outsideGone = (at: NonNullable<typeof watched>, base: string) => {
+    setTimeout(() => {
+      void Promise.all([at.guard.folder, folderIdentity(at.repo)]).then(([was, now]) => {
+        // Stopped since: by the Tab's own line, or by GING.
+        if (watched !== at) return;
+        if (now === null || (was !== null && now !== was)) folderGone(at);
+        else onError(`Stopped watching ${base}: the folder is not there any more`);
+      });
+    }, debounceMs).unref();
+  };
+
   /** Watch `paths`, outside `at.repo`'s folder, for as long as `at` is
    *  watched. A file is watched through its folder, without recursion; the
    *  branches (`**`) with it. A folder that is not there — a reflog not kept,
    *  a submodule with no worktrees — is not watched, and not said. One that
    *  goes away — the main clone deleted under a linked worktree — has its
-   *  watch closed and is said once, as the Tab's own folder is: a recursive
-   *  watch left on it floods as the folder's would (#515). */
+   *  watch closed and is said once (`outsideGone`), as the Tab's own folder
+   *  is: a recursive watch left on it floods as the folder's would (#515). */
   const watchOutside = (at: NonNullable<typeof watched>, paths: WatchPath[]) => {
     for (const { base, glob } of paths) {
       const recursive = glob === "**";
@@ -237,7 +253,7 @@ export function createDesktopWatcher(
           watcher,
           guard: folderGuard(base, () => {
             close();
-            onError(`Stopped watching ${base}: the folder is not there any more`);
+            outsideGone(at, base);
           })
         };
         at.outside.push(entry);
