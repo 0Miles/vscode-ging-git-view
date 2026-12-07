@@ -39,6 +39,14 @@ function nine(changes: Record<number, string> = {}): string {
   return Array.from({ length: 9 }, (_, i) => changes[i + 1] ?? String(i + 1)).join("\n") + "\n";
 }
 
+/** Thirty numbered lines, with `changes` replacing some of them (1-based):
+ *  enough for git to see a renamed copy as a rename. */
+function thirty(changes: Record<number, string>): string {
+  return (
+    Array.from({ length: 30 }, (_, i) => changes[i + 1] ?? "line " + (i + 1)).join("\n") + "\n"
+  );
+}
+
 /** A SimpleGit over `repo` that records every `raw` call's arguments. */
 function recording(repo: string): { git: SimpleGit; calls: string[][] } {
   const real = simpleGit(repo);
@@ -352,13 +360,11 @@ describe("compareCommits: a selection with holes", () => {
 describe("compareCommits: conflicts in a selection with holes", () => {
   it("keeps a conflicting file out of the net diff under the name a later selected commit renamed it to", async () => {
     const r = newRepo();
-    const body = (changes: Record<number, string>) =>
-      Array.from({ length: 30 }, (_, i) => changes[i + 1] ?? "line " + (i + 1)).join("\n") + "\n";
-    commit(r, "P", { f: body({}) });
-    const a = commit(r, "A", { f: body({ 1: "A1" }) });
-    commit(r, "B", { f: body({ 1: "A1", 15: "B15" }) });
-    const c = commit(r, "C", { f: body({ 1: "A1", 15: "C15" }) });
-    const d = commit(r, "D", { f: null, g: body({ 1: "A1", 15: "C15" }) });
+    commit(r, "P", { f: thirty({}) });
+    const a = commit(r, "A", { f: thirty({ 1: "A1" }) });
+    commit(r, "B", { f: thirty({ 1: "A1", 15: "B15" }) });
+    const c = commit(r, "C", { f: thirty({ 1: "A1", 15: "C15" }) });
+    const d = commit(r, "D", { f: null, g: thirty({ 1: "A1", 15: "C15" }) });
 
     const { result } = await compareCommits(simpleGit(r), { hashes: [d, a, c] });
 
