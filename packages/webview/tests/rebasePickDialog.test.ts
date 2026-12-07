@@ -27,7 +27,9 @@ import {
 const L = englishStrings();
 const E = "…"; // the rendered form of the ELLIPSIS entity
 const REBASE_ON = L.rebaseOnCommit + E;
-const REBASE_ONTO = L.rebaseRangeOnCommit + E;
+/** The rebase entry's label while the selection's `n` commits are what it
+ *  moves (#554). */
+const rebaseSelection = (n: number) => L.rebaseSelectionHere.replace("{0}", String(n)) + E;
 
 function node(
   hash: string,
@@ -50,11 +52,12 @@ function node(
 //   topic (HEAD): base ← keep ← w1 ← w2
 //   feature:      base ← f1, base ← s1 (`side`), merged at fmerge, then f2
 //   main:         base ← target
-//   stray:        hangs off a commit outside the loaded window
+//   stray:        stray0 ← stray, hanging off a commit outside the loaded window
 const commits: GitCommitNode[] = [
-  node("stray", ["ancient"], "past the loaded window", [
+  node("stray", ["stray0"], "past the loaded window", [
     { hash: "stray", name: "stray", type: "head" }
   ]),
+  node("stray0", ["ancient"], "on the window's edge"),
   node("w2", ["w1"], "wanted 2", [{ hash: "w2", name: "topic", type: "head" }]),
   node("w1", ["keep"], "wanted 1"),
   node("keep", ["base"], "keep"),
@@ -76,6 +79,21 @@ function listedHashes() {
   return Array.from(
     document.querySelectorAll<HTMLInputElement>("#dialog .rebasePickRow input")
   ).map((box) => box.dataset.hash);
+}
+
+/** The hashes the checklist opened, or now has, ticked — top row first. */
+function tickedHashes() {
+  return Array.from(document.querySelectorAll<HTMLInputElement>("#dialog .rebasePickRow input"))
+    .filter((box) => box.checked)
+    .map((box) => box.dataset.hash);
+}
+
+/** Select exactly `hashes`: a click on the first, CTRL + click on the rest. */
+function selectRows(first: string, ...rest: string[]) {
+  openDetailsOn(first);
+  for (const hash of rest) {
+    graphRow(hash).dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+  }
 }
 
 /** Untick one row the way a click on it would. */
@@ -133,12 +151,15 @@ describe("the rebase dialog's replay checklist", () => {
 
   describe("rebasing the current branch onto a commit", () => {
     it("lists the range in the graph's own order", () => {
+      noComparison();
       openMenu("target");
       clickItem(REBASE_ON);
 
       // `target..w2`: the lower bound is excluded, and the rows read newest
       // first like the graph behind the dialog.
       expect(listedHashes()).toEqual(["w2", "w1", "keep"]);
+      // The plain rebase moves no selection, so every row opens ticked (#554).
+      expect(tickedHashes()).toEqual(["w2", "w1", "keep"]);
     });
 
     it("sends the command it always sent when no commit was unticked", () => {
@@ -208,43 +229,98 @@ describe("the rebase dialog's replay checklist", () => {
   });
 
   describe("rebasing a selected range onto a commit", () => {
-    it("replays both commits the user compared, not just the newer one", () => {
-      // The gesture picks two commits and the label calls them a compared
-      // range, so both ends move. git excludes `<upstream>`, which is why the
-      // bound sent is the older selection's parent and never the selection.
+    // The list opens with the selection ticked and the rest of the range
+    // unticked (#554, ADR-0037): the rebase moves what was selected.
+    it("ticks only the two selected commits when the range has a hole", () => {
+      // `w1` lies between `keep` and `w2` and was not selected. Both selected
+      // ends are replayed, so the bound is `keep`'s parent, never `keep`.
       compareRows("keep", "w2");
       openMenu("target");
-      clickItem(REBASE_ONTO);
+      clickItem(rebaseSelection(2));
 
-      expect(listedHashes()).toContain("keep");
-      expect(listedHashes()).toContain("w2");
-      expect(printedCommand()).toBe("git rebase --onto target base topic");
+      expect(listedHashes()).toEqual(["w2", "w1", "keep"]);
+      expect(tickedHashes()).toEqual(["w2", "keep"]);
+      expect(printedCommand()).toBe("git rebase --interactive --onto target base topic");
 
-      clickId("dialogAction"); // leave no dialog open for the next test
+      clickId("dialogAction");
+      expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+        {
+          command: "rebaseInteractive",
+          repo: DEFAULT_REPO,
+          newBase: "target",
+          upstream: "base",
+          tip: "topic",
+          todo: "pick keep keep\ndrop w1 wanted 1\npick w2 wanted 2\n"
+        }
+      ]);
     });
 
-    it("sends the command it always sent when no commit was unticked", () => {
-      compareRows("keep", "w2");
+    it("ticks only the selected commits of three or more with a hole", () => {
+      selectRows("base", "w2", "keep");
       openMenu("target");
-      clickItem(REBASE_ONTO);
+      clickItem(rebaseSelection(3));
 
-      // Both commits the user compared are replayed, so the bound git is given
-      // is `keep`'s parent rather than `keep` — naming `keep` would drop it.
-      expect(listedHashes()).toEqual(["w2", "w1", "keep"]);
+      expect(listedHashes()).toEqual(["w2", "w1", "keep", "base"]);
+      expect(tickedHashes()).toEqual(["w2", "keep", "base"]);
+
       clickId("dialogAction");
-      expect(mock.sentMessages).toContainEqual({
-        command: "rebaseOnto",
-        repo: DEFAULT_REPO,
-        newBase: "target",
-        upstream: "base",
-        tip: "topic"
-      });
+      expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+        {
+          command: "rebaseInteractive",
+          repo: DEFAULT_REPO,
+          newBase: "target",
+          upstream: "init",
+          tip: "topic",
+          todo: "pick base base\npick keep keep\ndrop w1 wanted 1\npick w2 wanted 2\n"
+        }
+      ]);
+    });
+
+    it("ticks everything for two adjacent commits, and sends the command it always sent", () => {
+      compareRows("w1", "w2");
+      openMenu("target");
+      clickItem(rebaseSelection(2));
+
+      expect(tickedHashes()).toEqual(["w2", "w1"]);
+      expect(printedCommand()).toBe("git rebase --onto target keep topic");
+      clickId("dialogAction");
+      expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+        {
+          command: "rebaseOnto",
+          repo: DEFAULT_REPO,
+          newBase: "target",
+          upstream: "keep",
+          tip: "topic"
+        }
+      ]);
+    });
+
+    it("ticks everything for a Shift-selected run, and sends the command it always sent", () => {
+      // `w2` to `keep` is three rows in a row on screen, and the whole range.
+      openDetailsOn("w2");
+      graphRow("keep").dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+      openMenu("target");
+      clickItem(rebaseSelection(3));
+
+      expect(listedHashes()).toEqual(["w2", "w1", "keep"]);
+      expect(tickedHashes()).toEqual(["w2", "w1", "keep"]);
+      expect(printedCommand()).toBe("git rebase --onto target base topic");
+      clickId("dialogAction");
+      expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+        {
+          command: "rebaseOnto",
+          repo: DEFAULT_REPO,
+          newBase: "target",
+          upstream: "base",
+          tip: "topic"
+        }
+      ]);
     });
 
     it("moves the lower bound forward when only the oldest commits are dropped", () => {
-      compareRows("keep", "w2");
+      selectRows("keep", "w1", "w2");
       openMenu("target");
-      clickItem(REBASE_ONTO);
+      clickItem(rebaseSelection(3));
       untick("keep");
       clickId("dialogAction");
 
@@ -258,9 +334,9 @@ describe("the rebase dialog's replay checklist", () => {
     });
 
     it("keeps the printed command honest about the form it will run", () => {
-      compareRows("base", "w2");
+      selectRows("base", "keep", "w1", "w2");
       openMenu("target");
-      clickItem(REBASE_ONTO);
+      clickItem(rebaseSelection(4));
 
       expect(printedCommand()).toBe("git rebase --onto target init topic");
 
@@ -307,16 +383,19 @@ describe("the rebase dialog's replay checklist", () => {
     it("cannot be edited, and runs the command it would have run anyway", () => {
       compareRows("base", "stray");
       openMenu("target");
-      clickItem(REBASE_ONTO);
+      clickItem(rebaseSelection(2));
 
       // `stray`'s parent was never loaded, so how much further the range goes is
       // unknown. An editable list here would drop commits the user was never
-      // shown, which is the one direction that is dangerous.
+      // shown, which is the one direction that is dangerous — so it opens with
+      // every row ticked, the selected two or not (#554).
       const boxes = Array.from(
         document.querySelectorAll<HTMLInputElement>("#dialog .rebasePickRow input")
       );
-      expect(boxes.length).toBeGreaterThan(0);
+      expect(listedHashes()).toEqual(["stray", "stray0"]);
       expect(boxes.every((box) => box.disabled)).toBe(true);
+      // `stray0` was not selected, and is ticked all the same.
+      expect(tickedHashes()).toEqual(["stray", "stray0"]);
 
       clickId("dialogAction");
       expect(mock.sentMessages).toContainEqual({
@@ -333,7 +412,7 @@ describe("the rebase dialog's replay checklist", () => {
     it("leaves the merge off the list", () => {
       compareRows("base", "f2");
       openMenu("target");
-      clickItem(REBASE_ONTO);
+      clickItem(rebaseSelection(2));
 
       // `fmerge` is absent: a rebase without `--rebase-merges` never replays a
       // merge commit, so listing it would promise a move git will not make.
@@ -343,9 +422,12 @@ describe("the rebase dialog's replay checklist", () => {
     });
 
     it("still sends the untouched command", () => {
-      compareRows("base", "f2");
+      // The whole range selected, the merge included: every replayed commit
+      // opens ticked, and the merge — never on the list — changes nothing.
+      selectRows("base", "f1", "s1", "fmerge", "f2");
       openMenu("target");
-      clickItem(REBASE_ONTO);
+      clickItem(rebaseSelection(5));
+      expect(tickedHashes()).toEqual(["f2", "s1", "f1", "base"]);
       clickId("dialogAction");
 
       expect(mock.sentMessages).toContainEqual({
@@ -358,9 +440,9 @@ describe("the rebase dialog's replay checklist", () => {
     });
 
     it("never narrows a list the flattened merge left in two strands", () => {
-      compareRows("base", "f2");
+      selectRows("base", "f1", "s1", "fmerge", "f2");
       openMenu("target");
-      clickItem(REBASE_ONTO);
+      clickItem(rebaseSelection(5));
 
       // Unticking the oldest two looks like a narrowing — the kept commits run
       // to the newest with no gap — but `f1` and `s1` are on different sides of

@@ -12,22 +12,25 @@ import {
   graphRow,
   makeViewState,
   menuItemLabels,
+  openDetailsOn,
   receive,
   setupHtml
 } from "./setup";
 
 // `rebase --onto` from the graph, end to end. There is no separate menu entry
-// for it (#173): while two commits are CTRL-compared, the rebase entry the
-// commit and ref menus already carry changes label and replays the compared
-// range instead of the current branch. The range it sends is resolved from
-// ancestry rather than from the order the two were clicked.
+// for it (#173): while the commit selection bounds a range, the rebase entry
+// the commit and ref menus already carry changes label and moves the selection
+// instead of the current branch (#554). The range it sends is resolved from
+// ancestry rather than from the order the commits were clicked.
 
 const L = englishStrings();
 const E = "…"; // the rendered form of the ELLIPSIS entity
 const REBASE_ON = L.rebaseOnCommit + E;
-const REBASE_ONTO = L.rebaseRangeOnCommit + E;
 const REBASE_ON_BRANCH = L.rebaseOnBranch + E;
-const REBASE_ONTO_BRANCH = L.rebaseRangeOnBranch + E;
+/** The one label the commit and ref menus' rebase entry wears while the
+ *  selection's `n` commits are what it moves. */
+const rebaseSelection = (n: number) => L.rebaseSelectionHere.replace("{0}", String(n)) + E;
+const REBASE_ONTO = rebaseSelection(2);
 const OTHER_REPO = "/workspace/other";
 
 function node(
@@ -87,9 +90,37 @@ function refMenuEntries(name: string) {
 /** How many of the open menu's entries are a rebase — one, always: the range
  *  rebase replaces the plain one rather than joining it (#173). */
 function rebaseEntryCount(entries: string[]) {
-  return entries.filter((title) =>
-    [REBASE_ON, REBASE_ONTO, REBASE_ON_BRANCH, REBASE_ONTO_BRANCH].includes(title)
-  ).length;
+  const labels = new Set([REBASE_ON, REBASE_ON_BRANCH, ...[2, 3, 4, 5, 6].map(rebaseSelection)]);
+  return entries.filter((title) => labels.has(title)).length;
+}
+
+/** Select exactly `hashes`: a click on the first, CTRL + click on the rest. */
+function selectRows(first: string, ...rest: string[]) {
+  openDetailsOn(first);
+  for (const hash of rest) {
+    graphRow(hash).dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+  }
+}
+
+/** Shift + click: the selection becomes every row from the anchor to `hash`. */
+function shiftClick(hash: string) {
+  graphRow(hash).dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+}
+
+/** Tick a row of the open dialog's replay list the way a click on it would. */
+function tick(hash: string) {
+  const box = document.querySelector<HTMLInputElement>(
+    `#dialog .rebasePickRow input[data-hash="${hash}"]`
+  );
+  expect(box, hash).not.toBeNull();
+  box!.checked = true;
+  box!.dispatchEvent(new Event("change"));
+}
+
+/** The question the range dialog asks, naming where the range starts (`from`),
+ *  its tip and the new base. */
+function rangeQuestion(from: string, tip: string, newBase: string) {
+  return L.dialogRebaseOntoConfirm.replace("{0}", from).replace("{1}", tip).replace("{2}", newBase);
 }
 
 describe("rebase --onto from the commit context menu", () => {
@@ -141,7 +172,7 @@ describe("rebase --onto from the commit context menu", () => {
 
     const refMenu = refMenuEntries("main");
     expect(refMenu).toContain(REBASE_ON_BRANCH);
-    expect(refMenu).not.toContain(REBASE_ONTO_BRANCH);
+    expect(refMenu).not.toContain(REBASE_ONTO);
     expect(rebaseEntryCount(refMenu)).toBe(1);
   });
 
@@ -158,17 +189,24 @@ describe("rebase --onto from the commit context menu", () => {
     });
   });
 
-  it("replaces the plain entry rather than adding a second one", () => {
-    compareRows("keep", "w2");
-    const commitMenu = menuEntries("target");
-    expect(commitMenu).toContain(REBASE_ONTO);
-    expect(commitMenu).not.toContain(REBASE_ON);
-    expect(rebaseEntryCount(commitMenu)).toBe(1);
+  it("replaces the plain entry rather than adding a second one, counting the selection", () => {
+    // One label on both menus — "here" is a commit and a branch alike — and
+    // the count is how many commits are selected (#554).
+    for (const [select, n] of [
+      [() => compareRows("keep", "w2"), 2],
+      [() => selectRows("keep", "w1", "w2"), 3]
+    ] as const) {
+      select();
+      const commitMenu = menuEntries("target");
+      expect(commitMenu).toContain(rebaseSelection(n));
+      expect(commitMenu).not.toContain(REBASE_ON);
+      expect(rebaseEntryCount(commitMenu)).toBe(1);
 
-    const refMenu = refMenuEntries("main");
-    expect(refMenu).toContain(REBASE_ONTO_BRANCH);
-    expect(refMenu).not.toContain(REBASE_ON_BRANCH);
-    expect(rebaseEntryCount(refMenu)).toBe(1);
+      const refMenu = refMenuEntries("main");
+      expect(refMenu).toContain(rebaseSelection(n));
+      expect(refMenu).not.toContain(REBASE_ON_BRANCH);
+      expect(rebaseEntryCount(refMenu)).toBe(1);
+    }
   });
 
   it("stays the plain rebase on the two commits that form the range", () => {
@@ -203,9 +241,9 @@ describe("rebase --onto from the commit context menu", () => {
   });
 
   it("prints a branch name that needs escaping exactly once, range rebase", () => {
-    compareRows("keep", "w2");
+    selectRows("keep", "w1", "w2");
     refMenuEntries("fix&bug");
-    clickItem(REBASE_ONTO_BRANCH);
+    clickItem(rebaseSelection(3));
 
     expect(document.querySelector("#dialog .commandPreview")!.textContent).toBe(
       "git rebase --onto fix&bug base topic"
@@ -214,9 +252,9 @@ describe("rebase --onto from the commit context menu", () => {
   });
 
   it("replays the range onto a branch, naming the branch in both command and message", () => {
-    compareRows("keep", "w2");
+    selectRows("keep", "w1", "w2");
     refMenuEntries("main");
-    clickItem(REBASE_ONTO_BRANCH);
+    clickItem(rebaseSelection(3));
 
     // The new base is the branch the user clicked, not the hash under it: git
     // resolves the name, and the printed line is what will run (ADR-0022).
@@ -235,18 +273,82 @@ describe("rebase --onto from the commit context menu", () => {
   });
 
   it("sends the ancestor as upstream regardless of which commit was clicked first", () => {
-    // CTRL-clicked newest-first: the anchored row is the descendant.
-    compareRows("w2", "keep");
-    menuEntries("target");
-    clickItem(REBASE_ONTO);
-    clickId("dialogAction");
+    // CTRL-clicked newest-first (the anchored row is the descendant), then
+    // oldest-first: the two are handed to rebaseOntoRange as they are (#554).
+    for (const [first, second] of [
+      ["w2", "keep"],
+      ["keep", "w2"]
+    ]) {
+      mock.clearMessages();
+      compareRows(first, second);
+      menuEntries("target");
+      clickItem(REBASE_ONTO);
+      expect(document.getElementById("dialog")!.textContent).toContain(
+        rangeQuestion("keep", "topic", "target")
+      );
+      // `w1` lies between the two and was not selected, so it opens unticked;
+      // ticked back, the range is whole and the command is the one it was.
+      tick("w1");
+      clickId("dialogAction");
 
+      expect(mock.sentMessages).toContainEqual({
+        command: "rebaseOnto",
+        repo: DEFAULT_REPO,
+        newBase: "target",
+        upstream: "base",
+        tip: "topic" // the local branch on the tip commit, so the branch moves
+      });
+    }
+  });
+
+  it("falls back to the graph's order for two selected commits on divergent branches", () => {
+    // `w1` and `dup` both sit on `keep`, and neither reaches the other, so the
+    // one further down the graph is the older — what a CTRL-compared pair has
+    // always sent, and what rebaseOntoRange still answers for two (#554).
+    compareRows("w1", "dup");
+    const commitMenu = menuEntries("target");
+    expect(commitMenu).toContain(REBASE_ONTO);
+    expect(rebaseEntryCount(commitMenu)).toBe(1);
+    clickItem(REBASE_ONTO);
+
+    const dialog = document.getElementById("dialog")!;
+    expect(dialog.querySelector(".commandPreview")!.textContent).toBe(
+      "git rebase --onto target keep w1"
+    );
+    expect(dialog.textContent).toContain(rangeQuestion("dup", "w1", "target"));
+    clickId("dialogAction");
+    expect(mock.sentMessages).toContainEqual({
+      command: "rebaseOnto",
+      repo: DEFAULT_REPO,
+      newBase: "target",
+      upstream: "keep",
+      tip: "w1"
+    });
+  });
+
+  it("moves three selected commits on one line, bounded by the oldest and the newest", () => {
+    // base ← keep ← w1 ← w2 (topic), all three selected and clicked in no
+    // particular order: the range is keep^..w2 and the question starts at keep.
+    selectRows("w1", "w2", "keep");
+    const refMenu = refMenuEntries("main");
+    expect(refMenu).toContain(rebaseSelection(3));
+    expect(rebaseEntryCount(refMenu)).toBe(1);
+    menuEntries("target");
+    clickItem(rebaseSelection(3));
+
+    expect(document.querySelector("#dialog .commandPreview")!.textContent).toBe(
+      "git rebase --onto target base topic"
+    );
+    expect(document.getElementById("dialog")!.textContent).toContain(
+      rangeQuestion("keep", "topic", "target")
+    );
+    clickId("dialogAction");
     expect(mock.sentMessages).toContainEqual({
       command: "rebaseOnto",
       repo: DEFAULT_REPO,
       newBase: "target",
       upstream: "base",
-      tip: "topic" // the local branch on the tip commit, so the branch moves
+      tip: "topic"
     });
   });
 
@@ -300,9 +402,9 @@ describe("rebase --onto from the commit context menu", () => {
   // re-taken there — and here the only honest answer is to refuse, since the
   // printed command is the whole of what was consented to.
   it("refuses when the branch it printed no longer points at the tip", () => {
-    compareRows("keep", "w2"); // tip is w2, and `topic` is on it
+    selectRows("keep", "w1", "w2"); // tip is w2, and `topic` is on it
     menuEntries("target");
-    clickItem(REBASE_ONTO);
+    clickItem(rebaseSelection(3));
     expect(document.querySelector("#dialog .commandPreview")!.textContent).toBe(
       "git rebase --onto target base topic"
     );
@@ -433,9 +535,9 @@ describe("rebase --onto from the commit context menu", () => {
     }
 
     it("refuses the branch the command printed", () => {
-      compareRows("keep", "w2"); // tip is w2, and `topic` is on it
+      selectRows("keep", "w1", "w2"); // tip is w2, and `topic` is on it
       menuEntries("target");
-      clickItem(REBASE_ONTO);
+      clickItem(rebaseSelection(3));
       expect(document.querySelector("#dialog .commandPreview")!.textContent).toBe(
         "git rebase --onto target base topic"
       );
@@ -453,6 +555,125 @@ describe("rebase --onto from the commit context menu", () => {
       hostMovesToLookalikeRepo();
       document.querySelector<HTMLSelectElement>("#dialog select")!.value = "dup-a";
       submitAndExpectRefusal("dup-a");
+    });
+  });
+});
+
+// When the selection moves nothing (#554): the entry goes back to the plain
+// rebase, label and message alike, whenever the selection bounds no range or
+// the new base lies inside the one it bounds.
+describe("the rebase entry falling back to the plain rebase", () => {
+  let mock: ReturnType<typeof createVscodeMock>;
+
+  // topic (HEAD): base ← a ← b (`mid`) ← c, side: base ← s, main: base ← m.
+  // Graph order newest first, which puts `s` between `c` and `b` on screen.
+  const lines: GitCommitNode[] = [
+    node("c", ["b"], "c", [{ hash: "c", name: "topic", type: "head" }]),
+    node("s", ["base"], "s", [{ hash: "s", name: "side", type: "head" }]),
+    node("b", ["a"], "b", [{ hash: "b", name: "mid", type: "head" }]),
+    node("m", ["base"], "m", [{ hash: "m", name: "main", type: "head" }]),
+    node("a", ["base"], "a"),
+    node("base", [], "base")
+  ];
+
+  beforeAll(async () => {
+    vi.resetModules();
+    mock = createVscodeMock();
+    setupHtml(makeViewState());
+    await import("@ging/webview/main");
+    receive({
+      command: "loadBranches",
+      token: 0,
+      branches: ["main", "topic", "side", "mid"],
+      head: "topic",
+      hard: true,
+      isRepo: true,
+      filter: []
+    });
+    receive({
+      command: "loadCommits",
+      token: 0,
+      commits: lines,
+      head: "c",
+      moreCommitsAvailable: false,
+      hard: true
+    });
+  });
+
+  beforeEach(() => {
+    mock.clearMessages();
+  });
+
+  /** The commit menu on `hash` reads as the plain rebase, and runs it. */
+  function expectPlainCommitRebase(hash: string) {
+    const entries = menuEntries(hash);
+    expect(entries, hash).toContain(REBASE_ON);
+    expect(rebaseEntryCount(entries), hash).toBe(1);
+    clickItem(REBASE_ON);
+    clickId("dialogAction");
+    expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+      { command: "rebaseOn", repo: DEFAULT_REPO, obj: hash }
+    ]);
+    mock.clearMessages();
+  }
+
+  /** The ref menu on branch `name` reads as the plain rebase, and runs it. */
+  function expectPlainBranchRebase(name: string) {
+    const entries = refMenuEntries(name);
+    expect(entries, name).toContain(REBASE_ON_BRANCH);
+    expect(rebaseEntryCount(entries), name).toBe(1);
+    clickItem(REBASE_ON_BRANCH);
+    clickId("dialogAction");
+    expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+      { command: "rebaseOn", repo: DEFAULT_REPO, obj: name }
+    ]);
+    mock.clearMessages();
+  }
+
+  describe("when no one oldest and newest bound the selection", () => {
+    it("is the plain rebase for commits on sibling branches", () => {
+      // `c` and `s` are on sibling branches: neither reaches the other, so no
+      // selected commit is the newest.
+      selectRows("a", "c", "s");
+      expectPlainCommitRebase("m");
+      selectRows("a", "c", "s");
+      expectPlainBranchRebase("main");
+    });
+
+    it("is the plain rebase for a Shift range that takes in another branch's row", () => {
+      // Shift counts screen rows, so `c` to `b` takes `s` along with them.
+      openDetailsOn("c");
+      shiftClick("b");
+      expectPlainCommitRebase("m");
+      openDetailsOn("c");
+      shiftClick("b");
+      expectPlainBranchRebase("main");
+    });
+  });
+
+  describe("when the new base lies inside the range", () => {
+    // {a, c}: the range is base..c, and `b` is inside it without being selected.
+    it("is the plain rebase on an unselected commit inside the range", () => {
+      selectRows("a", "c");
+      expectPlainCommitRebase("b");
+    });
+
+    it("is the plain rebase on either end of the range, as it always was", () => {
+      selectRows("a", "c");
+      expectPlainCommitRebase("a");
+      selectRows("a", "c");
+      expectPlainCommitRebase("c");
+    });
+
+    it("is the plain rebase on a branch pointing inside the range", () => {
+      selectRows("a", "c");
+      expectPlainBranchRebase("mid");
+    });
+
+    it("still moves the selection onto a commit or branch outside it", () => {
+      selectRows("a", "c");
+      expect(menuEntries("m")).toContain(rebaseSelection(2));
+      expect(refMenuEntries("main")).toContain(rebaseSelection(2));
     });
   });
 });

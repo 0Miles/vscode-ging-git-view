@@ -6,7 +6,7 @@ status: accepted
 
 _取代 ADR-0022「後果」第一點的「這是把一個既有的選取手勢再用一次,不是新增一種選取模式。」那一句。其餘仍然成立。_
 
-圖形上 CTRL/CMD 點第二個 commit,原本的意思是「拿這個和展開的那個比較」:選取最多兩個 commit,第三次 CTRL 點擊換掉第二個。[#549](https://github.com/0Miles/vscode-ging-git-view/issues/549) 把它改成**一組 commit**,diff 與 rebase 都作用在這組上;這篇記的是選取本身([#552](https://github.com/0Miles/vscode-ging-git-view/issues/552))。diff 只看選取(#553)與 rebase 搬選取(#554)各自交付時補在這篇裡。
+圖形上 CTRL/CMD 點第二個 commit,原本的意思是「拿這個和展開的那個比較」:選取最多兩個 commit,第三次 CTRL 點擊換掉第二個。[#549](https://github.com/0Miles/vscode-ging-git-view/issues/549) 把它改成**一組 commit**,diff 與 rebase 都作用在這組上;這篇記的是選取本身([#552](https://github.com/0Miles/vscode-ging-git-view/issues/552))。diff 只看選取(#553)交付時補在這篇裡;rebase 搬選取(#554)記在下面〈rebase 作用在選取上〉。
 
 ## 選取模型
 
@@ -67,6 +67,22 @@ Shift 點擊在 mousedown 時 `preventDefault`,瀏覽器的文字選取才不會
 外圍、是否完整一段與套用順序都由 host 用 git 判斷,不用 webview 已載入的列:範圍可能延伸到 loaded commit window 之外(ADR-0023 最後一條後果)。webview 送出選取的整組 hash,host 回傳同一組 hash 與結果;回傳的那組不是目前的選取就丟掉。
 
 程式在 [compareCommits.ts](../../packages/core/src/backend/queries/compareCommits.ts)(四種結果的判斷與算法)與 `gitGraphView.ts` 的 `showCommitComparison`(面板)。
+
+## rebase 作用在選取上(#554)
+
+右鍵 rebase 仍是 commit 選單與 ref 選單上的同一項(#173 的做法):選取框出一段範圍時,它的標籤是「把選取的 N 個 commit Rebase 到這裡」(N 是選取數),做的是把選取搬到按右鍵的 commit 或 branch 上;否則它照舊是「把目前的 branch rebase 到這裡」。
+
+- **外圍**:選取中唯一最舊的 `L`(其他每個選取都走得到它)與唯一最新的 `T`(它走得到其他每個選取)。用 ancestry 判斷,不用畫面列序;在已載入的 commit 上沿 parent 走,和 `rebaseOntoRange` 用同一個 `commitsReachableFrom`,不另跑 `git merge-base` —— 選單打開時就得知道自己長什麼樣(ADR-0022 否決過為一個選單項多跑一趟 git)。
+- **範圍**:把 `L`、`T` 交給 `rebaseOntoRange(L, T, …)`,得到 `L^..T`。選取恰好兩個 commit 時直接把那兩個 hash 交給它,所以兩個分岔的 commit 退回圖形順序,和以前 CTRL 點兩個 commit 一樣。
+- **範圍只從選取算**,不再讀 Commit Details View 正在比較的兩端;ADR-0022 提到的 `comparedCommitPair` 已經不在了。
+- **兩種情況退回普通 rebase**,標籤與送出的訊息都和沒有選取時一樣:
+  1. **找不到唯一外圍**:例如兩個選取在兩條兄弟分支上,誰也走不到誰;或 Shift 選了一段夾著別條分支列的畫面範圍;或 ancestry 走出已載入的 commit 而無法判定。答不出來就不猜。
+  2. **新基底落在範圍 `L^..T` 內**(`T` 走得到它、`L^` 走不到它,merge commit 也算),或新基底本身就在選取中。這是 ADR-0022「`--onto` 不指向自己範圍的端點」的推廣:指向範圍內任何一個 commit,和指向端點一樣是空操作或自我複製。新基底不在已載入的 commit 中時,無從判定,照舊退回普通 rebase。
+- **重放清單的預先勾選等於選取**:範圍 rebase 的對話框打開時,勾的是「重放清單 ∩ 選取」。選取是完整一段(兩個相鄰的 commit、Shift 選整段、或把中間全部選進來)時就是全部勾選,`rebasePickPlan` 走 `unchanged`,送出的仍是原本那一行 `git rebase --onto …`;有洞時沒選的 commit 預先不勾,照 ADR-0023 的表走 `--interactive`,沒勾的寫成 `drop`。選取中的 merge commit 本來就不在重放清單上,不影響勾選。
+- **重放清單不完整時一律全部勾選。** 範圍走出已載入的 commit 時清單列為 disabled,不能改,也表達不了洞:勾少了會讓 git 丟掉使用者看不到也勾不回來的 commit。全部勾選走 `unchanged`,和以前一樣不依賴這份清單。
+- **普通 rebase 的對話框不變**:沒有範圍時仍全部勾選。
+
+程式在 `utils/git.ts` 的 `selectionRebaseRange`(外圍與範圍)、`rebaseRangeContains`(新基底在不在範圍內),以及 `gitGraphView.ts` 的 `selectionRangeOnto` 與 `openRebasePick`(預先勾選)。
 
 ## 為什麼未來的讀者會困惑
 

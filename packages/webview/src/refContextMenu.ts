@@ -16,6 +16,7 @@ import {
 import type { ContextMenuActionsVisibility } from "@ging/shared/types";
 
 import { ELLIPSIS, splitDisplayRemoteRef } from "./utils/git";
+import { fillTemplate } from "./utils/html";
 
 /**
  * What the menu was raised on, classified once at the DOM boundary. `kind`
@@ -90,12 +91,13 @@ export interface RefMenuContext {
   isCleanupCandidate: boolean;
   /** First issue URL matched in the ref's name (`firstIssueUrl`), or null. */
   issueUrl: string | null;
-  /** Whether this ref's rebase item replays the CTRL-compared range onto the
-   *  ref, rather than replaying the current branch onto it (#173). It is one
-   *  item either way — the comparison changes what it says and does, it does
-   *  not add a second row — so this only picks the label. The caller owns the
-   *  comparison state and must wire `actions.rebase` from the same fact. */
-  rebaseReplaysRange: boolean;
+  /** How many selected commits this ref's rebase item moves onto the ref, or
+   *  null when it replays the current branch onto it as it always did (#173,
+   *  #554). It is one item either way — the selection changes what it says and
+   *  does, it does not add a second row — so this only picks the label. The
+   *  caller owns the selection and must wire `actions.rebase` from the same
+   *  fact. */
+  rebaseSelectionSize: number | null;
   /** Items a host's webview entry adds to a branch's menu, beside checkout
    *  (`GraphMenuContributions.branch`, ADR-0035): the desktop entry's
    *  Checkout in New Worktree… (#513). None from the VS Code entry, whose
@@ -216,7 +218,10 @@ export function menuFor(target: RefTarget, ctx: RefMenuContext): ContextMenuElem
           },
           {
             title:
-              (ctx.rebaseReplaysRange ? l10n.rebaseRangeOnBranch : l10n.rebaseOnBranch) + ELLIPSIS,
+              (ctx.rebaseSelectionSize === null
+                ? l10n.rebaseOnBranch
+                : fillTemplate(l10n.rebaseSelectionHere, String(ctx.rebaseSelectionSize))) +
+              ELLIPSIS,
             icon: "rebase",
             visible: visible("rebase"),
             onClick: actions.rebase
