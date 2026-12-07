@@ -63,9 +63,11 @@ export function createHostShutdown(): HostShutdown {
  * of them.
  *
  * `stoppable` puts a git client under the same shutdown: the graph panel's
- * (#539), whose Fetch button and pushes reach git as its `raw` calls. Its
- * network commands run in the repository the client is bound to when each
- * starts, so a panel `setRepo` has moved runs them in the new one.
+ * (#539), whose Fetch button and pushes reach git as its `raw` calls. Each
+ * `getInstance` runs its network commands in the repository the client was
+ * bound to then, where that instance's local commands run: an action started
+ * after a panel `setRepo` runs in the new repository, one already running
+ * stays in its own.
  */
 export function createShutDownFetching(deps: {
   watcher: () => Pick<Watcher, "mute" | "unmute"> | undefined;
@@ -92,15 +94,14 @@ export function createShutDownFetching(deps: {
   const stoppable = (client: GitClient): GitClient => ({
     ...client,
     getInstance: () => {
+      // The repository it is bound to now, kept for this instance: an action
+      // holds the instance it took, and a `selectRepo` while it runs must not
+      // send its network commands to another repository than its local ones.
       const repo = client.getRepo();
       // Bound to no repository yet: nothing it runs goes to a remote.
       return repo === null || repo === ""
         ? client.getInstance()
-        : stoppableNetworkCommands(
-            client.getInstance(),
-            () => client.getRepo() ?? repo,
-            networkGit
-          );
+        : stoppableNetworkCommands(client.getInstance(), () => repo, networkGit);
     }
   });
   return { runRepoMutation, fetchService, stoppable };

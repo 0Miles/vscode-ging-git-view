@@ -247,6 +247,48 @@ describe("the graph panel's git client", () => {
   );
 });
 
+describe("the graph panel's git client, moved while an action runs", () => {
+  // An action holds the instance it took when it started; a `selectRepo`
+  // meanwhile moves the client, not that action. Its network commands run
+  // where its local ones do, in the repository it started in (#539 review).
+  it("runs a network command of an instance taken before setRepo in the repository it was taken in", async () => {
+    const first = makeRepo();
+    onTestFinished(() => rmrf(first));
+    const moved = makeRepo();
+    onTestFinished(() => rmrf(moved));
+    git(["branch", "only-in-first"], first);
+    const { ports } = fakePorts();
+    const { stoppable } = createShutDownFetching({
+      watcher: () => undefined,
+      afterMutation: () => {},
+      fetch: {
+        config: {
+          fetchAndPrune: () => false,
+          fetchAndPruneTags: () => false,
+          autoFetchEnabled: () => false,
+          autoFetchIntervalMinutes: () => 10
+        },
+        prompts: ports.prompts,
+        l10n: ports.l10n,
+        gitClientFor: (target) => gitClientFactory(target, "git").getInstance(),
+        currentRepo: () => first,
+        repoSource: { getRepos: () => ({}) }
+      },
+      networkGit: { gitPath: () => "git" }
+    });
+    const client = stoppable(gitClientFactory(first, "git"));
+
+    const taken = client.getInstance();
+    client.setRepo(moved);
+
+    // `ls-remote` goes through NetworkGit; `.` is the repository it runs in.
+    const listed = await taken.raw(["ls-remote", ".", "refs/heads/only-in-first"]);
+    expect(listed).toMatch(/\trefs\/heads\/only-in-first\n/);
+    // And the client, asked again, is in the repository it was moved to.
+    expect(await client.getInstance().raw(["ls-remote", ".", "refs/heads/only-in-first"])).toBe("");
+  });
+});
+
 describe("a host shutdown", () => {
   it("stops a fetch running under it, and resolves once that git has gone", async () => {
     const server = await hangingGitServer();
