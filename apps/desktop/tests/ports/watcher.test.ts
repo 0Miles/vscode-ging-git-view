@@ -1,20 +1,41 @@
+import { EventEmitter, once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { findGitDirs, type WatchPath } from "@ging/core/backend/queries/gitDirs";
+import { findWatchPathsOutside } from "@ging/core/extension/gitDirsOutside";
 import { createDesktopWatcher } from "@ging/desktop/ports/watcher";
 
 import { describeWatcherContract } from "@ging/core/tests/contracts/watcher";
-import { makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
 /** The paths `fs.statSync` is made to fail for, each look at one recorded:
  *  the watcher must not look at a folder on the main thread (#523 review),
  *  where a network share that does not answer freezes every window. */
 const syncLooks = vi.hoisted(() => ({ refused: new Set<string>(), at: [] as string[] }));
+/** A watch the test drives itself, the folders it was asked for, while
+ *  `fake` is set: what a platform sends when a watched folder is deleted
+ *  cannot be had from every platform's own watch (#515). */
+const fakeWatches = vi.hoisted(() => ({
+  fake: false,
+  made: [] as {
+    folder: string;
+    send: (event: string, file: string | null) => void;
+    closed: () => number;
+  }[],
+  /** Every folder a watch was asked for, faked or not. */
+  asked: [] as string[]
+}));
+/** While `hold` is set, every `fs.promises.stat` answers what it found only
+ *  once `hold` settles: a look the watcher began before a folder went away,
+ *  answered after (#515 review F1). */
+const statHold = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
+  const { EventEmitter: Emitter } = await import("node:events");
   const statSync = ((p: fs.PathLike, ...rest: unknown[]) => {
     if (syncLooks.refused.has(String(p))) {
       syncLooks.at.push(String(p));
@@ -22,7 +43,45 @@ vi.mock("node:fs", async (importOriginal) => {
     }
     return (actual.statSync as (...args: unknown[]) => unknown)(p, ...rest);
   }) as typeof actual.statSync;
-  return { ...actual, statSync, default: { ...actual, statSync } };
+  const watch = ((folder: fs.PathLike, ...rest: unknown[]) => {
+    fakeWatches.asked.push(String(folder));
+    if (!fakeWatches.fake)
+      return (actual.watch as (...args: unknown[]) => unknown)(folder, ...rest);
+    const listener = rest.at(-1) as (event: string, file: string | null) => void;
+    let closes = 0;
+    const watcher = Object.assign(new Emitter(), {
+      close: () => {
+        closes++;
+      }
+    });
+    fakeWatches.made.push({
+      folder: String(folder),
+      send: (event, file) => listener(event, file),
+      closed: () => closes
+    });
+    return watcher;
+  }) as typeof actual.watch;
+  const promises = {
+    ...actual.promises,
+    stat: (async (...args: unknown[]) => {
+      const found = (actual.promises.stat as (...a: unknown[]) => Promise<unknown>)(...args).then(
+        (stat) => ({ stat }),
+        (error: unknown) => ({ error })
+      );
+      const hold = statHold.hold;
+      if (hold !== null) await hold;
+      const answer = await found;
+      if ("error" in answer) throw answer.error;
+      return answer.stat;
+    }) as typeof actual.promises.stat
+  };
+  return {
+    ...actual,
+    statSync,
+    watch,
+    promises,
+    default: { ...actual, statSync, watch, promises }
+  };
 });
 
 // The real watcher on real folders, with its two delays shortened so the
@@ -153,5 +212,425 @@ describe("the desktop Watcher", () => {
     await s.write(repo, "f");
     await s.settle();
     expect(s.refreshes()).toBeGreaterThan(before);
+  });
+});
+
+/** A watcher whose look for the git dirs can be waited on: what it watches
+ *  outside the folder is watched once that look has landed. */
+function outsideSubject() {
+  let refreshes = 0;
+  const errors: string[] = [];
+  let looked: Promise<WatchPath[]> = Promise.resolve([]);
+  const look = findWatchPathsOutside({ gitPath: () => "git" });
+  const watcher = createDesktopWatcher(() => refreshes++, {
+    debounceMs: DEBOUNCE_MS,
+    resumeGraceMs: RESUME_GRACE_MS,
+    onError: (message) => errors.push(message),
+    outside: (repo) => (looked = look(repo))
+  });
+  const made: string[] = [];
+  // Stopped before its folders go: a folder watched on Windows is not let go.
+  onTestFinished(() => {
+    watcher.stop();
+    made.forEach(rmrf);
+  });
+  return {
+    watcher,
+    errors,
+    refreshes: () => refreshes,
+    settle: () => wait(SETTLED_MS),
+    /** A repository with a linked worktree beside it, and where git keeps
+     *  each one's metadata. The worktree's `.git` is a file: its HEAD and
+     *  reflog are in `<commonDir>/worktrees/<name>`, its branches in the
+     *  common dir — none of it in the worktree's folder (#514). */
+    linkedWorktree: async (name = "linked") => {
+      const main = makeRepo();
+      const beside = makeTempDir("ging-watch-wt-");
+      made.push(main, beside);
+      const worktree = toRepoPath(path.join(beside, name));
+      git(["worktree", "add", "-q", "-b", name, worktree], main);
+      const dirs = (await findGitDirs({ gitPath: "git", repoPath: worktree }))!;
+      return { main, worktree, beside, ...dirs };
+    },
+    /** Started on `repo`, its git dirs found and watched. */
+    start: async (repo: string) => {
+      watcher.start(repo);
+      await looked;
+      await wait(100);
+    },
+    /** Write `file`, a while after whatever came before it. */
+    put: async (file: string, text = String(Date.now())) => {
+      await wait(100);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    }
+  };
+}
+
+describe("the desktop Watcher on a linked worktree (#514)", () => {
+  it("refreshes once when the worktree's own HEAD and reflog change, its files untouched", async () => {
+    const s = outsideSubject();
+    const wt = await s.linkedWorktree();
+    await s.start(wt.worktree);
+
+    // A checkout made outside GING, as git writes it: HEAD, then its reflog.
+    await s.put(path.join(wt.gitDir, "HEAD"), "ref: refs/heads/main\n");
+    fs.appendFileSync(path.join(wt.gitDir, "logs", "HEAD"), "checkout: moving to main\n");
+    await s.settle();
+    expect(s.refreshes()).toBe(1);
+
+    // The reflog alone: a commit on a detached HEAD whose HEAD write was missed.
+    fs.appendFileSync(path.join(wt.gitDir, "logs", "HEAD"), "commit: x\n");
+    await s.settle();
+    expect(s.refreshes()).toBe(2);
+  });
+
+  it("refreshes for a checkout and a commit made by git in the worktree", async () => {
+    const s = outsideSubject();
+    const wt = await s.linkedWorktree();
+    await s.start(wt.worktree);
+
+    await wait(100);
+    git(["checkout", "-q", "--detach"], wt.worktree);
+    await s.settle();
+    expect(s.refreshes()).toBeGreaterThan(0);
+
+    const before = s.refreshes();
+    git(["commit", "-q", "--allow-empty", "-m", "outside"], wt.worktree);
+    await s.settle();
+    expect(s.refreshes()).toBeGreaterThan(before);
+  });
+
+  it("refreshes when another worktree moves a branch, loose or packed", async () => {
+    const s = outsideSubject();
+    const wt = await s.linkedWorktree();
+    await s.start(wt.worktree);
+
+    // In the main worktree, outside GING: refs/heads/main moves.
+    await wait(100);
+    git(["commit", "-q", "--allow-empty", "-m", "elsewhere"], wt.main);
+    await s.settle();
+    expect(s.refreshes()).toBeGreaterThan(0);
+
+    let before = s.refreshes();
+    await s.put(path.join(wt.commonDir, "refs", "heads", "topic", "deep"), "0".repeat(40));
+    await s.settle();
+    expect(s.refreshes()).toBe(before + 1);
+
+    before = s.refreshes();
+    await s.put(path.join(wt.commonDir, "packed-refs"), "# pack-refs with: peeled\n");
+    await s.settle();
+    expect(s.refreshes()).toBe(before + 1);
+  });
+
+  it("refreshes when a worktree is added or removed outside GING", async () => {
+    const s = outsideSubject();
+    const wt = await s.linkedWorktree();
+    await s.start(wt.worktree);
+    const other = toRepoPath(path.join(wt.beside, "other"));
+
+    await wait(100);
+    git(["worktree", "add", "-q", "-b", "other", other], wt.main);
+    await s.settle();
+    expect(s.refreshes()).toBeGreaterThan(0);
+
+    const before = s.refreshes();
+    git(["worktree", "remove", other], wt.main);
+    await s.settle();
+    expect(s.refreshes()).toBeGreaterThan(before);
+  });
+
+  it("ignores what git writes beside the files it watches there", async () => {
+    const s = outsideSubject();
+    const wt = await s.linkedWorktree();
+    await s.start(wt.worktree);
+
+    await s.put(path.join(wt.commonDir, "FETCH_HEAD"));
+    await s.put(path.join(wt.gitDir, "logs", "ORIG_HEAD"));
+    await s.put(path.join(wt.commonDir, "objects", "ab", "cdef"));
+    await s.settle();
+    expect(s.refreshes()).toBe(0);
+  });
+
+  it("watches the git dirs of the worktree it switched to, and no longer the one it left", async () => {
+    const s = outsideSubject();
+    const left = await s.linkedWorktree("left");
+    const to = await s.linkedWorktree("to");
+    await s.start(left.worktree);
+    await s.start(to.worktree);
+
+    await s.put(path.join(left.gitDir, "HEAD"), "ref: refs/heads/main\n");
+    await s.put(path.join(left.commonDir, "refs", "heads", "left"), "0".repeat(40));
+    await s.settle();
+    expect(s.refreshes()).toBe(0);
+
+    await s.put(path.join(to.gitDir, "HEAD"), "ref: refs/heads/main\n");
+    await s.settle();
+    expect(s.refreshes()).toBe(1);
+  });
+
+  it.each(["stop", "start another"] as const)(
+    "watches nothing of a worktree it was left by %s before git said where its git dirs are (review F3)",
+    async (leave) => {
+      let refreshes = 0;
+      const asks: { repo: string; answer: (paths: WatchPath[]) => void }[] = [];
+      const watcher = createDesktopWatcher(() => refreshes++, {
+        debounceMs: DEBOUNCE_MS,
+        resumeGraceMs: RESUME_GRACE_MS,
+        outside: (repo) => new Promise<WatchPath[]>((answer) => asks.push({ repo, answer }))
+      });
+      onTestFinished(() => watcher.stop());
+      const s = outsideSubject();
+      const left = await s.linkedWorktree("left");
+
+      watcher.start(left.worktree);
+      if (leave === "stop") watcher.stop();
+      else watcher.start((await s.linkedWorktree("other")).worktree);
+      fakeWatches.asked.length = 0;
+      // Git answers for the worktree left only now.
+      asks[0].answer(await findWatchPathsOutside({ gitPath: () => "git" })(left.worktree));
+      await wait(100);
+
+      // Nothing of it watched: none of its git dirs' folders asked for.
+      expect(fakeWatches.asked, leave).toEqual([]);
+      await s.put(path.join(left.gitDir, "HEAD"), "ref: refs/heads/main\n");
+      await s.settle();
+      expect(refreshes, leave).toBe(0);
+    }
+  );
+
+  it("watches nothing there once stopped, nor while muted", async () => {
+    const s = outsideSubject();
+    const wt = await s.linkedWorktree();
+    await s.start(wt.worktree);
+
+    s.watcher.mute();
+    await s.put(path.join(wt.gitDir, "HEAD"), "ref: refs/heads/main\n");
+    await s.settle();
+    expect(s.refreshes()).toBe(0);
+    s.watcher.unmute();
+    await s.settle();
+
+    s.watcher.stop();
+    await s.put(path.join(wt.gitDir, "HEAD"), "ref: refs/heads/linked\n");
+    await s.settle();
+    expect(s.refreshes()).toBe(0);
+  });
+});
+
+describe("the desktop Watcher when its folder is deleted (#515)", () => {
+  /** The watcher on a real folder, its watch one the test drives. */
+  function faked() {
+    fakeWatches.fake = true;
+    fakeWatches.made.length = 0;
+    onTestFinished(() => {
+      fakeWatches.fake = false;
+      fakeWatches.made.length = 0;
+    });
+    const s = subject();
+    const repo = s.repo("gone");
+    s.watcher.start(repo);
+    const [watch] = fakeWatches.made;
+    expect(watch.folder).toBe(repo);
+    return { ...s, repo, watch };
+  }
+
+  it("stops when its folder's own event comes while a look begun for an earlier one is under way (review F1)", async () => {
+    const s = faked();
+    const gate = new EventEmitter();
+    statHold.hold = once(gate, "open").then(() => {});
+    onTestFinished(() => {
+      statHold.hold = null;
+    });
+    // A file in it changed: a look begins, and finds the folder there...
+    s.watch.send("change", "f");
+    await wait(50);
+    // ...but answers only after the folder went, its own event come meanwhile,
+    // as Linux sends an `rm -rf` of it.
+    rmrf(s.repo);
+    s.watch.send("rename", "");
+    statHold.hold = null;
+    gate.emit("open");
+    await vi.waitFor(() => expect(s.watch.closed()).toBe(1));
+    expect(s.errors).toEqual([`Stopped watching ${s.repo}: the folder is not there any more`]);
+    await s.settle();
+    expect(s.errors).toHaveLength(1);
+  });
+
+  it("closes a watch outside its folder whose folder is gone, says so once, and keeps the Tab's (review F2)", async () => {
+    fakeWatches.fake = true;
+    fakeWatches.made.length = 0;
+    onTestFinished(() => {
+      fakeWatches.fake = false;
+      fakeWatches.made.length = 0;
+    });
+    const s = subject();
+    const repo = s.repo("linked");
+    // The main clone's branches, elsewhere: the main clone deleted under it.
+    const heads = path.join(s.repo("main"), "refs", "heads");
+    fs.mkdirSync(heads, { recursive: true });
+    let refreshes = 0;
+    const errors: string[] = [];
+    const watcher = createDesktopWatcher(() => refreshes++, {
+      debounceMs: DEBOUNCE_MS,
+      resumeGraceMs: RESUME_GRACE_MS,
+      onError: (message) => errors.push(message),
+      outside: async () => [{ base: heads, glob: "**" }]
+    });
+    onTestFinished(() => watcher.stop());
+    watcher.start(repo);
+    await vi.waitFor(() => expect(fakeWatches.made.map((w) => w.folder)).toContain(heads));
+    const [root, branches] = fakeWatches.made;
+
+    rmrf(heads);
+    for (let i = 0; i < 1000; i++) branches.send("rename", heads);
+    await vi.waitFor(() => expect(branches.closed()).toBe(1));
+    await vi.waitFor(() =>
+      expect(errors).toEqual([`Stopped watching ${heads}: the folder is not there any more`])
+    );
+    await s.settle();
+    const after = refreshes;
+
+    for (let i = 0; i < 1000; i++) branches.send("rename", heads);
+    await s.settle();
+    expect(refreshes).toBe(after);
+    expect(errors).toHaveLength(1);
+    expect(branches.closed()).toBe(1);
+    // The Tab's own folder is still there, and still watched.
+    expect(root.closed()).toBe(0);
+    expect(await watcher.isWatching(repo)).toBe(true);
+    root.send("change", "f");
+    await s.settle();
+    expect(refreshes).toBe(after + 1);
+  });
+
+  it.each(["heard by the outside watches only", "heard by the Tab's watch last"] as const)(
+    "says one line when the Tab's folder goes with the folders outside it, %s (review F4)",
+    async (heard) => {
+      fakeWatches.fake = true;
+      fakeWatches.made.length = 0;
+      onTestFinished(() => {
+        fakeWatches.fake = false;
+        fakeWatches.made.length = 0;
+      });
+      const s = subject();
+      // A linked worktree kept inside its main clone (`main/.wt/x`), the main
+      // clone deleted whole: its git dirs and the Tab's folder go together.
+      const main = s.repo("main");
+      const repo = path.join(main, ".wt", "x");
+      const gitDir = path.join(main, ".git", "worktrees", "x");
+      const heads = path.join(main, ".git", "refs", "heads");
+      for (const folder of [repo, path.join(gitDir, "logs"), heads]) {
+        fs.mkdirSync(folder, { recursive: true });
+      }
+      let refreshes = 0;
+      const errors: string[] = [];
+      const watcher = createDesktopWatcher(() => refreshes++, {
+        debounceMs: DEBOUNCE_MS,
+        resumeGraceMs: RESUME_GRACE_MS,
+        onError: (message) => errors.push(message),
+        outside: async () => [
+          { base: gitDir, glob: "HEAD" },
+          { base: path.join(gitDir, "logs"), glob: "HEAD" },
+          { base: heads, glob: "**" }
+        ]
+      });
+      onTestFinished(() => watcher.stop());
+      watcher.start(repo);
+      await vi.waitFor(() => expect(fakeWatches.made).toHaveLength(4));
+      const [root, ...outsideWatches] = fakeWatches.made;
+      await wait(50);
+
+      // The git dirs go first, the Tab's folder after them.
+      rmrf(path.join(main, ".git"));
+      for (const w of outsideWatches) w.send("rename", "");
+      await wait(5);
+      rmrf(main);
+      if (heard === "heard by the Tab's watch last") root.send("rename", "");
+      await s.settle();
+
+      expect(errors).toEqual([`Stopped watching ${repo}: the folder is not there any more`]);
+      expect(root.closed()).toBe(1);
+      for (const w of outsideWatches) expect(w.closed()).toBe(1);
+      expect(await watcher.isWatching(repo)).toBe(false);
+      // The Tab is told, to find its folder gone (#454).
+      expect(refreshes).toBeGreaterThanOrEqual(1);
+    }
+  );
+
+  it("stops at the first event naming the folder itself once it is gone, and says so once", async () => {
+    const s = faked();
+    rmrf(s.repo);
+    // As Windows sends it: rename events without end, named by the folder's
+    // own absolute path.
+    for (let i = 0; i < 1000; i++) s.watch.send("rename", s.repo.replace(/\//g, path.sep));
+    await vi.waitFor(() => expect(s.watch.closed()).toBe(1));
+    expect(s.errors).toEqual([expect.stringMatching(/the folder is not there/)]);
+    expect(s.errors[0]).toContain(s.repo);
+    expect(await s.watcher.isWatching(s.repo)).toBe(false);
+    await s.settle();
+    // Told once, so the Tab looks again and finds its folder gone (#454).
+    expect(s.refreshes()).toBe(1);
+
+    for (let i = 0; i < 1000; i++) s.watch.send("rename", s.repo);
+    await s.settle();
+    expect(s.errors).toHaveLength(1);
+    expect(s.refreshes()).toBe(1);
+    expect(s.watch.closed()).toBe(1);
+  });
+
+  it("stops at the first event of any kind once its folder is gone", async () => {
+    const s = faked();
+    rmrf(s.repo);
+    s.watch.send("change", "f");
+    await vi.waitFor(() => expect(s.watch.closed()).toBe(1));
+    expect(s.errors).toEqual([expect.stringContaining(s.repo)]);
+    s.watch.send("change", "f");
+    s.watch.send("rename", null);
+    await s.settle();
+    expect(s.errors).toHaveLength(1);
+    expect(s.refreshes()).toBe(1);
+  });
+
+  it("keeps watching while its folder is there, whatever names it", async () => {
+    const s = faked();
+    // An attribute of the folder itself changed, and files in it.
+    s.watch.send("rename", s.repo);
+    s.watch.send("change", path.basename(s.repo));
+    s.watch.send("change", "f");
+    s.watch.send("rename", "g");
+    await s.settle();
+    expect(s.watch.closed()).toBe(0);
+    expect(s.errors).toEqual([]);
+    expect(s.refreshes()).toBe(1);
+    expect(await s.watcher.isWatching(s.repo)).toBe(true);
+  });
+
+  it("refreshes nothing when its folder goes while muted: GING's own command took it", async () => {
+    const s = faked();
+    s.watcher.mute();
+    rmrf(s.repo);
+    s.watch.send("rename", s.repo);
+    await vi.waitFor(() => expect(s.watch.closed()).toBe(1));
+    await s.settle();
+    expect(s.errors).toHaveLength(1);
+    expect(s.refreshes()).toBe(0);
+  });
+});
+
+describe("the desktop Watcher when its folder is deleted, on this platform's own watch (#515)", () => {
+  it("stops, and says so once", async () => {
+    const s = subject();
+    const repo = s.repo("deleted");
+    fs.mkdirSync(path.join(repo, "sub"));
+    fs.writeFileSync(path.join(repo, "sub", "a"), "a");
+    s.watcher.start(repo);
+    await wait(100);
+    rmrf(repo);
+    await vi.waitFor(() => expect(s.errors).toHaveLength(1), { timeout: 3000 });
+    expect(s.errors[0]).toContain(repo);
+    await s.settle();
+    expect(s.errors).toHaveLength(1);
+    expect(await s.watcher.isWatching(repo)).toBe(false);
   });
 });
