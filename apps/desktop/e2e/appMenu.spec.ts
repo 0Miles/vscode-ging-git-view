@@ -8,13 +8,14 @@ import { type ElectronApplication, expect, type Page, test } from "@playwright/t
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, ELECTRON, launchApp } from "./launch";
 import {
+  answerFolderDialog,
   clickMenu,
   menuEnabled,
   putTerminalOnPath,
   standInTerminals,
   terminalsStarted
 } from "./mainProcess";
-import { focusedNewTabPage, focusedTabPage, windowPage } from "./tabPages";
+import { focusedNewTabPage, focusedTabPage, stripTabs, windowPage } from "./tabPages";
 
 // The application menu, the desktop host's entry to core's command services
 // (#396). Each entry is triggered as the E2E can — `getMenuItemById(id).click()`
@@ -216,6 +217,64 @@ test("with a new tab in front, the graph's entries are not offered, and Set Git 
   const globalConfig = readFileSync(path.join(scratch, "home", ".gitconfig"), "utf8");
   expect(globalConfig).toContain("name = Carol");
   expect(globalConfig).toContain("email = carol@example.com");
+  expect(await closeAndReadLog()).not.toMatch(/ERROR:/);
+});
+
+test("Set Git User Details waiting on a new tab's Welcome page: what opens meanwhile comes forward in a Tab of its own, the strip marks the new tab asking, and clicking it brings the question back (#527)", async () => {
+  const launched = fixtureRepo();
+  const folder = fixtureRepo();
+  const electronApp = await launch();
+  const window = await windowPage(electronApp);
+  const welcome = await focusedNewTabPage(electronApp);
+  const askedBoxes = await answerMessageBoxes(electronApp);
+  expect(await clickMenu(electronApp, "ging.setGitUserDetails")).toBe(true);
+  const input = welcome.locator("#hostPromptInput");
+  await expect(input).toBeFocused();
+  const [{ id: newTabId }] = await stripTabs(window);
+  const newEntry = window.locator(`#tabStrip .tab[data-tab-id="${newTabId}"]`);
+  // In front, it shows its question itself.
+  await expect(newEntry.locator(".tabAsking")).toHaveCount(0);
+
+  /** The question still there once the new tab is clicked in the strip. */
+  const backToTheQuestion = async () => {
+    await newEntry.click();
+    await expect(newEntry).toHaveClass(/focused/);
+    await expect(newEntry.locator(".tabAsking")).toHaveCount(0);
+    await expect(welcome.locator("#hostPrompt")).toBeVisible();
+  };
+
+  // Another instance's launch: its repository in a Tab of its own, in front,
+  // not in the new tab's place.
+  await launchAgain("--repo", launched.path);
+  await focusedTabPage(electronApp, 2);
+  await expect(newEntry.locator(".tabAsking")).toHaveCount(1);
+  await backToTheQuestion();
+
+  // The menu's Open Folder, likewise.
+  await answerFolderDialog(electronApp, folder.path);
+  expect(await clickMenu(electronApp, "ging.openFolder")).toBe(true);
+  await focusedTabPage(electronApp, 3);
+  await expect(newEntry.locator(".tabAsking")).toHaveCount(1);
+  await backToTheQuestion();
+
+  // Answered there, as if nothing had come in front of it.
+  await input.fill("Carol");
+  await input.press("Enter");
+  await expect(
+    welcome.getByRole("textbox", { name: "Git user email (leave blank to unset)" })
+  ).toBeVisible();
+  await input.fill("carol@example.com");
+  await input.press("Enter");
+  await expect(welcome.locator("#hostPrompt .hostPromptItem")).toHaveText([
+    "All Repositories (global)"
+  ]);
+  await welcome.keyboard.press("Enter");
+  await expect(welcome.locator("#hostPrompt")).toBeHidden();
+  await expect
+    .poll(() => askedBoxes())
+    .toEqual([expect.objectContaining({ message: "Git user details updated." })]);
+  expect(readFileSync(path.join(scratch, "home", ".gitconfig"), "utf8")).toContain("name = Carol");
+  await expect(window.locator("#tabStrip .tabAsking")).toHaveCount(0);
   expect(await closeAndReadLog()).not.toMatch(/ERROR:/);
 });
 

@@ -1,4 +1,4 @@
-import type { OpenDialogOptions } from "electron";
+import type { MessageBoxOptions, OpenDialogOptions } from "electron";
 import { describe, expect, it } from "vitest";
 
 import type { CloneProgress } from "@ging/core/backend/actions/clone";
@@ -37,6 +37,8 @@ type Answers = {
   credentials?: string;
   /** Whether taking the credentials out of the remote URL works. */
   removes?: boolean;
+  /** Taking them out is held until the test settles it (`removals`). */
+  holdRemoval?: boolean;
 };
 
 function make(answers: Answers = {}) {
@@ -54,6 +56,18 @@ function make(answers: Answers = {}) {
   /** Whether the clone said it was busy as core and the Tabs were reached. */
   const busyAt: [string, boolean][] = [];
   const clones: Pending[] = [];
+  /** Takings out of the credentials held (`holdRemoval`), each settled with
+   *  whether it worked. */
+  const removals: ((removed: boolean) => void)[] = [];
+  /** The message boxes shown over no window. */
+  const windowlessBoxes: MessageBoxOptions[] = [];
+  /** Whether the clone said it was busy, each time it said what changed. */
+  const busyAtChange: boolean[] = [];
+  /** Launches that came during the clone, waiting for it to end: opened, as
+   *  the window opened them before #501, the moment a change finds it idle
+   *  (#527). */
+  const launchesWaiting = ["/elsewhere/launched"];
+  const launchesOpened: string[] = [];
   const routes = { made: 0, disposed: 0 };
   let changes = 0;
   let clock = 0;
@@ -97,6 +111,7 @@ function make(answers: Answers = {}) {
         events.push("remove");
         busyAt.push(["remove", cloning.busy()]);
         removed.push([repo, url]);
+        if (answers.holdRemoval) return new Promise<boolean>((settle) => removals.push(settle));
         return answers.removes ?? true;
       },
       cloneRepo: (url, folder, run = {}) => {
@@ -118,8 +133,16 @@ function make(answers: Answers = {}) {
       busyAt.push(["open", cloning.busy()]);
       opened.push(repo);
     },
+    windowlessDialogs: {
+      showMessageBox: async (options) => {
+        windowlessBoxes.push(options);
+        return { response: 0 };
+      }
+    },
     onChange: () => {
       changes += 1;
+      busyAtChange.push(cloning.busy());
+      if (!cloning.busy()) launchesOpened.push(...launchesWaiting.splice(0));
     },
     now: () => clock
   });
@@ -133,6 +156,10 @@ function make(answers: Answers = {}) {
     removed,
     busyAt,
     clones,
+    removals,
+    windowlessBoxes,
+    busyAtChange,
+    launchesOpened,
     routes,
     changes: () => changes,
     tick: (ms: number) => {
@@ -297,6 +324,37 @@ describe("Clone Repository", () => {
     expect(h.cloning.busy()).toBe(false);
   });
 
+  it("stays busy from being asked for until the clone runs: no Tab opens as the questions end (#527)", async () => {
+    const h = make();
+
+    const done = h.cloning.clone();
+    const clone = await started(h);
+
+    // Every change said, the URL and folder asked and the clone started,
+    // found it busy: nothing waiting for it opened.
+    expect(h.busyAtChange.length).toBeGreaterThan(0);
+    expect(h.busyAtChange.every(Boolean)).toBe(true);
+    expect(h.launchesOpened).toEqual([]);
+    expect(h.cloning.busy()).toBe(true);
+    clone.settle(undefined);
+    await done;
+  });
+
+  it.each([
+    ["the URL is dismissed", { url: undefined }],
+    ["the folder dialog is cancelled", { folder: null }]
+  ] satisfies [string, Answers][])(
+    "is idle again, and says so, when %s (#527)",
+    async (_, answers) => {
+      const h = make(answers);
+
+      await h.cloning.clone();
+
+      expect(h.busyAtChange).toEqual([true, false]);
+      expect(h.launchesOpened).toEqual(["/elsewhere/launched"]);
+    }
+  );
+
   it("cancels the clone running when the window goes, opens nothing, and says when it has ended", async () => {
     const h = make();
 
@@ -409,6 +467,29 @@ describe("Clone Repository of a URL with credentials in it (#471)", () => {
     expect(h.cloning.busy()).toBe(false);
   });
 
+  it("is busy while the credentials are being taken out: no second clone, and nothing waiting opens (#528)", async () => {
+    const h = make({ url: URL_WITH_TOKEN, credentials: STRIP, holdRemoval: true });
+
+    const done = h.cloning.clone();
+    (await started(h)).settle({ repo: "/work/app" });
+    await expect.poll(() => h.removals.length).toBe(1);
+
+    expect(h.cloning.busy()).toBe(true);
+    // The menu's Clone, or the Welcome page's, asked for meanwhile, does
+    // nothing.
+    await h.cloning.clone();
+    expect(h.asked.filter(([kind]) => kind === "input")).toHaveLength(1);
+    expect(h.logged).toContain("clone: one is already being asked for or running");
+    expect(h.busyAtChange.every(Boolean)).toBe(true);
+    expect(h.launchesOpened).toEqual([]);
+    expect(h.opened).toEqual([]);
+
+    h.removals[0](true);
+    await done;
+    expect(h.opened).toEqual(["/work/app"]);
+    expect(h.launchesOpened).toEqual([]);
+  });
+
   it("clones as before when asked to keep them, and asks nothing more", async () => {
     const h = make({ url: URL_WITH_TOKEN, credentials: KEEP });
 
@@ -434,13 +515,14 @@ describe("Clone Repository of a URL with credentials in it (#471)", () => {
 
     expect(h.opened).toEqual(["/work/app"]);
     expect(h.warned).toEqual(["desktop.clone.credentials.notRemoved|/work/app"]);
+    expect(h.windowlessBoxes).toEqual([]);
     expect(h.logged).toContain(
       "clone: could not remove the credentials from the remote URL of /work/app"
     );
     expectNoToken(h);
   });
 
-  it("warns of nothing when the credentials cannot be taken out after the window has gone", async () => {
+  it("says so in a box over no window when the credentials cannot be taken out after the window has gone (#528)", async () => {
     const h = make({ url: URL_WITH_TOKEN, credentials: STRIP, removes: false });
 
     const done = h.cloning.clone();
@@ -449,10 +531,38 @@ describe("Clone Repository of a URL with credentials in it (#471)", () => {
     clone.settle({ repo: "/work/app" });
     await Promise.all([done, disposed]);
 
-    // No box with no window to sit over: the log says it all the same.
+    // Not on the Welcome page's, whose window is gone: a box of its own.
     expect(h.warned).toEqual([]);
+    expect(h.windowlessBoxes).toEqual([
+      { type: "warning", message: "desktop.clone.credentials.notRemoved|/work/app" }
+    ]);
+    expect(h.logged).toContain(
+      "clone: could not remove the credentials from the remote URL of /work/app"
+    );
     expect(h.opened).toEqual([]);
     expectNoToken(h);
+  });
+
+  it("has not ended, for the window going, until the credentials are taken out (#528)", async () => {
+    const h = make({ url: URL_WITH_TOKEN, credentials: STRIP, holdRemoval: true });
+
+    const done = h.cloning.clone();
+    const clone = await started(h);
+    let ended = false;
+    const disposed = h.cloning.dispose().then(() => {
+      ended = true;
+    });
+    clone.settle({ repo: "/work/app" });
+    // Taken out all the same: the clone is on the disk.
+    await expect.poll(() => h.removals.length).toBe(1);
+    await Promise.resolve();
+    expect(ended).toBe(false);
+
+    h.removals[0](true);
+    await Promise.all([done, disposed]);
+    expect(ended).toBe(true);
+    expect(h.windowlessBoxes).toEqual([]);
+    expect(h.opened).toEqual([]);
   });
 
   it("removes nothing from a clone that failed", async () => {

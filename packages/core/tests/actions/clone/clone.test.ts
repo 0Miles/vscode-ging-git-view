@@ -397,7 +397,13 @@ describe("urlWithoutCredentials", () => {
     ["https://user:token@example.com/repo.git", "https://example.com/repo.git"],
     ["https://token@example.com", "https://example.com"],
     ["https://example.com/a@b", "https://example.com/a@b"],
-    ["git@github.com:owner/repo.git", "git@github.com:owner/repo.git"]
+    ["git@github.com:owner/repo.git", "git@github.com:owner/repo.git"],
+    // The authority ends at a query or a fragment too (RFC 3986 3.2): an `@`
+    // after either is no user info (#528).
+    ["https://host?x=a@b", "https://host?x=a@b"],
+    ["https://host#a@b", "https://host#a@b"],
+    ["https://u:p@host?x=a@b", "https://host?x=a@b"],
+    ["https://u:p@host#a@b", "https://host#a@b"]
   ])("shows %s as %s", (url, shown) => {
     expect(urlWithoutCredentials(url)).toBe(shown);
   });
@@ -418,7 +424,11 @@ describe("urlHasCredentials", () => {
     // An `@` with nothing before it is no user name, let alone a token.
     ["https://@host/o/r.git", false],
     ["http://@host/r", false],
-    ["file:///tmp/r", false]
+    ["file:///tmp/r", false],
+    // An `@` in a query or a fragment is no user info (#528).
+    ["https://host?x=a@b", false],
+    ["https://host#a@b", false],
+    ["https://u:p@host?x=a@b", true]
   ])("%s: %s", (url, has) => {
     expect(urlHasCredentials(url)).toBe(has);
   });
