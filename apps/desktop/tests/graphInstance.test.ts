@@ -622,7 +622,14 @@ describe("a graph instance", () => {
       timeout: 5000,
       interval: 50
     });
-    expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
+    // Its watch on the folder that went away stopped, and said so at most
+    // once (#515): whether a watch hears its own folder moved away is the
+    // platform's to say. Nothing else went wrong.
+    const errors = logged.filter((line) => line.startsWith("ERROR"));
+    expect(errors.length).toBeLessThanOrEqual(1);
+    expect(errors).toEqual(
+      errors.map(() => `ERROR: Stopped watching ${repo}: the folder is not there any more`)
+    );
   });
 
   it("stops watching its folder when disposed of, even when another part of it throws (#510)", async () => {

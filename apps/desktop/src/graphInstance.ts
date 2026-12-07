@@ -13,6 +13,7 @@ import { createConflictCommands } from "@ging/core/extension/conflictCommands";
 import { createFetchService } from "@ging/core/extension/fetchService";
 import { createFileBlameService } from "@ging/core/extension/fileBlameService";
 import { createFileHistoryService } from "@ging/core/extension/fileHistoryService";
+import { findWatchPathsOutside } from "@ging/core/extension/gitDirsOutside";
 import { buildGraphViewState } from "@ging/core/extension/graphViewState";
 import {
   type MessageHandlerDeps,
@@ -304,7 +305,12 @@ export function createGraphInstance(
     void bridge.post({ command: "refresh" });
     sideViews.refresh();
   };
-  const watcher = createDesktopWatcher(refresh, { onError: logger.logError });
+  // A linked worktree's HEAD, reflog and branches are kept outside its folder,
+  // and watched there too (#514).
+  const watcher = createDesktopWatcher(refresh, {
+    onError: logger.logError,
+    outside: findWatchPathsOutside({ gitPath: shared.gitPath, gitEnv })
+  });
   const bridge = webviewBridgeFactory(channel, watcher, () => {
     // Every branch mutation lands here, the side views' included (they run in
     // the graph, #399), and nothing else redraws them afterwards: the watcher

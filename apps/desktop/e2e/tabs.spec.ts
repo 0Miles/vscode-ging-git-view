@@ -194,6 +194,69 @@ test("a Tab whose folder has gone comes back saying so, until it is closed", asy
   expect((await stripTabs(window)).map(({ title }) => title)).toEqual([path.basename(kept.path)]);
 });
 
+test("a Tab whose folder is deleted while it is open stops watching it, says so once, and the app goes on (#515)", async () => {
+  const [kept, deleted] = [fixtureRepo(), fixtureRepo()];
+  const deletedSpelled = spelled(deleted);
+  const electronApp = await launch("--repo", kept.path);
+  const window = await windowPage(electronApp);
+  await focusedTabPage(electronApp);
+  // Every event a watch on the deleted Tab's folder is given, counted in the
+  // main process: on Windows such a watch is sent events without end once its
+  // folder is gone, and never closed.
+  await electronApp.evaluate((_, folder) => {
+    const node = process.mainModule!.require.bind(process.mainModule);
+    const fs = node("node:fs") as typeof import("node:fs");
+    const counts = globalThis as Record<string, unknown>;
+    counts.rootWatchEvents = 0;
+    const realWatch = fs.watch;
+    fs.watch = ((target: string, ...rest: unknown[]) => {
+      const listener = rest.at(-1);
+      if (String(target).replace(/\\/g, "/") !== folder || typeof listener !== "function") {
+        return (realWatch as (...args: unknown[]) => unknown)(target, ...rest);
+      }
+      return (realWatch as (...args: unknown[]) => unknown)(
+        target,
+        ...rest.slice(0, -1),
+        (...args: unknown[]) => {
+          counts.rootWatchEvents = (counts.rootWatchEvents as number) + 1;
+          (listener as (...args: unknown[]) => void)(...args);
+        }
+      );
+    }) as typeof fs.watch;
+  }, deletedSpelled);
+  const events = () =>
+    electronApp.evaluate(() => (globalThis as Record<string, unknown>).rootWatchEvents as number);
+  await launchAgain("--repo", deleted.path);
+  const page = await focusedTabPage(electronApp, 2);
+  await expect(page.locator("#commitTable tr.commit")).toHaveCount(deleted.commits.length);
+
+  rmSync(deleted.path, { recursive: true, force: true });
+  const stopped = `Stopped watching ${deletedSpelled}: the folder is not there any more`;
+  const log = () => readFileSync(path.join(scratch, "userData", "logs", "main.log"), "utf8");
+  await expect.poll(log).toContain(stopped);
+  // Its watch heard of it, and hears nothing more.
+  const heard = await events();
+  expect(heard).toBeGreaterThan(0);
+  await page.waitForTimeout(1_000);
+  expect(await events()).toBe(heard);
+
+  // The app still answers: the other Tab is brought to the front and drawn,
+  // and the deleted one closed.
+  const keptTab = window.locator("#tabStrip .tab", { hasText: path.basename(kept.path) });
+  await keptTab.click();
+  await expect
+    .poll(async () => (await stripTabs(window)).find(({ focused }) => focused)?.title)
+    .toBe(path.basename(kept.path));
+  const keptPage = await focusedTabPage(electronApp, 2);
+  await expect(keptPage.locator("#commitTable tr.commit")).toHaveCount(kept.commits.length);
+  const deletedTab = window.locator("#tabStrip .tab", { hasText: path.basename(deleted.path) });
+  await deletedTab.locator(".tabClose").click();
+  await expect(window.locator("#tabStrip .tab")).toHaveCount(1);
+
+  const logged = await closeAndReadLog();
+  expect(logged.split(stopped).length - 1).toBe(1);
+});
+
 test("closing the last Tab opens a new tab in its place, with nothing to run the graph's commands on", async () => {
   const repo = fixtureRepo();
   const electronApp = await launch("--repo", repo.path);
