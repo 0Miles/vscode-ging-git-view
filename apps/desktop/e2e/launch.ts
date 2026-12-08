@@ -11,20 +11,33 @@ export const ELECTRON = require("electron") as unknown as string;
 const QUIET_WINDOWS = path.join(__dirname, "quietWindows.js");
 
 /**
+ * What every E2E launch loads ahead of the app's main, as Electron's own `-r`
+ * switches: exitWithRunner.js always, so a run that is killed leaves no app
+ * behind; quietWindows.js unless `GING_E2E_SHOW=1`.
+ */
+export function preloads(): string[] {
+  const exitWithRunner = ["-r", path.join(__dirname, "exitWithRunner.js")];
+  return process.env.GING_E2E_SHOW === "1"
+    ? exitWithRunner
+    : [...exitWithRunner, "-r", QUIET_WINDOWS];
+}
+
+/**
  * Start the app the way every E2E does: `args` as on its command line (the app
  * directory among them), `env` for it and its git. Its windows are drawn out
  * of the user's sight and never take the keyboard or the mouse
  * (quietWindows.js), so a local run leaves the desktop alone;
- * `GING_E2E_SHOW=1` shows them as the app would, to watch a run.
+ * `GING_E2E_SHOW=1` shows them as the app would, to watch a run. It goes
+ * when the run that launched it does, however that run ends
+ * (exitWithRunner.js).
  */
 export async function launchApp(
   args: string[],
   env?: NodeJS.ProcessEnv
 ): Promise<ElectronApplication> {
-  const quiet = process.env.GING_E2E_SHOW === "1" ? [] : ["-r", QUIET_WINDOWS];
   const app = await _electron.launch({
     executablePath: ELECTRON,
-    args: [...quiet, ...args],
+    args: [...preloads(), ...args],
     ...(env !== undefined && { env: env as Record<string, string> })
   });
   showFirstGraphSteps(app);
