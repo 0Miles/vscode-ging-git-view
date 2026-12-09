@@ -1,0 +1,72 @@
+# The desktop app's installers, built by .github/workflows/desktop-release.yml
+# and attached to the GitHub Release: an NSIS installer for Windows, a DMG per
+# architecture for macOS and a .deb for Linux.
+#
+# The version is the release's, passed in as -c.extraMetadata.version; the
+# package itself stays at 0.0.0 (release-please does not version it).
+appId: tw.miles.ging
+productName: GING
+copyright: Copyright © Miles
+
+directories:
+  output: dist
+  buildResources: build-resources
+
+# esbuild.js bundles everything the app runs into out/, Monaco and the
+# workspace packages included, so no node_modules ship.
+files:
+  - out/**/*
+  - "!out/**/*.map"
+  - package.json
+
+# No asar: git execs the askpass and sequence-editor shell scripts in out/
+# (helperDir is the main bundle's own folder), and a file inside an archive
+# cannot be run.
+asar: false
+
+extraMetadata:
+  # The package's scoped name is not a valid executable or Debian package
+  # name. The app's name, and so its user-data folder, is productName either
+  # way.
+  name: ging
+  description: A Git graph and branch manager.
+  homepage: https://github.com/0Miles/vscode-ging-git-view
+  author:
+    name: Miles
+    email: inbox@miles.tw
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+nsis:
+  artifactName: GING-Setup-${version}-${arch}.${ext}
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  # Ad-hoc signed: no Developer ID yet. An unsigned arm64 app is reported as
+  # damaged; ad-hoc signed, Gatekeeper lets the user open it from System
+  # Settings › Privacy & Security. Replace with a Developer ID (CSC_LINK) and
+  # notarize to drop that step.
+  identity: "-"
+  # Hardened runtime is for notarization; ad-hoc signed, it stops Electron
+  # loading its own frameworks.
+  hardenedRuntime: false
+dmg:
+  artifactName: GING-${version}-${arch}.${ext}
+
+linux:
+  executableName: ging
+  category: Development
+  maintainer: Miles <inbox@miles.tw>
+  synopsis: Git graph and branch manager
+  target:
+    - target: deb
+      arch: [x64]
+deb:
+  artifactName: ging_${version}_${arch}.${ext}
