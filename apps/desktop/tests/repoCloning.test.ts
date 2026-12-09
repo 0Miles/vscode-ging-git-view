@@ -202,7 +202,8 @@ describe("Clone Repository", () => {
     expect(clone.folder).toBe("/work/app");
 
     clone.settle({ repo: "/work/app" });
-    await done;
+    // A clone ran: nothing for the menu to put back (#588).
+    expect(await done).toBe(true);
     expect(h.opened).toEqual(["/work/app"]);
     expect(h.logged).toEqual([
       "clone: https://example.com/owner/app.git into /work/app",
@@ -216,7 +217,8 @@ describe("Clone Repository", () => {
   ] satisfies [string, Answers][])("does nothing when %s", async (_, answers) => {
     const h = make(answers);
 
-    await h.cloning.clone();
+    // None ran: the menu puts back the Tab it was asked from (#588).
+    expect(await h.cloning.clone()).toBe(false);
 
     expect(h.clones).toEqual([]);
     expect(h.opened).toEqual([]);
@@ -302,7 +304,8 @@ describe("Clone Repository", () => {
 
     const done = h.cloning.clone();
     (await started(h)).settle(undefined);
-    await done;
+    // It ran, and said why it failed on the Welcome page: left there (#588).
+    expect(await done).toBe(true);
 
     expect(h.opened).toEqual([]);
     expect(h.logged.at(-1)).toBe("clone: did not clone");
@@ -313,9 +316,9 @@ describe("Clone Repository", () => {
 
     const first = h.cloning.clone();
     expect(h.cloning.busy()).toBe(true);
-    await h.cloning.clone();
+    expect(await h.cloning.clone()).toBe(false);
     const clone = await started(h);
-    await h.cloning.clone();
+    expect(await h.cloning.clone()).toBe(false);
 
     expect(h.clones).toHaveLength(1);
     expect(h.asked.filter(([kind]) => kind === "input")).toHaveLength(1);
@@ -423,7 +426,7 @@ describe("Clone Repository of a URL with credentials in it (#471)", () => {
   it("does nothing on Cancel: no folder asked, no git, and a cancel logged", async () => {
     const h = make({ url: URL_WITH_TOKEN, credentials: undefined });
 
-    await h.cloning.clone();
+    expect(await h.cloning.clone()).toBe(false);
 
     expect(h.asked.map(([kind]) => kind)).toEqual(["input", "choose"]);
     expect(h.clones).toEqual([]);

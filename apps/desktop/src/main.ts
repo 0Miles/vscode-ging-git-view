@@ -397,13 +397,20 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         if (commands) void run(commands);
       };
     /** `run` in an empty new tab, brought forward (#501): the one in front,
-     *  or one open already, or one opened for it. */
+     *  or one open already, or one opened for it. `run` answering false —
+     *  cancelled before anything ran — puts back the Tab it was asked from
+     *  (#588). */
     const inEmptyNewTab =
-      (run: (welcome: WelcomeTab) => unknown): (() => void) =>
+      (run: (welcome: WelcomeTab) => Promise<boolean>): (() => void) =>
       () => {
         if (tabWindow === null || tabWindow.tabs.disposed()) return;
-        const welcome = tabWindow.emptyNewTab().content.page.welcome;
-        if (welcome) void run(welcome);
+        const { tab, cancelled } = tabWindow.askInEmptyNewTab();
+        const welcome = tab.content.page.welcome;
+        if (welcome) {
+          void run(welcome).then((ran) => {
+            if (!ran) cancelled();
+          });
+        }
       };
     return {
       openSettings: () => settingsWindow?.open(),
@@ -463,7 +470,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       focus: menuFocus(focused === null || focused.content.newTab ? null : focused.content.page),
       // Open Recent's entries: the Welcome page's list, as it stands.
       recentRepos: recent?.list().map((entry) => entry.path) ?? [],
-      sideViewsShown: shared.sideViewLayout.get().shown
+      sideViewsShown: shared.sideViewLayout.get().shown,
+      // A graph shortcut set to CTRL/CMD + T takes the key from New Tab
+      // (ruling 588-1).
+      graphShortcuts: shared.config.keybindings()
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   };
@@ -834,6 +844,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       instances: () =>
         tabList().flatMap((tab) => (tab.content.page.instance ? [tab.content.page.instance] : []))
     });
+    // And to the menu: a graph shortcut set to CTRL/CMD + T, or set to another
+    // key again, takes New Tab's accelerator or gives it back (ruling 588-1).
+    host.settings.onDidUpdate(() => syncMenu());
     statisticsWindow = createStatisticsWindow({
       url: `${PAGE_URL}${STATISTICS_PATH.slice(1)}`,
       lang: app.getLocale(),
@@ -1289,6 +1302,19 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
           window.contentView.removeChildView(view);
         }
         if (!view.webContents.isDestroyed()) view.webContents.close();
+      },
+      // New Tab, or the menu's Clone or Init, asked in any of the app's
+      // windows — the settings or statistics window's too — brings this one
+      // forward, the keyboard in the Tab asked for: off the strip's + button
+      // when it was in front already, which moved nothing (#588).
+      reveal: (tab) => {
+        const window = liveWindow();
+        if (window === null) return;
+        if (window.isMinimized()) window.restore();
+        window.focus();
+        keyboardTab = tab.id;
+        const contents = tab.content.view.webContents;
+        if (!contents.isDestroyed()) contents.focus();
       },
       onChange: tabsChanged
     });

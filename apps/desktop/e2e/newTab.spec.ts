@@ -63,15 +63,13 @@ function viewsInWindow(electronApp: ElectronApplication) {
   );
 }
 
-/** The menu's Clone Repository with a repository's Tab in front opens a new
- *  tab for it (#501's ruling 1); its URL prompt dismissed, the new tab stays
- *  empty. Its page. */
+/** The menu's New Tab with a repository's Tab in front opens an empty new
+ *  tab (#502). Its page. (The menu's Clone, its URL prompt dismissed, no
+ *  longer leaves one: the Tab it was asked from comes back, #588.) */
 async function openEmptyNewTab(electronApp: ElectronApplication, count: number): Promise<Page> {
-  await clickMenu(electronApp, "ging.cloneRepository");
+  expect(await clickMenu(electronApp, "ging.newTab")).toBe(true);
   const welcome = await focusedNewTabPage(electronApp, count);
-  await expect(welcome.locator("#hostPrompt")).toBeVisible();
-  await welcome.keyboard.press("Escape");
-  await expect(welcome.locator("#hostPrompt")).toBeHidden();
+  await expect(welcome.locator(".welcomeActions")).toBeVisible();
   return welcome;
 }
 
@@ -200,5 +198,38 @@ test("the next session brings back the repositories' Tabs, a standalone worktree
     .poll(async () => (await stripTabs(window)).map(({ title }) => title))
     .toEqual(repoTitles);
   await expect(window.locator("#tabStrip .tab.newTab")).toHaveCount(0);
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
+});
+
+test("the menu's Clone or Init cancelled as it asks puts back the Tab it was asked from, the new tab opened for it gone (#588)", async () => {
+  const repo = fixtureRepo();
+  const electronApp = await launch("--repo", repo.path);
+  const window = await windowPage(electronApp);
+  await focusedTabPage(electronApp);
+  const [repoTab] = await stripTabs(window);
+  const onlyRepoTab = [{ id: repoTab.id, title: path.basename(repo.path), focused: true }];
+
+  // Clone: asked in a new tab opened for it, its URL prompt dismissed.
+  expect(await clickMenu(electronApp, "ging.cloneRepository")).toBe(true);
+  const welcome = await focusedNewTabPage(electronApp, 2);
+  await expect(welcome.locator("#hostPrompt")).toBeVisible();
+  await welcome.keyboard.press("Escape");
+  await expect.poll(() => stripTabs(window)).toEqual(onlyRepoTab);
+
+  // Init: asked in a new tab opened for it, its folder dialog cancelled once
+  // the new tab is there.
+  await electronApp.evaluate(({ dialog }) => {
+    const held = globalThis as { gingCancelFolder?: () => void };
+    dialog.showOpenDialog = (() =>
+      new Promise((resolve) => {
+        held.gingCancelFolder = () => resolve({ canceled: true, filePaths: [] });
+      })) as typeof dialog.showOpenDialog;
+  });
+  expect(await clickMenu(electronApp, "ging.initRepository")).toBe(true);
+  await focusedNewTabPage(electronApp, 2);
+  await electronApp.evaluate(() => {
+    (globalThis as { gingCancelFolder?: () => void }).gingCancelFolder?.();
+  });
+  await expect.poll(() => stripTabs(window)).toEqual(onlyRepoTab);
   expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
