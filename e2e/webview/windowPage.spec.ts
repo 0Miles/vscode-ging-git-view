@@ -187,19 +187,22 @@ test("with more Tabs than fit, the + button stays at the strip's right end, seen
   expect((await posted(page)).slice(1)).toEqual([{ command: "newTab" }, { command: "newTab" }]);
 });
 
+/** Whether the front Tab lies wholly inside the Tabs' visible width: not
+ *  under the + button either (#502). */
+function frontInView(page: Page) {
+  return page.evaluate(() => {
+    const { document } = globalThis;
+    const shown = document.getElementById("tabList")!.getBoundingClientRect();
+    const front = document.querySelector("#tabStrip .tab.focused")!.getBoundingClientRect();
+    return front.left >= shown.left && front.right <= shown.right;
+  });
+}
+
 test("the Tab in front is scrolled into view whenever another comes to the front (#500)", async ({
   page
 }) => {
   const list = page.locator("#tabList");
-  /** Whether the front Tab lies wholly inside the Tabs' visible width: not
-   *  under the + button either (#502). */
-  const frontShown = () =>
-    page.evaluate(() => {
-      const { document } = globalThis;
-      const shown = document.getElementById("tabList")!.getBoundingClientRect();
-      const front = document.querySelector("#tabStrip .tab.focused")!.getBoundingClientRect();
-      return front.left >= shown.left && front.right <= shown.right;
-    });
+  const frontShown = () => frontInView(page);
 
   // The last, then the first, then one in the middle: each lies out of view
   // where the one before left the strip.
@@ -231,4 +234,105 @@ test("a new tab stands in the strip as a Tab, by its own word, with a close butt
   await expect(page.locator("#tabStrip .tab.newTab")).toHaveCount(1);
   await entry.locator(".tabClose").click();
   expect((await posted(page)).at(-1)).toEqual({ command: "closeTab", id: 2 });
+});
+
+// `WheelEvent.deltaMode`'s units, as the DOM spec numbers them.
+const DOM_DELTA_PIXEL = 0;
+const DOM_DELTA_LINE = 1;
+const DOM_DELTA_PAGE = 2;
+
+/** The wheel turned once over the strip, with the Tabs back at their start:
+ *  how far it moved them. `deltaY` counts `deltaMode`'s units, as a browser
+ *  hands the system's wheel settings on. */
+function wheelOnce(page: Page, deltaMode: number, deltaY: number) {
+  return page.evaluate(
+    ([mode, delta]) => {
+      const { document, WheelEvent } = globalThis;
+      const list = document.getElementById("tabList")!;
+      list.scrollLeft = 0;
+      document.getElementById("tabStrip")!.dispatchEvent(
+        new WheelEvent("wheel", {
+          deltaY: delta,
+          deltaMode: mode,
+          bubbles: true,
+          cancelable: true
+        })
+      );
+      return list.scrollLeft;
+    },
+    [deltaMode, deltaY]
+  );
+}
+
+test("the wheel moves the Tabs as far as its deltaMode says a notch is: pixels, lines, or the visible width (#626)", async ({
+  page
+}) => {
+  await hostSays(page, windowState(manyTabs(30, 1)));
+  const list = page.locator("#tabList");
+  const width = await list.evaluate((el) => el.clientWidth);
+  expect(width).toBeGreaterThan(100);
+
+  // Pixels, as most mice give them.
+  expect(await wheelOnce(page, DOM_DELTA_PIXEL, 40)).toBe(40);
+  // Windows' "One screen at a time": a notch is a page — the width of the
+  // Tabs in view — not a pixel.
+  expect(await wheelOnce(page, DOM_DELTA_PAGE, 1)).toBe(width);
+  expect(await wheelOnce(page, DOM_DELTA_PAGE, 2)).toBe(2 * width);
+  // Lines: so many of the list's line height.
+  await list.evaluate((el) => {
+    el.style.lineHeight = "20px";
+  });
+  expect(await wheelOnce(page, DOM_DELTA_LINE, 3)).toBe(60);
+  // With none set, still a line's worth, not a pixel.
+  await list.evaluate((el) => {
+    el.style.lineHeight = "";
+  });
+  expect(await wheelOnce(page, DOM_DELTA_LINE, 1)).toBeGreaterThan(8);
+});
+
+/** Two frames: time enough for a resize to be observed and answered. */
+function twoFrames(page: Page) {
+  return page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const { requestAnimationFrame } = globalThis;
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      })
+  );
+}
+
+test("the Tab in front is brought back whole as the strip narrows or a Tab before it widens, and only then (#626)", async ({
+  page
+}) => {
+  const list = page.locator("#tabList");
+  /** Thirty Tabs, the 17th in front, those in `titles` named so. */
+  const tabs = (titles: Record<number, string>) => {
+    const all = manyTabs(30, 17);
+    for (const t of all) if (t.id in titles) t.title = titles[t.id];
+    return all;
+  };
+  const long = "a-name-long-enough-for-a-tab-at-its-widest";
+  // The 16th and the 20th named short, at their narrowest, so that they can
+  // widen.
+  await hostSays(page, windowState(tabs({ 16: "b", 20: "c" })));
+  expect(await frontInView(page)).toBe(true);
+
+  // The window made narrower — or zoomed in, which narrows it as the page
+  // counts: the front Tab, at the right end of those in view, would be cut.
+  const { width, height } = page.viewportSize()!;
+  await page.setViewportSize({ width: width - 300, height });
+  await expect.poll(() => frontInView(page)).toBe(true);
+
+  // The Tab before it grows wider, pushing it along.
+  await hostSays(page, windowState(tabs({ 16: long, 20: "c" })));
+  await expect.poll(() => frontInView(page)).toBe(true);
+
+  // Wheeled away by the user, the same Tab in front: a Tab after it growing
+  // wider pulls nothing back.
+  await list.evaluate((el) => {
+    el.scrollLeft = 0;
+  });
+  await hostSays(page, windowState(tabs({ 16: long, 20: long })));
+  await twoFrames(page);
+  expect(await list.evaluate((el) => el.scrollLeft)).toBe(0);
 });
