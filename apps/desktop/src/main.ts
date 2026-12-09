@@ -76,6 +76,7 @@ import { type AppCommands, createAppCommands } from "./appCommands";
 import { type AppMenuCommands, appMenuTemplate, menuFocus } from "./appMenu";
 import { CHANNELS } from "./channels";
 import { createGraphInstance, type GraphInstance, type InstanceCommands } from "./graphInstance";
+import { handleLaterLaunches } from "./laterLaunches";
 import {
   type LaunchCommandLine,
   type LaunchRequest,
@@ -83,7 +84,6 @@ import {
   parseForwardedLaunch,
   parseLaunchArgs
 } from "./launchArgs";
-import { handleLaterLaunches } from "./laterLaunches";
 import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./page";
 import { keepPageInPlace } from "./pageGuard";
 import { createRecentRepos, type RecentRepos } from "./recentRepos";

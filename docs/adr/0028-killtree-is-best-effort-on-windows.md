@@ -68,6 +68,7 @@ status: accepted
      代價:卡在永遠不回應的 server 上的 lazy fetch 或 LFS 下載,關 Tab、結束 app、`deactivate` 之後仍會留著,跟 #450 之前一樣。使用者端的出路是 git 自己的 `http.lowSpeedLimit` / `http.lowSpeedTime` 與 git-lfs 的 `lfs.activitytimeout`。有真實回報(這種行程擋住了使用者的操作)就照條件 1 重開。
 - **pull 仍不拆。** 維持 #450 補記的取捨(#539 的 ruling 1):要拆成可中止的 fetch 與不中止的 merge / rebase,得照 `pull.rebase`、`pull.ff`、`branch.<name>.rebase` 與 upstream 決定第二段,另開票處理。
 - **等待期間的啟動。** 桌面版 `will-quit` 等被中止的 git(最多 `QUIT_WAITS_FOR_GIT_MS`)與被取消的 clone 時,視窗已關、single-instance lock 仍握著;這段時間的啟動原本被轉給這個正要結束的行程而落空。現在 `second-instance` 在結束途中只記下那次的命令列,storage flush、log 關閉之後以 `app.relaunch` 帶它重新啟動再結束;lock 不提早放,因為分頁清單在等待中才寫出,提早放會讓新的行程讀到舊的。參數取自那次啟動自己的命令列(`launchArgs.ts` 的 `relaunchArgs`),它指名的存放庫與未打包時的 app 路徑以它自己的工作目錄解析，因為新的行程在這個行程的工作目錄啟動。測試:`apps/desktop/e2e/tabs.spec.ts`「a launch while quitting waits on a stopped git…」用一個忽略 SIGTERM、握著 git stderr 的 credential helper 讓等待撐滿，在等待中啟動並指名另一個存放庫，斷言 app 結束後自己再起來並開啟它(改動前那個存放庫從未被開啟)。
+- **等待期間的啟動，三條補上的路(#595)。** 這段處理移到 `apps/desktop/src/laterLaunches.ts`(`handleLaterLaunches`,注入 `app` 的事件與 `relaunch`),`main.ts` 只接線。另外重新啟動的:macOS 上結束途中的 `activate`(`open -a`、點 Dock,不是 `second-instance`);結束開始前已收到、還沒開進 Tab 的 `second-instance`(git 檢查還在跑，或視窗已關)。轉送資料讀不到的啟動與 `activate` 沒有自己的命令列，以不指定存放庫的參數重啟(`launchArgs.ts` 的 `relaunchArgsNamingNoRepo`),不再無參數呼叫 `app.relaunch` 而沿用這個行程的 `--repo`。測試:`apps/desktop/tests/laterLaunches.test.ts`。
 
 ## 補記(2026-11-18,#484)
 

@@ -1,7 +1,12 @@
 import type { HostLogger } from "@ging/core/host/ports";
 
-import { forwardedCommandLine, type LaunchCommandLine, relaunchArgs } from "./launchArgs";
-import type { LaunchRuntime } from "./launchArgs";
+import {
+  forwardedCommandLine,
+  type LaunchCommandLine,
+  type LaunchRuntime,
+  relaunchArgs,
+  relaunchArgsNamingNoRepo
+} from "./launchArgs";
 
 /** What of Electron's `app` the later launches are taken from and started
  *  again with. */
@@ -35,54 +40,93 @@ export type LaterLaunchesOptions = {
   thisLaunch: LaunchCommandLine;
   logger: Pick<HostLogger, "log">;
   /** Open what a later launch forwarded, while the app is not quitting:
-   *  resolves `true` once a live window took it. */
+   *  resolves `false` when it came to nothing because the window has gone,
+   *  `true` once it is dealt with. */
   open(data: unknown): Promise<boolean>;
 };
 
+/** A launch the app owes: its command line, or `null` for one naming no
+ *  repository — one that forwarded nothing readable, or macOS's `activate`. */
+type Owed = { commandLine: LaunchCommandLine | null };
+
 /**
- * The launches that come after this one (#386, #539): what a later launch
- * forwarded through the single-instance lock is opened in the window. Once the
- * app is quitting the window is gone but the lock is still this process's, so
- * each would come to nothing: it is started again once this process has gone.
+ * The launches that come after this one (#386, #539, #595): what a later
+ * launch forwarded through the single-instance lock is opened in the window.
+ * Once the app is quitting the window is gone but the lock is still this
+ * process's, so each would come to nothing: it is started again once this
+ * process has gone. So is one that came before quitting began but was not yet
+ * opened in a Tab — its folder still being checked, or the window gone — and,
+ * on macOS, a launch of the running app (`open -a`, the Dock), which is no
+ * second instance but an `activate`.
+ *
+ * Each is started again once. One with no command line of its own to go by is
+ * started as a launch naming no repository, never on this process's command
+ * line, which would open this one's repository again.
  */
 export function handleLaterLaunches({
   app,
   runtime,
+  thisLaunch,
   logger,
   open
 }: LaterLaunchesOptions): LaterLaunches {
   let quitting = false;
   let ended = false;
-  const owed: (LaunchCommandLine | null)[] = [];
-  const relaunch = (commandLine: LaunchCommandLine | null) =>
-    app.relaunch(commandLine === null ? undefined : { args: relaunchArgs(commandLine, runtime) });
+  /** The launches not yet opened, nor started again, in the order they came. */
+  const owed = new Set<Owed>();
+  const relaunch = ({ commandLine }: Owed) =>
+    app.relaunch({
+      args:
+        commandLine === null
+          ? relaunchArgsNamingNoRepo(thisLaunch, runtime)
+          : relaunchArgs(commandLine, runtime)
+    });
+  /** A launch while quitting. Not opened here, and the lock not let go early:
+   *  the Tabs and the recent list are written out during the wait, and a
+   *  process started before that would read the ones from before. Once the
+   *  log is closed they are, and the app is a moment from exiting. */
+  const whileQuitting = (launch: Owed) => {
+    if (ended) {
+      relaunch(launch);
+      return;
+    }
+    logger.log("launch: came while quitting, starting again with it once quit");
+    owed.add(launch);
+  };
 
   // The later launch's own command line, not the `argv` beside it: see LaunchCommandLine.
   app.on("second-instance", (_event, _argv, _workingDirectory, data) => {
+    const launch: Owed = { commandLine: forwardedCommandLine(data) };
     if (quitting) {
-      const commandLine = forwardedCommandLine(data);
-      // Not opened here, and the lock not let go early: the Tabs and the
-      // recent list are written out during the wait, and a process started
-      // before that would read the ones from before. Once the log is closed
-      // they are, and the app is a moment from exiting.
-      if (ended) {
-        relaunch(commandLine);
-      } else {
-        logger.log("launch: came while quitting, starting again with it once quit");
-        owed.push(commandLine);
-      }
+      whileQuitting(launch);
       return;
     }
-    void open(data);
+    // Owed until a live window has taken it: quitting may begin first.
+    owed.add(launch);
+    open(data).then(
+      (taken) => {
+        if (taken) owed.delete(launch);
+      },
+      () => owed.delete(launch)
+    );
+  });
+  // While the app runs, its window is there for macOS to bring forward.
+  app.on("activate", () => {
+    if (quitting) whileQuitting({ commandLine: null });
   });
 
   return {
     quitBegan: () => {
       quitting = true;
+      if (owed.size > 0) {
+        logger.log("launch: not yet opened as quitting began, starting again with it once quit");
+      }
     },
     quitEnded: () => {
       ended = true;
-      owed.forEach(relaunch);
+      const launches = [...owed];
+      owed.clear();
+      launches.forEach(relaunch);
     }
   };
 }

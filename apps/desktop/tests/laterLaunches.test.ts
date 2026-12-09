@@ -1,0 +1,238 @@
+import path from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import { handleLaterLaunches, type LaunchingApp } from "@ging/desktop/laterLaunches";
+import type { LaunchCommandLine, LaunchRuntime } from "@ging/desktop/launchArgs";
+
+// The launches after this one as the main process takes them (#539, #595),
+// with Electron's `app` faked: its `second-instance` and `activate` events are
+// fired by the test, and what it is asked to `relaunch` with is recorded.
+
+const EXE = path.resolve("/opt/ging/ging");
+const HERE = path.resolve("/home/me/here");
+/** The repository the quitting process itself was started on. */
+const OWN_REPO = path.resolve("/home/me/here/own");
+const ELSEWHERE = path.resolve("/home/me/elsewhere");
+/** The repository a later launch names, from its own working directory. */
+const OTHER_REPO = path.resolve("/home/me/elsewhere/other");
+
+const PACKAGED: LaunchRuntime = { defaultApp: false };
+
+/** A later launch, as it forwards its command line through the lock. */
+const otherLaunch: LaunchCommandLine = {
+  argv: [EXE, "--repo", "other"],
+  workingDirectory: ELSEWHERE
+};
+
+type Relaunch = { args?: string[] } | undefined;
+
+function fakeApp() {
+  const secondInstance: ((...args: [unknown, string[], string, unknown]) => void)[] = [];
+  const activate: (() => void)[] = [];
+  const relaunches: Relaunch[] = [];
+  const app: LaunchingApp = {
+    on: (event: string, listener: (...args: never[]) => void) => {
+      if (event === "second-instance") secondInstance.push(listener as never);
+      if (event === "activate") activate.push(listener as never);
+      return app;
+    },
+    relaunch: (options) => {
+      relaunches.push(options);
+    }
+  };
+  return {
+    app,
+    relaunches,
+    /** A later launch hands its data to this one. */
+    secondInstance: (data: unknown) => {
+      for (const l of secondInstance) l({}, [EXE, "--something", "else"], HERE, data);
+    },
+    /** macOS: `open -a`, or a click on the Dock icon. */
+    activate: () => {
+      for (const l of activate) l();
+    }
+  };
+}
+
+/** A promise settled when the test says so. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+const settle = () => new Promise<void>((r) => setImmediate(r));
+
+function setUp({
+  thisLaunch = { argv: [EXE, "--repo", OWN_REPO], workingDirectory: HERE },
+  runtime = PACKAGED,
+  open = () => Promise.resolve(true)
+}: {
+  thisLaunch?: LaunchCommandLine;
+  runtime?: LaunchRuntime;
+  open?: (data: unknown) => Promise<boolean>;
+} = {}) {
+  const fake = fakeApp();
+  const opened: unknown[] = [];
+  const launches = handleLaterLaunches({
+    app: fake.app,
+    runtime,
+    thisLaunch,
+    logger: { log: () => {} },
+    open: (data) => {
+      opened.push(data);
+      return open(data);
+    }
+  });
+  return { ...fake, launches, opened };
+}
+
+describe("a later launch while the app runs", () => {
+  it("is opened, and not started again when the app quits", async () => {
+    const t = setUp();
+    t.secondInstance(otherLaunch);
+    await settle();
+    expect(t.opened).toEqual([otherLaunch]);
+    t.launches.quitBegan();
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([]);
+  });
+});
+
+describe("a later launch while the app is quitting (#539)", () => {
+  it("is not opened, and is started again with its own command line once quit", () => {
+    const t = setUp();
+    t.launches.quitBegan();
+    t.secondInstance(otherLaunch);
+    expect(t.opened).toEqual([]);
+    expect(t.relaunches).toEqual([]);
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([{ args: ["--repo", OTHER_REPO] }]);
+  });
+
+  it("is started again at once when it comes after everything is written out", () => {
+    const t = setUp();
+    t.launches.quitBegan();
+    t.launches.quitEnded();
+    t.secondInstance(otherLaunch);
+    expect(t.relaunches).toEqual([{ args: ["--repo", OTHER_REPO] }]);
+  });
+});
+
+// macOS: a launch of the running app (`open -a`, the Dock) is no second
+// instance but an `activate` (#595).
+describe("activate", () => {
+  it("while quitting starts the app again once quit, naming no repository, once", () => {
+    const t = setUp();
+    t.launches.quitBegan();
+    t.activate();
+    expect(t.relaunches).toEqual([]);
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([{ args: [] }]);
+  });
+
+  it("after everything is written out starts the app again at once, naming no repository", () => {
+    const t = setUp();
+    t.launches.quitBegan();
+    t.launches.quitEnded();
+    t.activate();
+    expect(t.relaunches).toEqual([{ args: [] }]);
+  });
+
+  it("while the app runs starts nothing again, then or when it quits", () => {
+    const t = setUp();
+    t.activate();
+    expect(t.relaunches).toEqual([]);
+    t.launches.quitBegan();
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([]);
+  });
+});
+
+// A later launch that forwarded nothing readable has no command line of its
+// own: started again as a launch naming nothing, never on the quitting
+// process's own, which would open that one's repository again (#595).
+describe("a later launch that forwarded nothing readable, while quitting", () => {
+  it("is started again without the quitting process's --repo", () => {
+    const t = setUp({ thisLaunch: { argv: [EXE, "--repo", OWN_REPO], workingDirectory: HERE } });
+    t.launches.quitBegan();
+    t.secondInstance(undefined);
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([{ args: [] }]);
+  });
+
+  it("is started again without the quitting process's repository given on its own, keeping its other switches", () => {
+    const t = setUp({ thisLaunch: { argv: [EXE, "--frobnicate", "own"], workingDirectory: HERE } });
+    t.launches.quitBegan();
+    t.secondInstance({ argv: "not a command line" });
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([{ args: ["--frobnicate"] }]);
+  });
+
+  it("keeps the runtime's switches and the app's path in an unpackaged build", () => {
+    const electron = path.resolve("/repo/node_modules/electron/dist/electron");
+    const t = setUp({
+      thisLaunch: {
+        argv: [electron, "--no-sandbox", ".", "--user-data-dir=/u", "--repo", "own"],
+        workingDirectory: HERE
+      },
+      runtime: { defaultApp: true }
+    });
+    t.launches.quitBegan();
+    t.secondInstance(null);
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([{ args: ["--no-sandbox", HERE, "--user-data-dir=/u"] }]);
+  });
+});
+
+// A launch that came before quitting began but was never opened in a Tab —
+// its folder still being checked, or the window already gone — is owed too
+// (#595).
+describe("a later launch not yet opened when quitting begins", () => {
+  it("is started again with its own command line once quit, when its folder is still being checked", async () => {
+    const opening = deferred<boolean>();
+    const t = setUp({ open: () => opening.promise });
+    t.secondInstance(otherLaunch);
+    t.launches.quitBegan();
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([{ args: ["--repo", OTHER_REPO] }]);
+    // The check ends after the app has gone: nothing more is started.
+    opening.resolve(false);
+    await settle();
+    expect(t.relaunches).toEqual([{ args: ["--repo", OTHER_REPO] }]);
+  });
+
+  it("is started again once when its check ends during the quit wait, with the window gone", async () => {
+    const opening = deferred<boolean>();
+    const t = setUp({ open: () => opening.promise });
+    t.secondInstance(otherLaunch);
+    t.launches.quitBegan();
+    opening.resolve(false);
+    await settle();
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([{ args: ["--repo", OTHER_REPO] }]);
+  });
+
+  it("is started again once quit when it found the window gone before quitting began", async () => {
+    const t = setUp({ open: () => Promise.resolve(false) });
+    t.secondInstance(otherLaunch);
+    await settle();
+    t.launches.quitBegan();
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([{ args: ["--repo", OTHER_REPO] }]);
+  });
+
+  it("is not started again when it was opened in a Tab before quitting began", async () => {
+    const opening = deferred<boolean>();
+    const t = setUp({ open: () => opening.promise });
+    t.secondInstance(otherLaunch);
+    opening.resolve(true);
+    await settle();
+    t.launches.quitBegan();
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([]);
+  });
+});
