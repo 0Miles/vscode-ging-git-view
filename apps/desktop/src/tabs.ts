@@ -42,6 +42,10 @@ export type Tabs<C> = {
   openNew(): Tab<C>;
   /** Bring Tab `id` to the front; an id no Tab has changes nothing. */
   focus(id: number): void;
+  /** Bring the Tab `step` along the strip from the focused one to the front
+   *  — the next (1) or the previous (-1), a new tab as any other — round
+   *  from one end to the other (#626). With one Tab or none, nothing. */
+  focusBeside(step: 1 | -1): void;
   /** Close Tab `id` and dispose of what it showed. Closing the focused Tab
    *  focuses the one to its right, or else to its left; closing the last
    *  one opens a new tab in its place, focused (`ensureOne`). */
@@ -141,6 +145,11 @@ export function createTabs<C>({
       return tab;
     },
     focus,
+    focusBeside(step) {
+      const index = tabs.findIndex((tab) => tab.id === focusedId);
+      if (index === -1) return;
+      focus(tabs[(index + step + tabs.length) % tabs.length].id);
+    },
     close(id) {
       const index = tabs.findIndex((tab) => tab.id === id);
       if (index === -1) return;
