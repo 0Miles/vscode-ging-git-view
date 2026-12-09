@@ -131,7 +131,7 @@ describe.skipIf(!unix)("an askpass server whose bind fails", () => {
       env: { XDG_RUNTIME_DIR: dir },
       logger: { log: (line) => logged.push(line) }
     });
-    const handle = path.join(dir, "ging-git-view-askpass-pinned.sock");
+    const handle = path.join(dir, "ging-askpass-pinned.sock");
     await expect.poll(() => fs.existsSync(handle)).toBe(true);
     // The bind's callback runs on the tick after the handle is made.
     await new Promise((resolve) => setImmediate(resolve));
