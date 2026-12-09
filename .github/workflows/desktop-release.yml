@@ -37,16 +37,19 @@ jobs:
       # One platform failing still ships the others.
       fail-fast: false
       matrix:
+        # A target named here builds only the arches named with it, or the
+        # runner's own: electron-builder.yml's arch lists apply only when the
+        # command line names no target.
         include:
           - os: windows-latest
-            target: --win nsis
+            target: --win nsis --x64
             files: apps/desktop/dist/GING-Setup-*.exe
           # Apple silicon runner; it builds the x64 DMG as well.
           - os: macos-latest
-            target: --mac dmg
+            target: --mac dmg --arm64 --x64
             files: apps/desktop/dist/GING-*.dmg
           - os: ubuntu-latest
-            target: --linux deb
+            target: --linux deb --x64
             files: apps/desktop/dist/ging_*.deb
     runs-on: ${{ matrix.os }}
     steps:
