@@ -8,7 +8,7 @@ import { diffShown, keepTraceIfFailed, startTrace } from "./diffViewerPage";
 import { datedGit, isolatedGitEnv } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
 import { answerFolderDialog, clickMenu, folderDialogs } from "./mainProcess";
-import { focusedTabPage } from "./tabPages";
+import { firstGraphDrawn, focusedTabPage } from "./tabPages";
 
 // A file's history (#408), with real git behind it: opened from the
 // application menu's File History… — the file picked in the system's dialog,
@@ -89,7 +89,7 @@ test("the menu's File History… lists the picked file's commits across its rena
   const electronApp = await launch();
   const page = await focusedTabPage(electronApp);
   const errors = pageErrors(page);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(SUBJECTS.length);
+  await firstGraphDrawn(page, SUBJECTS.length);
 
   // The system's dialog, answered: the file, and what it was asked.
   await answerFolderDialog(electronApp, path.join(repo, "new.txt"));
