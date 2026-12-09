@@ -216,9 +216,11 @@ describe("AskpassManager", () => {
 
   // The user's own askpass (#532): with SSH_ASKPASS set and a display for
   // it, ssh would call it anyway, and it may hold the key's passphrase in a
-  // keyring GING's prompt cannot reach.
+  // keyring GING's prompt cannot reach. Forced (#597): a git that still has
+  // a tty — a pull, from a GING started in a terminal — would otherwise have
+  // ssh ask there, where nobody sees.
   it.each([{ DISPLAY: ":0" }, { WAYLAND_DISPLAY: "wayland-0" }])(
-    "leaves ssh to the user's own SSH_ASKPASS with %o, git's prompts still GING's",
+    "points ssh at the user's own SSH_ASKPASS, forced, with %o, git's prompts still GING's",
     (display) => {
       start(async () => undefined, {
         env: { SSH_ASKPASS: "/usr/bin/ksshaskpass", ...display }
@@ -227,8 +229,8 @@ describe("AskpassManager", () => {
         manager!.getEnv(),
         manager!.route({ input: async () => undefined, choose: dismiss }).env
       ]) {
-        expect(env).not.toHaveProperty("SSH_ASKPASS");
-        expect(env).not.toHaveProperty("SSH_ASKPASS_REQUIRE");
+        expect(env.SSH_ASKPASS).toBe("/usr/bin/ksshaskpass");
+        expect(env.SSH_ASKPASS_REQUIRE).toBe("force");
         expect(env.GIT_ASKPASS).toMatch(/askpass\.sh$/);
       }
     }
@@ -246,7 +248,7 @@ describe("AskpassManager", () => {
     expect(own.SSH_ASKPASS_REQUIRE).toBe("force");
   });
 
-  it("hands git the user's own SSH_ASKPASS as it is, read from the environment GING runs in", () => {
+  it("hands git the user's own SSH_ASKPASS, forced, read from the environment GING runs in", () => {
     const saved = { ...process.env };
     try {
       process.env.SSH_ASKPASS = "/usr/bin/ksshaskpass";
@@ -255,7 +257,7 @@ describe("AskpassManager", () => {
       manager = new AskpassManager({ input: async () => undefined, choose: dismiss }, os.tmpdir());
       const child = gitChildEnv(manager.getEnv());
       expect(child.SSH_ASKPASS).toBe("/usr/bin/ksshaskpass");
-      expect(child.SSH_ASKPASS_REQUIRE).toBe("prefer");
+      expect(child.SSH_ASKPASS_REQUIRE).toBe("force");
       expect(child.GIT_ASKPASS).toMatch(/askpass\.sh$/);
     } finally {
       for (const key of ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "DISPLAY"]) {

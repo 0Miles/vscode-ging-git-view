@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -23,8 +24,11 @@ import {
 } from "@ging/core/tests/helpers";
 
 // The auto-fetch timer asks nobody (#532): a remote that needs an answer — a
-// key's passphrase, a host key ssh does not know, a password — fails the
-// tick, told only in the log, while the user's own Fetch still asks. Driven
+// key's passphrase, a host key ssh does not know, a password, a security
+// key's touch — fails the tick, told only in the log, while the user's own
+// Fetch still asks. Each ssh a tick runs is given the batch flag of its kind
+// — OpenSSH's `-o BatchMode=yes`, plink's `-batch`, or none — and the log
+// says which (#597). Driven
 // with real git, GING's askpass server and helper (built from the sources the
 // apps ship), and a stand-in for ssh that asks the way ssh(1) does: through
 // SSH_ASKPASS when SSH_ASKPASS_REQUIRE is `force`, and never under
@@ -60,6 +64,7 @@ afterAll(() => fs.rmSync(helperDir, { recursive: true, force: true }));
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 /** What ssh asks for, and what it says when it cannot. */
@@ -154,9 +159,50 @@ async function passwordServer() {
   return `http://127.0.0.1:${port}/repo.git`;
 }
 
+/** A stand-in for an ssh client named `name` that never asks: it writes each
+ *  run's arguments on a line of its own, each as `<argument>`, answers git's
+ *  `-G` probe of which ssh it is as OpenSSH only when `probe` says so, and
+ *  fails every connection, there being no server. `command` is it as a
+ *  `core.sshCommand`. */
+function recordingSsh(name: string, { probe = false } = {}) {
+  const dir = makeTempDir("ging-ssh-client-");
+  onTestFinished(() => rmrf(dir));
+  const runs = path.join(dir, "runs");
+  const script = path.join(dir, name);
+  fs.writeFileSync(
+    script,
+    [
+      "#!/bin/sh",
+      `printf '<%s>' "$@" >> ${quote(toRepoPath(runs))}`,
+      `echo >> ${quote(toRepoPath(runs))}`,
+      `if [ "$1" = -G ]; then exit ${probe ? 0 : 1}; fi`,
+      "echo 'fake ssh: no server' >&2",
+      "exit 255",
+      ""
+    ].join("\n")
+  );
+  fs.chmodSync(script, 0o755);
+  return {
+    command: quote(toRepoPath(script)),
+    runs: (): string[][] =>
+      fs.existsSync(runs)
+        ? fs
+            .readFileSync(runs, "utf8")
+            .split(/\r?\n/)
+            .filter((line) => line !== "")
+            .map((line) => [...line.matchAll(/<([^>]*)>/g)].map((m) => m[1]))
+        : []
+  };
+}
+
+/** What a tick logs of an ssh it ran: its kind, the batch flag it was given,
+ *  and the command. */
+const audited = (kind: string, flag: string) =>
+  expect.stringMatching(new RegExp(`^Auto-fetch: ssh ${kind}, ${flag}: `));
+
 /** A fetch service over a repository whose `origin` is `url`, its git run
  *  with GING's askpass, whose prompts are counted and dismissed. */
-function setUp(url: string, gitEnv: NodeJS.ProcessEnv = {}) {
+function setUp(url: string, gitEnv: NodeJS.ProcessEnv = {}, gitPath = "git") {
   const repo = makeRepo();
   onTestFinished(() => rmrf(repo));
   git(["remote", "add", "origin", url], repo);
@@ -205,7 +251,7 @@ function setUp(url: string, gitEnv: NodeJS.ProcessEnv = {}) {
         settled += 1;
       }
     },
-    networkGit: { gitPath: () => "git", gitEnv: { ...askpass.getEnv(), ...gitEnv } }
+    networkGit: { gitPath: () => gitPath, gitEnv: { ...askpass.getEnv(), ...gitEnv } }
   });
   onTestFinished(() => service.dispose());
   /** What was said to the user. */
@@ -233,7 +279,10 @@ describe.skipIf(process.platform === "win32")("an auto-fetch from a remote that 
 
       expect(h.asked).toEqual([]);
       expect(h.said()).toEqual([]);
-      expect(h.logged).toEqual([expect.stringContaining(refusal)]);
+      expect(h.logged).toEqual([
+        audited("ssh", "-o BatchMode=yes"),
+        expect.stringContaining(refusal)
+      ]);
     }, 40_000);
 
     it("is asked, by the user's own Fetch", async () => {
@@ -301,7 +350,11 @@ describe.skipIf(process.platform === "win32")("an auto-fetch from a remote that 
 
     await h.tick();
 
-    expect(h.logged).toEqual([]);
+    // Nothing failed; each of the two ssh runs is in the log.
+    expect(h.logged).toEqual([
+      audited("ssh", "-o BatchMode=yes"),
+      audited("ssh", "-o BatchMode=yes")
+    ]);
     expect(rev(sub, "refs/remotes/origin/main")).toBe(rev(lib, "main"));
     expect(h.asked).toEqual([]);
   }, 40_000);
@@ -324,3 +377,189 @@ describe.skipIf(process.platform === "win32")("an auto-fetch from a remote that 
     expect(h.asked[0]).toMatch(/^input: Username for 'http:\/\/127\.0\.0\.1:\d+'/);
   }, 40_000);
 });
+
+const PORT_URL = "ssh://git@example.invalid:2222/repo.git";
+const HOST = "git@example.invalid";
+const UPLOAD_PACK = "git-upload-pack '/repo.git'";
+
+// #597: the batch flag goes to the kind of ssh client the command is, decided
+// the way git decides which options to give it — GIT_SSH_VARIANT or
+// `ssh.variant`, else the name of the command, else its `-G` probe.
+describe.skipIf(process.platform === "win32")("the batch flag of a tick's ssh", () => {
+  it.each(["plink", "PLINK.EXE", "TortoisePlink.exe"])(
+    "is plink's -batch for %s, with the port as -P",
+    async (name) => {
+      const client = recordingSsh(name);
+      const h = setUp(PORT_URL);
+      git(["config", "core.sshCommand", client.command], h.repo);
+
+      await h.tick();
+
+      expect(client.runs()).toEqual([["-batch", "-P", "2222", HOST, UPLOAD_PACK]]);
+      expect(h.logged).toEqual([
+        audited("(plink|tortoiseplink)", "-batch"),
+        expect.stringContaining("fake ssh: no server")
+      ]);
+      expect(h.asked).toEqual([]);
+    },
+    40_000
+  );
+
+  it("is plink's -batch for a plink in the GIT_SSH_COMMAND its git is given", async () => {
+    const client = recordingSsh("plink");
+    const h = setUp(PORT_URL, { GIT_SSH_COMMAND: client.command });
+
+    await h.tick();
+
+    expect(client.runs()).toEqual([["-batch", "-P", "2222", HOST, UPLOAD_PACK]]);
+  }, 40_000);
+
+  it("is plink's -batch for a command ssh.variant says is plink, given plink's options by git", async () => {
+    const client = recordingSsh("my-client");
+    const h = setUp(PORT_URL);
+    git(["config", "core.sshCommand", client.command], h.repo);
+    git(["config", "ssh.variant", "plink"], h.repo);
+
+    await h.tick();
+
+    expect(client.runs()).toEqual([["-batch", "-P", "2222", HOST, UPLOAD_PACK]]);
+    expect(h.logged[0]).toEqual(audited("plink", "-batch"));
+  }, 40_000);
+
+  it("is none for a command ssh.variant says is putty", async () => {
+    const client = recordingSsh("my-client");
+    const h = setUp(PORT_URL);
+    git(["config", "core.sshCommand", client.command], h.repo);
+    git(["config", "ssh.variant", "putty"], h.repo);
+
+    await h.tick();
+
+    expect(client.runs()).toEqual([["-P", "2222", HOST, UPLOAD_PACK]]);
+    expect(h.logged[0]).toEqual(audited("putty", "no batch flag"));
+  }, 40_000);
+
+  it("is none for a command that is not OpenSSH by its name or its -G probe", async () => {
+    const client = recordingSsh("my-client");
+    const h = setUp("ssh://git@example.invalid/repo.git");
+    git(["config", "core.sshCommand", client.command], h.repo);
+
+    await h.tick();
+
+    expect(client.runs()).toEqual([
+      ["-G", HOST],
+      [HOST, UPLOAD_PACK]
+    ]);
+    expect(h.logged).toEqual([
+      audited("simple", "no batch flag"),
+      expect.stringContaining("fake ssh: no server")
+    ]);
+  }, 40_000);
+
+  it("fails, as git would, a port for a command that takes none", async () => {
+    const client = recordingSsh("my-client");
+    const h = setUp(PORT_URL);
+    git(["config", "core.sshCommand", client.command], h.repo);
+
+    await h.tick();
+
+    expect(client.runs()).toEqual([["-G", "-p", "2222", HOST]]);
+    expect(h.logged).toEqual([
+      audited("simple", "no batch flag"),
+      expect.stringContaining("ssh variant 'simple' does not support setting port")
+    ]);
+  }, 40_000);
+
+  it("is OpenSSH's BatchMode for a command its -G probe takes for OpenSSH", async () => {
+    const client = recordingSsh("my-client", { probe: true });
+    const h = setUp(PORT_URL);
+    git(["config", "core.sshCommand", client.command], h.repo);
+
+    await h.tick();
+
+    const runs = client.runs();
+    expect(runs[0]).toEqual(["-G", "-p", "2222", HOST]);
+    expect(runs).toHaveLength(2);
+    expect(runs[1].slice(0, 2)).toEqual(["-o", "BatchMode=yes"]);
+    expect(runs[1].slice(-4)).toEqual(["-p", "2222", HOST, UPLOAD_PACK]);
+    expect(h.logged[0]).toEqual(audited("ssh", "-o BatchMode=yes"));
+  }, 40_000);
+
+  // A command named ssh is OpenSSH to git: no probe, and OpenSSH's options,
+  // a port among them, whatever it answers to `-G`.
+  it("is OpenSSH's BatchMode, with git's own options, for any command named ssh", async () => {
+    const client = recordingSsh("ssh");
+    const h = setUp(PORT_URL);
+    git(["config", "core.sshCommand", client.command], h.repo);
+
+    await h.tick();
+
+    const runs = client.runs();
+    expect(runs).toHaveLength(1);
+    expect(runs[0].slice(0, 2)).toEqual(["-o", "BatchMode=yes"]);
+    expect(runs[0].slice(-4)).toEqual(["-p", "2222", HOST, UPLOAD_PACK]);
+  }, 40_000);
+
+  // ssh shows a notice — a FIDO key's `Confirm user presence` — through the
+  // SSH_ASKPASS it inherits whenever there is a display, BatchMode or not,
+  // SSH_ASKPASS_REQUIRE=never or not.
+  it("shows no notice through the user's own SSH_ASKPASS", async () => {
+    const dir = makeTempDir("ging-own-askpass-");
+    onTestFinished(() => rmrf(dir));
+    const shown = path.join(dir, "shown");
+    const ownAskpass = path.join(dir, "ksshaskpass");
+    fs.writeFileSync(ownAskpass, `#!/bin/sh\nprintf '%s\\n' "$1" >> ${quote(shown)}\n`);
+    fs.chmodSync(ownAskpass, 0o755);
+    const ssh = path.join(dir, "ssh");
+    fs.writeFileSync(
+      ssh,
+      [
+        "#!/bin/sh",
+        // notify_start() in OpenSSH's readpass.c, as a security key is used.
+        'if [ -n "$SSH_ASKPASS" ] && [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then',
+        '  SSH_ASKPASS_PROMPT=none "$SSH_ASKPASS" "Confirm user presence for key ED25519-SK SHA256:x"',
+        "fi",
+        "echo 'sign_and_send_pubkey: signing failed for ED25519-SK' >&2",
+        "exit 255",
+        ""
+      ].join("\n")
+    );
+    fs.chmodSync(ssh, 0o755);
+    vi.stubEnv("SSH_ASKPASS", ownAskpass);
+    vi.stubEnv("DISPLAY", ":0");
+    const h = setUp("ssh://git@example.invalid/repo.git");
+    git(["config", "core.sshCommand", ssh], h.repo);
+
+    await h.tick();
+
+    expect(fs.existsSync(shown)).toBe(false);
+    expect(h.asked).toEqual([]);
+    expect(h.logged).toEqual([
+      audited("ssh", "-o BatchMode=yes"),
+      expect.stringContaining("signing failed")
+    ]);
+  }, 40_000);
+});
+
+// #597: the wrapper finds the repository's core.sshCommand through GING_GIT,
+// the git GING runs: on Windows a path like `C:\Program Files\Git\cmd\git.exe`,
+// elsewhere any path, spaces and backslashes included.
+it("runs the repository's core.sshCommand through a git whose path has spaces and backslashes", async () => {
+  let gitPath: string;
+  if (process.platform === "win32") {
+    gitPath = execFileSync("where", ["git"], { encoding: "utf8" }).split(/\r?\n/)[0].trim();
+  } else {
+    const dir = path.join(makeTempDir("ging-git-path-"), "Program Files", "Git\\cmd");
+    onTestFinished(() => rmrf(path.dirname(path.dirname(dir))));
+    fs.mkdirSync(dir, { recursive: true });
+    gitPath = path.join(dir, "git");
+    fs.writeFileSync(gitPath, '#!/bin/sh\nexec git "$@"\n');
+    fs.chmodSync(gitPath, 0o755);
+  }
+  const client = recordingSsh("plink");
+  const h = setUp("ssh://git@example.invalid/repo.git", {}, gitPath);
+  git(["config", "core.sshCommand", client.command], h.repo);
+
+  await h.tick();
+
+  expect(client.runs()).toEqual([["-batch", HOST, UPLOAD_PACK]]);
+}, 40_000);

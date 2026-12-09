@@ -11,6 +11,10 @@
  * `quietNetworkGit`.
  */
 
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
 import type { SimpleGit } from "simple-git";
 
 import { fetchFromRemotes, fetchRemote as gitFetchRemote } from "@ging/core/backend/actions/fetch";
@@ -35,7 +39,7 @@ export type FetchServiceDeps = CommandKitDeps &
      *  that stops them (#450): once it aborts, a fetch running is sent a kill
      *  aimed at everything it started (best-effort, ADR-0028), none starts
      *  again, and the timer is stopped. The timer's run with its `gitEnv`
-     *  made unable to ask (#532). Without it they run on `gitClientFor`'s
+     *  made unable to ask (#532, #597). Without it they run on `gitClientFor`'s
      *  client, which nothing stops and whose env is the client's own. */
     networkGit?: NetworkGit;
   };
@@ -44,30 +48,109 @@ export type FetchService = ReturnType<typeof createFetchService>;
 
 const FETCH_FAILED = "error.unableToFetch";
 
-/** GIT_SSH_COMMAND for a fetch made to ask nobody: the ssh command of the
- *  repository whose git runs ssh — its `core.sshCommand`, else `ssh` — with
- *  `-o BatchMode=yes` after its options. Looked up each time ssh runs, not
+/** GIT_SSH_COMMAND for a fetch made to ask nobody (#532, #597): runs the ssh
+ *  command git would have run — `GING_SSH_COMMAND` (the GIT_SSH_COMMAND of
+ *  `net.gitEnv`), else the `core.sshCommand` of the repository whose git runs
+ *  ssh, else `ssh` — with the batch flag of its kind, and writes which it
+ *  chose as a line of `GING_SSH_AUDIT`. Looked up each time ssh runs, not
  *  once: a `fetch --all` that recurses into a submodule runs ssh from the
  *  submodule's git, with the submodule's own `core.sshCommand` (#532 review
- *  1). Git runs this as `sh -c '<it> "$@"'` with the repository's GIT_DIR
- *  set; `eval` runs the command the way git would have, the shell command it
- *  is, with ssh's arguments kept whole. */
-const BATCH_SSH_COMMAND =
-  'ging_batch_ssh() { c=$("$GING_GIT" config --get core.sshCommand); [ -n "$c" ] || c=ssh; ' +
-  'eval "$c -o BatchMode=yes \\"\\$@\\""; }; ging_batch_ssh';
+ *  1). Git runs ssh in the top of that repository's worktree with GIT_DIR and
+ *  the other repository variables cleared, so `$GING_GIT config` finds the
+ *  repository from where it runs.
+ *
+ *  Its first word is `ssh`, so git takes it for OpenSSH without the `-G`
+ *  probe and passes it OpenSSH's options, unless GIT_SSH_VARIANT or
+ *  `ssh.variant` says otherwise; it then decides the kind of the command it
+ *  runs as git would have (those two, else the name of its first word, else
+ *  the `-G` probe) and turns OpenSSH's options into that kind's:
+ *  - OpenSSH (`ssh`): `-o BatchMode=yes` after the command's own options.
+ *  - plink, TortoisePlink: `-batch`, and `-P` for the port.
+ *  - anything else (`putty`, `simple`, a command the probe fails): no batch
+ *    flag, its options as git would give them; `simple` cannot take a port.
+ *  `eval` runs the command the way git would have, the shell command it is,
+ *  with ssh's arguments kept whole. */
+/* eslint-disable no-template-curly-in-string -- sh, not JS: each `${…}` is the shell's */
+const BATCH_SSH_COMMAND = [
+  "ssh () {",
+  "  unset -f ssh",
+  '  c=${GING_SSH_COMMAND:-$("$GING_GIT" config --get core.sshCommand)}',
+  '  [ -n "$c" ] || c=ssh',
+  '  v=${GIT_SSH_VARIANT:-$("$GING_GIT" config --get ssh.variant)}',
+  // `s`: the kind git gave its options for; `v`: the kind of the command.
+  "  case $v in",
+  "    plink|putty|tortoiseplink|simple) s=$v ;;",
+  "    ''|auto) s=ssh",
+  '      w=${c#"${c%%[![:space:]]*}"}',
+  "      case $w in",
+  '        \\"*) w=${w#?}; w=${w%%\\"*} ;;',
+  "        \\'*) w=${w#?}; w=${w%%\\'*} ;;",
+  "        *) w=${w%%[[:space:]]*} ;;",
+  "      esac",
+  "      w=${w##*/}; w=${w##*\\\\}",
+  `      case $(printf %s "$w" | tr '[:upper:]' '[:lower:]') in`,
+  "        ssh|ssh.exe) v=ssh ;;",
+  "        plink|plink.exe) v=plink ;;",
+  "        tortoiseplink|tortoiseplink.exe) v=tortoiseplink ;;",
+  "        *) v=auto ;;",
+  "      esac ;;",
+  "    *) s=ssh; v=ssh ;;",
+  "  esac",
+  // OpenSSH's options git gave, ahead of the host: `-o SendEnv=GIT_PROTOCOL`,
+  // `-4` or `-6`, `-p <port>`.
+  "  p= f= h= n=",
+  '  for a in "$@"; do',
+  "    case $n in p) p=$a; n=; continue ;; o) n=; continue ;; esac",
+  "    case $a in -p) n=p ;; -o) n=o ;; -4|-6) f=$a ;; *) h=$a; break ;; esac",
+  "  done",
+  '  if [ "$v" = auto ]; then',
+  '    if eval "$c -G \\$f \\${p:+-p \\"\\$p\\"} \\"\\$h\\"" </dev/null >/dev/null 2>&1; then v=ssh; else v=simple; fi',
+  "  fi",
+  "  b= m=",
+  "  case $v in",
+  "    ssh) b='-o BatchMode=yes'; m=$b ;;",
+  "    plink) b=-batch; m=$b ;;",
+  // Given TortoisePlink's options, git has put `-batch` among them itself.
+  '    tortoiseplink) m=-batch; [ "$s" = tortoiseplink ] || b=$m ;;',
+  "  esac",
+  '  [ -z "$GING_SSH_AUDIT" ] || printf \'%s\\n\' "$v, ${m:-no batch flag}: $c" >> "$GING_SSH_AUDIT"',
+  '  if [ "$s" = ssh ] && [ "$v" != ssh ]; then',
+  "    while case $1 in -o|-p) shift 2 ;; -4|-6) shift ;; *) false ;; esac; do :; done",
+  '    if [ "$v" = simple ]; then',
+  '      [ -z "$p" ] || { echo "fatal: ssh variant \'simple\' does not support setting port" >&2; exit 128; }',
+  '      [ -z "$f" ] || { echo "fatal: ssh variant \'simple\' does not support $f" >&2; exit 128; }',
+  "    else",
+  '      [ -z "$p" ] || set -- -P "$p" "$@"',
+  '      [ -z "$f" ] || set -- "$f" "$@"',
+  "    fi",
+  "  fi",
+  '  eval "$c $b \\"\\$@\\""',
+  "}",
+  "ssh"
+].join("\n");
+/* eslint-enable no-template-curly-in-string */
+
+/** `file` as the sh git runs ssh with reads it: Git for Windows' sh takes
+ *  `C:/…`, while a backslash is part of a name everywhere else. */
+const shPath = (file: string): string =>
+  process.platform === "win32" ? file.replace(/\\/g, "/") : file;
 
 /** `net`, its git unable to ask anyone (#532): an auto-fetch runs every few
  *  minutes unattended, so a remote that needs an answer — a key's
- *  passphrase, an unknown host key, a password — fails it, to be told only
- *  in the log; the user's own Fetch still asks. Git's prompts go to no
- *  askpass (an empty GIT_ASKPASS is taken over core.askPass and SSH_ASKPASS)
- *  and not to the terminal; ssh runs in BatchMode, after the options of the
- *  ssh command the fetch would have run, and with no askpass either. Not
- *  `askpass-empty.sh`: ssh takes its empty answer to some questions as a
- *  yes (#529). The user's environment has no GIT_SSH_COMMAND to give
- *  (`gitChildEnv` keeps it from git); one in `net.gitEnv` is what every git
- *  of the fetch would run, submodules' too, and stays so. */
-function quietNetworkGit(net: NetworkGit): NetworkGit {
+ *  passphrase, an unknown host key, a password, a security key's touch —
+ *  fails it, to be told only in the log; the user's own Fetch still asks.
+ *  Git's prompts go to no askpass (an empty GIT_ASKPASS is taken over
+ *  core.askPass and SSH_ASKPASS) and not to the terminal. ssh runs with the
+ *  batch flag of its kind (`BATCH_SSH_COMMAND`), which `audit` records, and
+ *  with an empty SSH_ASKPASS: BatchMode stops ssh's questions but not its
+ *  notices, which it shows through any SSH_ASKPASS it inherits — the user's
+ *  own included — when there is a display, whatever SSH_ASKPASS_REQUIRE says
+ *  (a FIDO key's `Confirm user presence`, #597). Not `askpass-empty.sh`: ssh
+ *  takes its empty answer to some questions as a yes (#529). The user's
+ *  environment has no GIT_SSH_COMMAND to give (`gitChildEnv` keeps it from
+ *  git); one in `net.gitEnv` is what every git of the fetch would run,
+ *  submodules' too, and stays so. */
+function quietNetworkGit(net: NetworkGit, audit: string): NetworkGit {
   const own = net.gitEnv?.["GIT_SSH_COMMAND"];
   return {
     ...net,
@@ -77,11 +160,23 @@ function quietNetworkGit(net: NetworkGit): NetworkGit {
       GIT_TERMINAL_PROMPT: "0",
       // Git Credential Manager's own windows.
       GCM_INTERACTIVE: "never",
+      SSH_ASKPASS: "",
       SSH_ASKPASS_REQUIRE: "never",
-      GIT_SSH_COMMAND: own ? `${own} -o BatchMode=yes` : BATCH_SSH_COMMAND,
-      GING_GIT: net.gitPath()
+      GIT_SSH_COMMAND: BATCH_SSH_COMMAND,
+      ...(own ? { GING_SSH_COMMAND: own } : {}),
+      GING_GIT: shPath(net.gitPath()),
+      GING_SSH_AUDIT: shPath(audit)
     }
   };
+}
+
+/** The lines `file` holds; none when there is no such file. */
+async function linesOf(file: string): Promise<string[]> {
+  try {
+    return (await fs.promises.readFile(file, "utf8")).split(/\r?\n/).filter((l) => l !== "");
+  } catch {
+    return [];
+  }
 }
 
 export function createFetchService(deps: FetchServiceDeps) {
@@ -116,6 +211,25 @@ export function createFetchService(deps: FetchServiceDeps) {
     autoFetchTimer = undefined;
   };
   const aborted = () => net?.signal?.aborted === true;
+  /** A tick's fetch of every remote of `repo`, made to ask nobody, and a
+   *  line in the log for each ssh it ran, saying which batch flag it was
+   *  given (#597). */
+  const quietFetch = async (repo: string, network: NetworkGit): Promise<void> => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ging-autofetch-"));
+    const audit = path.join(dir, "ssh");
+    try {
+      await fetchAll(
+        stoppableNetworkCommands(
+          deps.gitClientFor(repo),
+          () => repo,
+          quietNetworkGit(network, audit)
+        )
+      );
+    } finally {
+      for (const line of await linesOf(audit)) deps.logger?.log(`Auto-fetch: ssh ${line}`);
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  };
   net?.signal?.addEventListener("abort", stopAutoFetch, { once: true });
 
   return {
@@ -175,15 +289,7 @@ export function createFetchService(deps: FetchServiceDeps) {
           autoFetchInFlight = true;
           deps
             .runRepoMutation(repo, () =>
-              fetchAll(
-                net === undefined
-                  ? gitClientFor(repo)
-                  : stoppableNetworkCommands(
-                      deps.gitClientFor(repo),
-                      () => repo,
-                      quietNetworkGit(net)
-                    )
-              )
+              net === undefined ? fetchAll(gitClientFor(repo)) : quietFetch(repo, net)
             )
             .catch((e: unknown) => {
               // Best-effort: a failure is the log's, never the user's.
