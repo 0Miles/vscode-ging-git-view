@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import type * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -74,6 +75,24 @@ describe.skipIf(!unix)("an askpass server whose bind fails", () => {
     expect(manager.route(prompts).env).toEqual(fallback);
   });
 
+  // #597: the user's own askpass is forced too, so that ssh never asks on a
+  // tty, even when GING's own server is gone.
+  it("falls back with the user's own SSH_ASKPASS forced, when there is one", async () => {
+    const dir = runtimeDir((_dir, handle) => fs.writeFileSync(handle, ""));
+    const logged: string[] = [];
+    manager = new AskpassManager(prompts, helpers, {
+      env: { XDG_RUNTIME_DIR: dir, SSH_ASKPASS: "/usr/bin/ksshaskpass", DISPLAY: ":0" },
+      logger: { log: (line) => logged.push(line) }
+    });
+    await expect.poll(() => logged).toHaveLength(1);
+
+    expect(manager.getEnv()).toEqual({
+      GIT_ASKPASS: path.join(helpers, "askpass-empty.sh"),
+      SSH_ASKPASS: "/usr/bin/ksshaskpass",
+      SSH_ASKPASS_REQUIRE: "force"
+    });
+  });
+
   it("leaves a file at the handle's path that it never bound in place", async () => {
     let handle = "";
     const dir = runtimeDir((_dir, at) => {
@@ -100,5 +119,28 @@ describe.skipIf(!unix)("an askpass server whose bind fails", () => {
     manager.dispose();
     manager = undefined;
     expect(fs.existsSync(handle)).toBe(false);
+  });
+
+  // An 'error' the server emits once its bind has succeeded is not a bind
+  // that failed: nothing for the manager to fall back from. Node raises none
+  // such on its own that a test can bring about, so the test emits one.
+  it("keeps handing out the helper after an error once the bind has succeeded", async () => {
+    const dir = runtimeDir(() => {});
+    const logged: string[] = [];
+    manager = new AskpassManager(prompts, helpers, {
+      env: { XDG_RUNTIME_DIR: dir },
+      logger: { log: (line) => logged.push(line) }
+    });
+    const handle = path.join(dir, "ging-git-view-askpass-pinned.sock");
+    await expect.poll(() => fs.existsSync(handle)).toBe(true);
+    // The bind's callback runs on the tick after the handle is made.
+    await new Promise((resolve) => setImmediate(resolve));
+    const server = (manager as unknown as { server: http.Server }).server;
+
+    server.emit("error", Object.assign(new Error("late"), { code: "ECONNRESET" }));
+
+    expect(logged).toEqual([]);
+    expect(manager.getEnv().SSH_ASKPASS).toBe(path.join(helpers, "askpass.sh"));
+    expect(manager.getEnv().NEO_GIT_GRAPH_ASKPASS_HANDLE).toBe(handle);
   });
 });
