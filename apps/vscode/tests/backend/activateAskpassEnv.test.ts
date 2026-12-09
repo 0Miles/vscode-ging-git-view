@@ -107,7 +107,7 @@ async function activateIn(
   arrange: (handle: string) => void
 ): Promise<{ by: string; env: NodeJS.ProcessEnv | undefined }[]> {
   const dir = fs.mkdtempSync("/tmp/ging-activate-");
-  const handle = path.join(dir, "ging-git-view-askpass-pinned.sock");
+  const handle = path.join(dir, "ging-askpass-pinned.sock");
   arrange(handle);
   vi.stubEnv("XDG_RUNTIME_DIR", dir);
   const subscriptions: { dispose(): unknown }[] = [];
