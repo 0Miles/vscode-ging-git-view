@@ -24,6 +24,15 @@ _取代 ADR-0031 的 #393 補記中「視窗自己的頁面是分頁列加上它
 3. 新分頁不存、不還原。
 4. 每個新分頁各有自己的 view,不是共用一個 Welcome page 換內容。
 
+## 補記(2026-12-09,#588)
+
+**新分頁、Ctrl/Cmd+T 與 clone 的焦點落點。上面「使用者在 URL 或資料夾那一步取消，新分頁留著」從此不成立，見第三點;其餘仍然成立。**
+
+- **New Tab 一定把使用者帶到那個新分頁。** [tabWindow.ts](../../apps/desktop/src/tabWindow.ts) 的 `emptyNewTab` 交出新分頁後一律呼叫 `TabWindowDeps.reveal`,main 用它把主視窗帶到前面(最小化就先還原)、把鍵盤交給那個分頁的 view。原本只靠 `Tabs.focus` 觸發的重新排版：前景已經是空的新分頁時焦點沒變，鍵盤停在分頁列的 + 按鈕;在設定或統計視窗按 Ctrl/Cmd+T(選單套用到每個視窗)或用選單的 Clone、Init,新分頁開在後方的主視窗裡卻看不到。
+- **Ctrl/Cmd+T 讓給使用者的圖形快捷鍵(裁決 588-1)。** find、refresh、scrollToHead、scrollToStash 任一設成 `CTRL/CMD + T` 時,[appMenu.ts](../../apps/desktop/src/appMenu.ts) 的 File > New Tab 不掛 accelerator(`AppMenuState.graphShortcuts`),按鍵交給頁面;+ 按鈕與選單項照樣開新分頁。設定一寫入，選單就重建，改回別的鍵 accelerator 就回來。否決的另一個選項是只在設定頁提示衝突：使用者的設定仍會靜默失效。
+- **選單的 Clone、Init 在問的那一步取消，回到原本的 Tab。** main 改用 `TabWindow.askInEmptyNewTab`:`RepoCloning.clone` 在 URL、帳密問題或資料夾那一步被取消時回 `false`,`RepoOpening.initRepo` 沒選資料夾時回 `false`,這時 `cancelled()` 把發起時在前面的 Tab 帶回前面，新分頁若是為這次開的就關掉(原本就在的留著)。發起時前面就是那個新分頁、使用者中途換到別的 Tab、新分頁裡有事在進行或有存放庫要開進來、原本的 Tab 已關掉，都不動。clone 已經跑起來才失敗或取消，留在新分頁上(錯誤說在那裡)。
+- **背景新分頁的 clone 完成時不搶焦點。** `ask(into)` 記下 `into` 是不是當時不在前面的新分頁;是的話，開出來的存放庫 Tab(原地變成的、已經存在的、或新分頁忙碌時另開的)都留在後面，除非 git 回答之前使用者自己點回那個新分頁。從前景新分頁發起的開啟照 #502 的規則不變。
+
 ## 為什麼未來的讀者會困惑
 
 - **ADR-0031 與 ADR-0032 的 #461 補記說 clone 時把 Welcome page 帶到前面，這裡卻沒有這回事。** #461 要的是「有 Tab 時也能 clone」,當時 Welcome page 不是 Tab,只能把它疊到所有 Tab 前面;現在 clone 在新分頁裡進行，新分頁本身就是可以聚焦的 Tab,不需要另一套「帶到前面、記住原本的 Tab、再帶回去」的狀態。

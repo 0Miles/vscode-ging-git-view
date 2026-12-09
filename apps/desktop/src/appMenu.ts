@@ -9,6 +9,7 @@
 import type { MenuItemConstructorOptions } from "electron";
 
 import type { L10n } from "@ging/core/host/ports";
+import type { KeybindingConfig } from "@ging/shared/types";
 
 /** The menu's own entries, by a stable id: the E2E finds an entry by it
  *  (`Menu.getApplicationMenu().getMenuItemById`). Every entry of GING's own
@@ -110,6 +111,10 @@ export type AppMenuState = {
   recentRepos?: readonly string[];
   /** The side views' column is shown (#459); it is unless said otherwise. */
   sideViewsShown?: boolean;
+  /** The keys the graph's shortcuts are set to now (`HostConfig.keybindings`):
+   *  one the user set to CTRL/CMD + T keeps the key from New Tab (ruling
+   *  588-1). Their defaults, unless said otherwise. */
+  graphShortcuts?: KeybindingConfig;
 };
 
 /** `focus` for a focused Tab that shows a graph or not, or — `null` — for a
@@ -139,7 +144,9 @@ export const GRAPH_SHORTCUT_KEYS = ["F", "R", "H", "S"] as const;
  * - Set Git User Details and Manage Pull Request Providers ask, and need a
  *   page that listens: a graph's or the Welcome page's, not a notice's.
  * - Settings… and Version Information always, and New Tab (#502), the
- *   strip's + button.
+ *   strip's + button. New Tab is on CmdOrCtrl+T unless the user set one of
+ *   the graph's shortcuts to it (`graphShortcuts`): the key is the page's
+ *   then, and New Tab is still the + button and this entry (ruling 588-1).
  * - Clone Repository… and #394's entries always, whatever is in front: a
  *   clone runs in a new tab of its own (#501), its progress and credential
  *   prompts there, and opening a repository covers nothing of it. Open
@@ -152,7 +159,7 @@ export function appMenuTemplate(
   l10n: L10n,
   commands: AppMenuCommands,
   platform: NodeJS.Platform,
-  { focus, recentRepos = [], sideViewsShown = true }: AppMenuState
+  { focus, recentRepos = [], sideViewsShown = true, graphShortcuts }: AppMenuState
 ): MenuItemConstructorOptions[] {
   const mac = platform === "darwin";
   const hasGraph = focus === "graph";
@@ -211,7 +218,15 @@ export function appMenuTemplate(
   // A separator between each group there is. New Tab first, as a browser's
   // File menu has it (#502).
   const fileGroups: MenuItemConstructorOptions[][] = [
-    [item(MENU_IDS.newTab, "desktop.menu.newTab", commands.newTab, { accelerator: "CmdOrCtrl+T" })],
+    [
+      item(
+        MENU_IDS.newTab,
+        "desktop.menu.newTab",
+        commands.newTab,
+        // An accelerator is the menu's before the page sees the key.
+        Object.values(graphShortcuts ?? {}).includes("t") ? {} : { accelerator: "CmdOrCtrl+T" }
+      )
+    ],
     opening,
     mac ? [] : [settings],
     // Electron's `fileMenu` role: Close Window on macOS, Quit elsewhere.

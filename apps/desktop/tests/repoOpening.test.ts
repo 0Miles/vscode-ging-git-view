@@ -148,7 +148,8 @@ describe("Open Folder", () => {
 describe("Initialize Repository", () => {
   it("makes a repository in the folder chosen and opens it", async () => {
     const h = make({ folder: "/new" });
-    await h.opening.initRepo();
+    // A folder chosen: nothing for the menu to put back (#588).
+    expect(await h.opening.initRepo()).toBe(true);
 
     expect(h.asked).toEqual([FOLDER_DIALOG("desktop.folderDialog.initialize"), ["init", "/new"]]);
     expect(h.opened).toEqual(["/new!"]);
@@ -165,14 +166,16 @@ describe("Initialize Repository", () => {
 
   it("opens nothing when init could not make one (it has said why)", async () => {
     const h = make({ folder: "/locked", init: () => undefined });
-    await h.opening.initRepo();
+    // It has said why in a box: a folder was chosen all the same.
+    expect(await h.opening.initRepo()).toBe(true);
 
     expect(h.opened).toEqual([]);
   });
 
   it("asks nothing of git when the dialog is cancelled", async () => {
     const h = make({ folder: null });
-    await h.opening.initRepo();
+    // Cancelled: the menu puts back the Tab it was asked from (#588).
+    expect(await h.opening.initRepo()).toBe(false);
 
     expect(h.asked).toEqual([FOLDER_DIALOG("desktop.folderDialog.initialize")]);
   });

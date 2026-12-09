@@ -22,7 +22,9 @@ import {
   focusedNewTabPage,
   focusedTabPage,
   GIT_PROMPT_BUDGET_MS,
+  keyboardInTab,
   newTabPage,
+  noteKeyboard,
   stripTabs,
   tabPage,
   windowPage
@@ -111,39 +113,6 @@ function viewsInWindow(electronApp: ElectronApplication): Promise<number> {
   return electronApp.evaluate(
     ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children.length
   );
-}
-
-/** Note, from now on, which page the app last handed the keyboard to
- *  (`WebContents.focus()`). Playwright types over CDP, which reaches a page
- *  whether it has the keyboard or not, and the test's windows never take it
- *  from the user (quietWindows.js), so `isFocused()` says nothing: the call
- *  itself is what is read. */
-function noteKeyboard(electronApp: ElectronApplication): Promise<void> {
-  return electronApp.evaluate(({ webContents }) => {
-    const proto = Object.getPrototypeOf(webContents.getAllWebContents()[0]) as {
-      focus(this: { id: number }): void;
-    };
-    const focus = proto.focus;
-    const noted = globalThis as { gingKeyboardTo?: number };
-    proto.focus = function (this: { id: number }) {
-      noted.gingKeyboardTo = this.id;
-      return focus.call(this);
-    };
-  });
-}
-
-/** The page of Tab `id` was the last handed the keyboard (`noteKeyboard`). */
-function keyboardInTab(electronApp: ElectronApplication, id: number): Promise<boolean> {
-  return electronApp.evaluate(({ webContents }, tab) => {
-    const noted = (globalThis as { gingKeyboardTo?: number }).gingKeyboardTo;
-    const page = webContents
-      .getAllWebContents()
-      .find(
-        (contents) =>
-          new URL(contents.getURL() || "about:blank").searchParams.get("id") === String(tab)
-      );
-    return page !== undefined && page.id === noted;
-  }, id);
 }
 
 test.beforeEach(() => {
@@ -303,9 +272,18 @@ test("Cancel stops git, every process of it, and removes the folder it made; mea
   await expect(second.locator("#clonePanel")).toBeHidden();
   await expect(second.locator(".welcomeActions")).toBeVisible();
   expect(await newTabPage(electronApp, first.id)).toBe(cloning);
-  // Not this time: the prompt dismissed, it stays an empty new tab.
+  // Not this time: the prompt dismissed, the new tab opened for it goes and
+  // the clone's comes back to the front (#588).
   await second.keyboard.press("Escape");
-  await expect(second.locator("#hostPrompt")).toBeHidden();
+  await expect
+    .poll(async () => (await stripTabs(window)).map(({ id, focused }) => [id, focused]))
+    .toEqual([[first.id, true]]);
+
+  // New Tab: an empty new tab beside the clone.
+  expect(await clickMenu(electronApp, "ging.newTab")).toBe(true);
+  await focusedNewTabPage(electronApp, 2);
+  const [, emptyTab] = await stripTabs(window);
+  expect(emptyTab.id).not.toBe(first.id);
 
   // A later launch naming a repository: it takes the empty new tab's place,
   // beside the clone, which goes on.
@@ -316,7 +294,7 @@ test("Cancel stops git, every process of it, and removes the folder it made; mea
       ["New Tab", false],
       [path.basename(fixture.path), true]
     ]);
-  expect((await stripTabs(window))[1].id).toBe(secondTab.id);
+  expect((await stripTabs(window))[1].id).toBe(emptyTab.id);
 
   // Back to the clone's new tab, to cancel it.
   await window.locator(`#tabStrip .tab[data-tab-id="${first.id}"]`).click();

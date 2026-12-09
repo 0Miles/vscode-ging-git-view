@@ -89,6 +89,8 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
     const repoSource = createDesktopRepoSource(appState, { gitPath: () => "git" });
     const logged: string[] = [];
     const views: FakeView[] = [];
+    /** The Tabs the window was brought forward for, the keyboard in each. */
+    const revealed: number[] = [];
     const window = createTabWindow<FakeView, FakePage>({
       tabStates: new TabStates(storage),
       repoSource,
@@ -113,6 +115,7 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
       disposeView: (view) => {
         view.disposed = true;
       },
+      reveal: (tab) => revealed.push(tab.id),
       onChange: () => {}
     });
     const shown = () =>
@@ -130,7 +133,7 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
      *  Windows — not by the folder as opened (#506). */
     const tabOn = (worktree: string) =>
       window.tabs.list().find((tab) => tab.content.worktree === worktree) ?? null;
-    return { window, repoSource, logged, views, shown, storage, tabOn };
+    return { window, repoSource, logged, views, shown, storage, tabOn, revealed };
   };
   /** A repository with a linked worktree beside it, as git spells both. */
   const repoWithWorktree = () => {
@@ -670,10 +673,12 @@ describe("new tabs", () => {
     expect(welcome.disposed).toBe(true);
     expect(tab.content.page).toMatchObject({ graph: true, shows: b });
     expect(view.loads).toEqual([tab.id, tab.id]);
+    // Asked from behind the Tab in front, as a clone finishing there is: that
+    // Tab stays in front (#588).
     expect(shown()).toEqual([
       { repo: a, page: "graph", focused: false },
-      { repo: b, page: "graph", focused: true },
-      { repo: expect.any(String), page: "graph", focused: false }
+      { repo: b, page: "graph", focused: false },
+      { repo: expect.any(String), page: "graph", focused: true }
     ]);
     expect(window.tabs.find(fs.realpathSync.native(b))).toBe(tab);
   });
@@ -938,6 +943,182 @@ describe("new tabs", () => {
       { repo: b, page: "graph", focused: true },
       { repo: a, page: "graph", focused: false }
     ]);
+  });
+
+  it("leave the Tab in front there when a clone finishes in a new tab behind it, which becomes the repository's Tab where it stands (#588)", async () => {
+    const { folder, session } = setUp();
+    const [a, b] = [folder(), folder()];
+    const { window, shown } = session();
+    const tabA = await window.openRepo(a);
+    // The menu's Clone: a new tab, where it is asked and runs.
+    const blank = window.emptyNewTab();
+    // The user goes back to a's Tab while it clones.
+    window.tabs.focus(tabA.id);
+
+    // The clone done, its repository opened from that new tab.
+    const tab = await window.openRepo(b, { into: blank.id });
+
+    expect(tab.id).toBe(blank.id);
+    expect(shown()).toEqual([
+      { repo: a, page: "graph", focused: true },
+      { repo: b, page: "graph", focused: false }
+    ]);
+  });
+
+  it("leave the Tab in front there when a clone finishes in a new tab behind it on a repository with a Tab already, the new tab closed (#588)", async () => {
+    const { folder, session } = setUp();
+    const [a, b] = [folder(), folder()];
+    const { window, shown } = session();
+    const tabA = await window.openRepo(a);
+    await window.openRepo(b);
+    const blank = window.emptyNewTab();
+    window.tabs.focus(tabA.id);
+
+    await window.openRepo(b, { into: blank.id });
+
+    expect(shown()).toEqual([
+      { repo: a, page: "graph", focused: true },
+      { repo: b, page: "graph", focused: false }
+    ]);
+    expect(blank.content.page.disposed).toBe(true);
+  });
+
+  it("bring forward the repository's Tab of a clone finished behind, when the user went back to its new tab while git was asked (#588)", async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const gate = { holding: false };
+    const { folder, session } = setUp(async (target) => {
+      if (gate.holding) await held;
+      return folderIdentity(target);
+    });
+    const [a, b] = [folder(), folder()];
+    const { window, shown } = session();
+    const tabA = await window.openRepo(a);
+    await window.openRepo(b);
+    const blank = window.emptyNewTab();
+    window.tabs.focus(tabA.id);
+
+    gate.holding = true;
+    const opening = window.openRepo(b, { into: blank.id });
+    window.tabs.focus(blank.id);
+    answer();
+    await opening;
+
+    // The new tab the user is on goes: b's Tab takes its place in front.
+    expect(shown()).toEqual([
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: true }
+    ]);
+  });
+
+  it("bring the window forward with the keyboard in the new tab it hands out, one in front already included (#588)", async () => {
+    const { folder, session } = setUp();
+    const { window, revealed } = session();
+    await window.openRepo(folder());
+
+    // New Tab (+, CmdOrCtrl+T, from any window): one opened.
+    const blank = window.emptyNewTab();
+    expect(revealed).toEqual([blank.id]);
+    // Again with it in front: nothing changes on the strip, yet the keyboard
+    // goes into it, off the + button, and the window comes forward.
+    expect(window.emptyNewTab()).toBe(blank);
+    expect(revealed).toEqual([blank.id, blank.id]);
+  });
+
+  it("put the Tab in front back, and close the new tab opened for it, once the menu's Clone or Init is cancelled (#588)", async () => {
+    const { folder, session } = setUp();
+    const [a, b] = [folder(), folder()];
+    const { window, shown, revealed } = session();
+    await window.openRepo(a);
+    const tabB = await window.openRepo(b);
+
+    const { tab, cancelled } = window.askInEmptyNewTab();
+    expect(tab.content.newTab).toBe(true);
+    expect(window.tabs.focused()).toBe(tab);
+    expect(revealed).toEqual([tab.id]);
+    cancelled();
+
+    expect(shown()).toEqual([
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: true }
+    ]);
+    expect(window.tabs.focused()).toBe(tabB);
+    expect(tab.content.page.disposed).toBe(true);
+  });
+
+  it("put the Tab in front back once the menu's Clone or Init is cancelled, keeping the new tab it was asked in that was there already (#588)", async () => {
+    const { folder, session } = setUp();
+    const { window, shown } = session();
+    const tabA = await window.openRepo(folder());
+    const blank = window.tabs.openNew();
+    window.tabs.focus(tabA.id);
+
+    const { tab, cancelled } = window.askInEmptyNewTab();
+    expect(tab).toBe(blank);
+    cancelled();
+
+    expect(shown()).toEqual([
+      { repo: tabA.content.worktree, page: "graph", focused: true },
+      { repo: null, page: "new tab", focused: false }
+    ]);
+    expect(blank.content.page.disposed).toBe(false);
+  });
+
+  it("leave the Tabs be once the menu's Clone or Init is cancelled, when it was asked in the new tab in front (#588)", async () => {
+    const { folder, session } = setUp();
+    const { window, shown } = session();
+    await window.openRepo(folder());
+    const blank = window.tabs.openNew();
+    const before = shown();
+
+    const { tab, cancelled } = window.askInEmptyNewTab();
+    expect(tab).toBe(blank);
+    cancelled();
+
+    expect(shown()).toEqual(before);
+  });
+
+  it("leave the Tabs be once the menu's Clone or Init is cancelled after the user moved on, or with something under way in its new tab (#588)", async () => {
+    const { folder, session } = setUp();
+    const [a, b] = [folder(), folder()];
+    const { window, shown } = session();
+    const tabA = await window.openRepo(a);
+    await window.openRepo(b);
+
+    // The user went to a's Tab while asked.
+    const first = window.askInEmptyNewTab();
+    window.tabs.focus(tabA.id);
+    const movedOn = shown();
+    first.cancelled();
+    expect(shown()).toEqual(movedOn);
+
+    // Something under way in the new tab: a question of its waiting.
+    const second = window.askInEmptyNewTab();
+    expect(second.tab).toBe(first.tab);
+    second.tab.content.page.working = true;
+    const busy = shown();
+    second.cancelled();
+    expect(shown()).toEqual(busy);
+  });
+
+  it("leave the new tab in front once the menu's Clone or Init is cancelled after the Tab it was asked from closed (#588)", async () => {
+    const { folder, session } = setUp();
+    const [a, b] = [folder(), folder()];
+    const { window, shown } = session();
+    await window.openRepo(a);
+    const tabB = await window.openRepo(b);
+
+    const { tab, cancelled } = window.askInEmptyNewTab();
+    window.tabs.close(tabB.id);
+    cancelled();
+
+    expect(shown()).toEqual([
+      { repo: a, page: "graph", focused: false },
+      { repo: null, page: "new tab", focused: true }
+    ]);
+    expect(window.tabs.focused()).toBe(tab);
   });
 
   it("open a repository in a Tab of its own when the new tab it was asked from has closed", async () => {

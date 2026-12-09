@@ -49,8 +49,11 @@ export type RepoCloningDeps = {
 
 export type RepoCloning = {
   /** Ask for a URL and a folder, and clone; then open the repository. Does
-   *  nothing while a clone is asked for or running: one at a time. */
-  clone(): Promise<void>;
+   *  nothing while a clone is asked for or running: one at a time. True once
+   *  a clone ran — cloned, failed or cancelled — and false when none did: the
+   *  user cancelled a question before it (what the menu's Clone puts back,
+   *  #588), or one was asked for or running already. */
+  clone(): Promise<boolean>;
   /** Cancel the clone running: git is sent a kill, and what it made removed. */
   cancel(): void;
   /** A clone is being asked for or running, or the one that ended has not
@@ -201,7 +204,7 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
     clone: async () => {
       if (asking || running !== null || finishing || disposed) {
         logger.log("clone: one is already being asked for or running");
-        return;
+        return false;
       }
       asking = true;
       deps.onChange();
@@ -219,12 +222,13 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
       }
       if (target === null) {
         dropped();
-        return;
+        return false;
       }
       // Asked for until it runs (`run`): a launch waiting for it, or what
       // takes the place of an idle new tab, would come in between (#527).
       ended = run(target);
       await ended;
+      return true;
     },
 
     cancel: () => {

@@ -6,8 +6,17 @@ import { type ElectronApplication, expect, test } from "@playwright/test";
 
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
-import { answerFolderDialog, clickMenu } from "./mainProcess";
-import { focusedNewTabPage, focusedTabPage, stripTabs, tabPage, windowPage } from "./tabPages";
+import { answerFolderDialog, clickMenu, openSettings, settingRow } from "./mainProcess";
+import {
+  focusedNewTabPage,
+  focusedTabPage,
+  forgetKeyboard,
+  keyboardInTab,
+  noteKeyboard,
+  stripTabs,
+  tabPage,
+  windowPage
+} from "./tabPages";
 
 // The strip's + button and the menu's New Tab on CmdOrCtrl+T (#502): one
 // command, a new tab focused (#501's), from which a repository opens. An
@@ -144,5 +153,97 @@ test("the menu's New Tab is on CmdOrCtrl+T and opens a new tab when there is non
     { title: path.basename(repo.path), focused: false },
     { title: "New Tab", focused: true }
   ]);
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
+});
+
+/** Count, from now on, how often the app asks for its window — the one
+ *  whose page is the strip — to come forward. The test's windows never take
+ *  the keyboard (quietWindows.js): the call itself is what is read. */
+function noteWindowForward(electronApp: ElectronApplication): Promise<void> {
+  return electronApp.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows().find((one) => {
+      const url = one.webContents.getURL();
+      return (
+        URL.canParse(url) && new URL(url).protocol === "ging:" && new URL(url).pathname === "/"
+      );
+    });
+    if (window === undefined) throw new Error("no window on the strip's page");
+    const noted = globalThis as { gingWindowForward?: number };
+    noted.gingWindowForward = 0;
+    const focus = window.focus.bind(window);
+    window.focus = () => {
+      noted.gingWindowForward = (noted.gingWindowForward ?? 0) + 1;
+      focus();
+    };
+  });
+}
+
+/** How often the window was asked to come forward (`noteWindowForward`). */
+const windowForward = (electronApp: ElectronApplication) =>
+  electronApp.evaluate(() => (globalThis as { gingWindowForward?: number }).gingWindowForward ?? 0);
+
+/** The menu's New Tab's accelerator as the main process holds it, or null. */
+const newTabAccelerator = (electronApp: ElectronApplication) =>
+  electronApp.evaluate(
+    ({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("ging.newTab")?.accelerator || null
+  );
+
+test("New Tab brings the window forward with the keyboard in the new tab, one in front already and from the settings window alike (#588)", async () => {
+  const repo = fixtureRepo();
+  const electronApp = await launch("--repo", repo.path);
+  const window = await windowOnGraph(electronApp, repo);
+  const [repoTab] = await stripTabs(window);
+  await noteKeyboard(electronApp);
+  await noteWindowForward(electronApp);
+  const button = window.getByRole("button", { name: "New Tab" });
+
+  await button.click();
+  await focusedNewTabPage(electronApp, 2);
+  const [, blank] = await stripTabs(window);
+  await expect.poll(() => keyboardInTab(electronApp, blank.id)).toBe(true);
+
+  // Pressed again with it in front: nothing moves on the strip, and the
+  // keyboard leaves the + button for the new tab's page all the same.
+  await forgetKeyboard(electronApp);
+  await button.click();
+  await expect.poll(() => keyboardInTab(electronApp, blank.id)).toBe(true);
+  const strip = [
+    { id: repoTab.id, title: path.basename(repo.path), focused: false },
+    { id: blank.id, title: "New Tab", focused: true }
+  ];
+  expect(await stripTabs(window)).toEqual(strip);
+
+  // From the settings window, where CmdOrCtrl+T is the menu's New Tab too:
+  // the window behind it comes forward, the keyboard in the new tab.
+  await openSettings(electronApp);
+  const before = await windowForward(electronApp);
+  await forgetKeyboard(electronApp);
+  expect(await clickMenu(electronApp, "ging.newTab")).toBe(true);
+  await expect.poll(() => windowForward(electronApp)).toBeGreaterThan(before);
+  await expect.poll(() => keyboardInTab(electronApp, blank.id)).toBe(true);
+  expect(await stripTabs(window)).toEqual(strip);
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
+});
+
+test("a graph shortcut set to CTRL/CMD + T takes the key from the menu's New Tab, which still opens one, and gives it back once set otherwise (ruling 588-1)", async () => {
+  const repo = fixtureRepo();
+  const electronApp = await launch("--repo", repo.path);
+  const window = await windowOnGraph(electronApp, repo);
+  expect(await newTabAccelerator(electronApp)).toBe("CmdOrCtrl+T");
+
+  const settings = await openSettings(electronApp);
+  const find = settingRow(settings, "ging-git-view.shortcuts.find").locator("select");
+  await find.selectOption({ label: "CTRL/CMD + T" });
+  await expect.poll(() => newTabAccelerator(electronApp)).toBeNull();
+
+  expect(await clickMenu(electronApp, "ging.newTab")).toBe(true);
+  await focusedNewTabPage(electronApp, 2);
+  expect((await stripTabs(window)).map(({ title }) => title)).toEqual([
+    path.basename(repo.path),
+    "New Tab"
+  ]);
+
+  await find.selectOption({ label: "CTRL/CMD + F" });
+  await expect.poll(() => newTabAccelerator(electronApp)).toBe("CmdOrCtrl+T");
   expect(await closeAndReadLog()).not.toContain("ERROR:");
 });

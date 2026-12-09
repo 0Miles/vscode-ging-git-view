@@ -46,8 +46,9 @@ export type RepoOpening = {
    *  offered Initialize Repository instead. */
   openFolder(): Promise<void>;
   /** Ask for a folder — the dialog can make one — and open the repository
-   *  made there; a folder that already is one is opened as it is. */
-  initRepo(): Promise<void>;
+   *  made there; a folder that already is one is opened as it is. False when
+   *  no folder was chosen: what the menu's Init puts back (#588). */
+  initRepo(): Promise<boolean>;
   /** Open `repo`, a repository of the recent list, if it still is one;
    *  otherwise say so. It stays on the list either way (GLOSSARY.md's
    *  Current repository: nothing tells a deleted folder from an unmounted
@@ -84,10 +85,10 @@ export function createRepoOpening(deps: RepoOpeningDeps): RepoOpening {
   };
 
   /** `run` with an open asked for, dropped unless `run` opened it. */
-  const asking = async (run: (asked: AskedRepoOpen) => Promise<void>): Promise<void> => {
+  const asking = async <T>(run: (asked: AskedRepoOpen) => Promise<T>): Promise<T> => {
     const asked = deps.ask();
     try {
-      await run(asked);
+      return await run(asked);
     } finally {
       asked.drop();
     }
@@ -132,7 +133,9 @@ export function createRepoOpening(deps: RepoOpeningDeps): RepoOpening {
     initRepo: () =>
       asking(async (asked) => {
         const folder = await pickFolder(dialogs, l10n.t("desktop.folderDialog.initialize"));
-        if (folder !== null) await init(folder, asked);
+        if (folder === null) return false;
+        await init(folder, asked);
+        return true;
       }),
 
     openRecent: (repo) =>

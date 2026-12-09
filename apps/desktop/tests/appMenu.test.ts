@@ -454,6 +454,30 @@ describe("the application menu", () => {
     }
   );
 
+  it.each(["find", "refresh", "scrollToHead", "scrollToStash"] as const)(
+    "leaves CmdOrCtrl+T to the graph while its %s shortcut is set to CTRL/CMD + T, New Tab still there (ruling 588-1)",
+    (shortcut) => {
+      const commands = mockCommands();
+      const defaults = { find: "f", refresh: "r", scrollToHead: "h", scrollToStash: "s" };
+      const item = entry(
+        template(commands, { focus: "graph", graphShortcuts: { ...defaults, [shortcut]: "t" } }),
+        MENU_IDS.newTab
+      );
+
+      expect(item?.accelerator).toBeUndefined();
+      click(item);
+      expect(commands.newTab).toHaveBeenCalledTimes(1);
+      // Set to another key, or unassigned, the accelerator is New Tab's again.
+      for (const key of ["g", null]) {
+        const again = template(commands, {
+          focus: "graph",
+          graphShortcuts: { ...defaults, [shortcut]: key }
+        });
+        expect(entry(again, MENU_IDS.newTab)?.accelerator).toBe("CmdOrCtrl+T");
+      }
+    }
+  );
+
   it("doubles a label's & outside macOS, where a single one marks a mnemonic", () => {
     const amp = {
       t: (key: string) => (key === "desktop.menu.setGitUserDetails" ? "Name & Email" : key)

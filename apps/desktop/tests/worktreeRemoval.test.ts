@@ -117,6 +117,7 @@ function setUp() {
     },
     load: (view, id) => view.loads.push(id),
     disposeView: () => {},
+    reveal: () => {},
     onChange: () => {}
   });
 
