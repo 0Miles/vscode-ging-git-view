@@ -10,6 +10,30 @@ import { gitChildEnv, spawnGit, streamGit } from "@ging/core/backend/gitSpawn";
 
 import { makeRepo, rmrf } from "@ging/core/tests/helpers";
 
+/** Set, `spawn` throws it as it is called — as Node's does for EBUSY, ENOTDIR,
+ *  EMFILE and the like — instead of handing back a child; unset, the real one. */
+const spawnThrows = vi.hoisted(() => ({ error: undefined as Error | undefined }));
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawn: ((...args: Parameters<typeof actual.spawn>) => {
+      if (spawnThrows.error !== undefined) throw spawnThrows.error;
+      return actual.spawn(...args);
+    }) as typeof actual.spawn
+  };
+});
+
+/** Whether a process with this PID is still there. */
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 // The two tree-kill tests share one shape. The alias's shell marks `started`,
 // sleeps, then marks `survived`; if anything below the killed child lives on,
 // the second marker gets written. Each test kills only once `started` is there,
@@ -102,6 +126,45 @@ describe("streamGit (real git)", () => {
     stream.kill();
 
     expect("error" in (await stream.ended)).toBe(false);
+  });
+
+  // `git log` in a partial clone starts a git of its own to fetch missing
+  // objects; killing `git log` alone left that one running (#600). The fake
+  // git stands for both: it starts a long child, with its stdio away from
+  // the stream's pipes so nothing but the kill can end it, and notes its PID.
+  it.skipIf(process.platform === "win32")("kills what git started along with git", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ngg-stream-kill-"));
+    const pidFile = path.join(dir, "child.pid");
+    const fakeGit = path.join(dir, "git");
+    fs.writeFileSync(
+      fakeGit,
+      `#!/bin/sh\nsleep 30 </dev/null >/dev/null 2>&1 &\necho $! > "${pidFile}"\nwait\n`,
+      { mode: 0o755 }
+    );
+    let pid: number | undefined;
+    try {
+      const stream = streamGit({ gitPath: fakeGit, cwd: dir, args: ["log"] });
+      await vi.waitFor(() => expect(fs.readFileSync(pidFile, "utf8")).toMatch(/^\d+\n$/), {
+        timeout: START_TIMEOUT_MS,
+        interval: 20
+      });
+      pid = Number(fs.readFileSync(pidFile, "utf8"));
+      expect(isAlive(pid), "the child had not started").toBe(true);
+
+      stream.kill();
+      await stream.ended;
+
+      // A killed child is gone once its new parent has reaped it, a moment
+      // after the signal; one left running is there for its whole 30 s.
+      const child = pid;
+      await vi.waitFor(() => expect(isAlive(child), "git's child lives on").toBe(false), {
+        timeout: 2000,
+        interval: 20
+      });
+    } finally {
+      if (pid !== undefined && isAlive(pid)) process.kill(pid, "SIGKILL");
+      rmrf(dir);
+    }
   });
 
   it("reads to the end and ends on its own when resumed", async () => {
@@ -308,6 +371,30 @@ describe("spawnGit (real git)", () => {
       args: ["--version"]
     });
     expect(result.kind).toBe("error");
+  });
+
+  // Node's `spawn` throws, rather than emitting `error`, for some failures to
+  // start (EBUSY, ENOTDIR, EMFILE, ...); every caller reads only `kind`, so
+  // that must come back as an `error` too, not as a rejection (#600).
+  describe("when spawn throws as it is called", () => {
+    afterEach(() => {
+      spawnThrows.error = undefined;
+    });
+
+    it.each(["EBUSY", "ENOTDIR", "EMFILE"])(
+      "resolves %s as an error, keeping its code",
+      async (code) => {
+        const thrown = Object.assign(new Error(`spawn ${code}`), { code });
+        spawnThrows.error = thrown;
+
+        const result = await spawnGit({ gitPath: "git", cwd: repo, args: ["rev-parse", "HEAD"] });
+
+        expect(result).toEqual({ kind: "error", error: thrown });
+        if (result.kind !== "error") return;
+        expect(result.error).toBe(thrown);
+        expect((result.error as NodeJS.ErrnoException).code).toBe(code);
+      }
+    );
   });
 
   // Same sanitising as the git client: an ambient GIT_DIR must not redirect the
