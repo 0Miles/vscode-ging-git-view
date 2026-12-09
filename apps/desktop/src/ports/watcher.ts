@@ -235,17 +235,22 @@ export function createDesktopWatcher(
   /** Watch `paths`, outside `at.repo`'s folder, for as long as `at` is
    *  watched. A file is watched through its folder, without recursion; the
    *  branches (`**`), and each worktree's HEAD in `worktrees` (#625), with
-   *  it, narrowed to what the glob names. A folder that is not there — a
-   *  reflog not kept, a submodule with no worktrees — is not watched, and not
-   *  said. One that
-   *  goes away — the main clone deleted under a linked worktree — has its
-   *  watch closed and is said once (`outsideGone`), as the Tab's own folder
-   *  is: a recursive watch left on it floods as the folder's would (#515). */
+   *  it, narrowed to what the globs name. One watch, and one guard, for each
+   *  folder, whatever number of globs is watched in it: two would say twice
+   *  that it went (#625 review F3). A folder that is not there — a reflog not
+   *  kept, a submodule with no worktrees — is not watched, and not said. One
+   *  that goes away — the main clone deleted under a linked worktree — has
+   *  its watch closed and is said once (`outsideGone`), as the Tab's own
+   *  folder is: a recursive watch left on it floods as the folder's would
+   *  (#515). */
   const watchOutside = (at: NonNullable<typeof watched>, paths: WatchPath[]) => {
-    for (const { base, glob } of paths) {
+    const globsIn = new Map<string, string[]>();
+    for (const { base, glob } of paths) globsIn.set(base, [...(globsIn.get(base) ?? []), glob]);
+    for (const [base, globs] of globsIn) {
       // A glob reaching into the folders in `base` (`*/HEAD`) needs a
       // recursive watch too, narrowed to what it names.
-      const recursive = glob === "**" || glob.includes("/");
+      const recursive = globs.some((glob) => glob === "**" || glob.includes("/"));
+      const named = globs.length === 1 ? path.join(base, globs[0]) : base;
       let entry: { watcher: fs.FSWatcher; guard: FolderGuard } | undefined;
       const close = () => {
         if (entry === undefined) return;
@@ -257,10 +262,10 @@ export function createDesktopWatcher(
         const watcher = fs.watch(base, { recursive }, (_event, file) => {
           if (entry === undefined || !at.outside.includes(entry)) return;
           entry.guard.heard();
-          if (file === null || inGlob(glob, file)) changed();
+          if (file === null || globs.some((glob) => inGlob(glob, file))) changed();
         });
         watcher.on("error", (e) => {
-          onError(`Stopped watching ${path.join(base, glob)}: ${String(e)}`);
+          onError(`Stopped watching ${named}: ${String(e)}`);
           close();
         });
         entry = {
@@ -273,7 +278,7 @@ export function createDesktopWatcher(
         at.outside.push(entry);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
-          onError(`Cannot watch ${path.join(base, glob)}: ${String(e)}`);
+          onError(`Cannot watch ${named}: ${String(e)}`);
         }
       }
     }

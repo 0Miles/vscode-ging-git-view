@@ -568,6 +568,42 @@ describe("the desktop Watcher when its folder is deleted (#515)", () => {
     expect(refreshes).toBe(after + 1);
   });
 
+  it("says once that the worktrees folder is gone, though two globs are watched in it (#625 review F3)", async () => {
+    fakeWatches.fake = true;
+    fakeWatches.made.length = 0;
+    onTestFinished(() => {
+      fakeWatches.fake = false;
+      fakeWatches.made.length = 0;
+    });
+    const s = subject();
+    const repo = s.repo("linked");
+    // The main clone's worktrees, elsewhere, as core asks for them.
+    const worktrees = path.join(s.repo("main"), "worktrees");
+    fs.mkdirSync(path.join(worktrees, "other"), { recursive: true });
+    const errors: string[] = [];
+    const watcher = createDesktopWatcher(() => {}, {
+      debounceMs: DEBOUNCE_MS,
+      resumeGraceMs: RESUME_GRACE_MS,
+      onError: (message) => errors.push(message),
+      outside: async () => [
+        { base: worktrees, glob: "*" },
+        { base: worktrees, glob: "*/HEAD" }
+      ]
+    });
+    onTestFinished(() => watcher.stop());
+    watcher.start(repo);
+    await vi.waitFor(() => expect(fakeWatches.made.map((w) => w.folder)).toContain(worktrees));
+    await wait(50);
+
+    rmrf(worktrees);
+    for (const w of fakeWatches.made.filter((w) => w.folder === worktrees)) {
+      w.send("rename", "other");
+    }
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    await s.settle();
+    expect(errors).toEqual([`Stopped watching ${worktrees}: the folder is not there any more`]);
+  });
+
   it.each(["heard by the outside watches only", "heard by the Tab's watch last"] as const)(
     "says one line when the Tab's folder goes with the folders outside it, %s (review F4)",
     async (heard) => {
