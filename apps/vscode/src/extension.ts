@@ -75,7 +75,7 @@ import { initL10n } from "./l10n";
 import { RepoFileWatcher } from "./repoFileWatcher";
 import { StatusBarItem } from "./statusBarItem";
 
-export function activate(context: vscode.ExtensionContext) {
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
   initL10n(context.extensionPath);
   const outputChannel = vscode.window.createOutputChannel(l10n.t("outputChannel.text"));
   const logger = createLogger(outputChannel);
@@ -126,6 +126,10 @@ export function activate(context: vscode.ExtensionContext) {
   const sequenceEditor = new SequenceEditorManager(__dirname);
   context.subscriptions.push(sequenceEditor);
   const gitEnv = () => ({ ...askpassManager.getEnv(), ...sequenceEditor.getEnv() });
+  // A git client keeps the env it was built with. Built before the server's
+  // bind has an outcome, it would keep GING's helper even after a failed bind
+  // (EADDRINUSE, EACCES) has switched to the no-op fallback (#571).
+  await askpassManager.ready;
   const repoManager = createRepoManager(extensionState, statusBarItem, config);
   const repoSearch = createRepoSearch(repoManager, config);
   const scmRepoTracker = createScmRepoTracker();
