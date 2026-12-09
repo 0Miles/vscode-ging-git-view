@@ -24,7 +24,12 @@ export function preloads(): string[] {
 
 /**
  * Start the app the way every E2E does: `args` as on its command line (the app
- * directory among them), `env` for it and its git. Its windows are drawn out
+ * directory among them), `env` for it and its git — always given, and always
+ * one of `isolatedGitEnv`'s, so no launch reads the developer's own git
+ * configuration (#602). It runs in that env's home, outside any repository:
+ * the app's git with no repository to run in runs in the app's working folder,
+ * which would otherwise be this checkout, its config the developer's own
+ * (`user.email` among it, #602). Its windows are drawn out
  * of the user's sight and never take the keyboard or the mouse
  * (quietWindows.js), so a local run leaves the desktop alone;
  * `GING_E2E_SHOW=1` shows them as the app would, to watch a run. It goes
@@ -33,12 +38,13 @@ export function preloads(): string[] {
  */
 export async function launchApp(
   args: string[],
-  env?: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv
 ): Promise<ElectronApplication> {
   const app = await _electron.launch({
     executablePath: ELECTRON,
     args: [...preloads(), ...args],
-    ...(env !== undefined && { env: env as Record<string, string> })
+    env: env as Record<string, string>,
+    cwd: env.HOME
   });
   showFirstGraphSteps(app);
   return app;

@@ -130,7 +130,8 @@ test("a file viewed at a revision shows its blame once Blame is pressed, each li
   await expect(viewer(page).locator(".diffViewerTitle")).toContainText("↔");
 
   // Opened again, the toggle is as it was left: blamed at once. The
-  // keyboard's way: Show Hover (Ctrl+K Ctrl+I) on the cursor's line shows
+  // keyboard's way: Show Hover (Ctrl+K Ctrl+I, on macOS Cmd+K Cmd+I: Monaco's
+  // own binding there, #602) on the cursor's line shows
   // its blame in full, and the context menu's Find Commit in Graph (Shift+F10)
   // takes the graph to its commit, the viewer closed over it.
   await viewer(page).getByRole("button", { name: "Close" }).click();
@@ -142,8 +143,8 @@ test("a file viewed at a revision shows its blame once Blame is pressed, each li
     .last()
     .click();
   await viewer(page).locator(".diffViewerTitle").hover();
-  await page.keyboard.press("Control+K");
-  await page.keyboard.press("Control+I");
+  await page.keyboard.press("ControlOrMeta+K");
+  await page.keyboard.press("ControlOrMeta+I");
   await expect(page.locator(".monaco-hover").filter({ hasText: "shout second" })).toContainText(
     "+SECOND"
   );

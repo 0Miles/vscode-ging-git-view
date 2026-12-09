@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 
 import { expect, test } from "@playwright/test";
 
+import { isolatedGitEnv } from "./fixtureRepo";
 import { APP_DIR, ELECTRON, preloads } from "./launch";
 
 /**
@@ -58,10 +59,12 @@ test("an app whose launcher is killed outright quits on its own", async () => {
   const launcher = spawn(process.execPath, ["-e", LAUNCHER], {
     cwd: APP_DIR,
     env: {
-      ...process.env,
+      ...isolatedGitEnv(path.join(scratch, "home")),
       GING_E2E_LAUNCH: JSON.stringify({
         executablePath: ELECTRON,
-        args: [...preloads(), APP_DIR, `--user-data-dir=${path.join(scratch, "userData")}`]
+        args: [...preloads(), APP_DIR, `--user-data-dir=${path.join(scratch, "userData")}`],
+        // As launchApp's: outside any repository.
+        cwd: path.join(scratch, "home")
       })
     },
     stdio: ["ignore", "pipe", "inherit"]

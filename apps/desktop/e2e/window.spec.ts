@@ -1,14 +1,16 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { type ElectronApplication, expect, test } from "@playwright/test";
 
+import { isolatedGitEnv } from "./fixtureRepo";
 import { APP_DIR, ELECTRON, launchApp } from "./launch";
 import { expectOnlyNewTab, focusedNewTabPage, windowPage } from "./tabPages";
 
 let userDataDir: string;
+let env: NodeJS.ProcessEnv;
 let app: ElectronApplication;
 let output: string;
 
@@ -18,8 +20,12 @@ let output: string;
 const appArgs = (...args: string[]) => [APP_DIR, `--user-data-dir=${userDataDir}`, ...args];
 
 test.beforeEach(async () => {
-  userDataDir = mkdtempSync(path.join(os.tmpdir(), "ging-e2e-"));
-  app = await launchApp(appArgs());
+  // Its real path: the app logs the repository it is handed as one, and on
+  // macOS the temporary folder is reached through a link (/var is
+  // /private/var), #602.
+  userDataDir = mkdtempSync(path.join(realpathSync.native(os.tmpdir()), "ging-e2e-"));
+  env = isolatedGitEnv(path.join(userDataDir, "home"));
+  app = await launchApp(appArgs(), env);
   output = "";
   for (const stream of [app.process().stdout, app.process().stderr]) {
     stream?.on("data", (chunk: Buffer) => (output += chunk.toString()));
@@ -82,6 +88,7 @@ test("a second launch hands its repository to the first and exits", async () => 
   // forwarded command line moves it out of place (LaunchCommandLine).
   const second = spawn(ELECTRON, [...sandbox, ...appArgs("--repo", "repo", "--frobnicate")], {
     cwd: userDataDir,
+    env,
     stdio: "ignore"
   });
   const exitCode = await new Promise((resolve) => second.on("exit", resolve));
