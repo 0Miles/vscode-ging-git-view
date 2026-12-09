@@ -689,13 +689,15 @@ describe("the desktop side views", () => {
       rows.map((r) => [
         r.querySelector(".sideViewLabel")?.textContent,
         r.querySelector(".sideViewDescription")?.textContent,
+        Array.from(r.querySelectorAll(".sideViewWorktreeBadge")).map((b) => b.textContent),
         r.title
       ])
     ).toEqual([
-      ["repo", "current · main", "main tooltip"],
-      // Locked, with its reason, as the host words it (#511).
-      ["feature", "feature/x · Locked: on a disk", "feature tooltip"],
-      ["gone", "old · <prunable>", "gone tooltip"]
+      ["repo", "current · main", [], "main tooltip"],
+      // Locked, with its reason, as the host words it (#511); each badge its
+      // own, after the description (#627).
+      ["feature", "feature/x", ["Locked: on a disk"], "feature tooltip"],
+      ["gone", "old", ["<prunable>"], "gone tooltip"]
     ]);
     expect(rows.map((r) => r.querySelector(".sideViewIcon")!.innerHTML)).toEqual(
       [svgIcons.repo, svgIcons.worktree, svgIcons.worktree].map(drawnAs)
@@ -1527,13 +1529,15 @@ describe("the desktop side views", () => {
       expect(drawn().filter((r) => r.tabIndex === 0)).toHaveLength(1);
     });
 
-    it("outlines the tree when it has the keyboard itself (#535)", () => {
+    it("outlines the tree when the keyboard brought it there itself (#535, #627)", () => {
       const css = Array.from(document.querySelectorAll("style"))
         .map((style) => style.textContent ?? "")
         .join("\n");
       const rule = (selector: string) =>
         new RegExp(`(^|\\n)${selector.replace(/[.:]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[2];
-      expect(rule(".sideViewBody:focus")).toMatch(
+      // Not for a click between rows: e2e/webview/sideViews.spec.ts.
+      expect(rule(".sideViewBody:focus")).toBeUndefined();
+      expect(rule(".sideViewBody:focus-visible")).toMatch(
         /outline: 1px solid var\(--vscode-list-focusOutline\)/
       );
       expect(rule(".sideViewBody")).toBeDefined();

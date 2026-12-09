@@ -77,8 +77,8 @@ body.sideViewResizing { cursor: col-resize; user-select: none; }
 .sideViewBody { flex: 1 1 auto; min-height: 0; overflow: auto; }
 /* The tree itself has the keyboard when its row is out of the Branches
    tree's window, or a click landed between rows (#535): outlined as a row
-   with the keyboard is. */
-.sideViewBody:focus { outline: 1px solid var(--vscode-list-focusOutline); outline-offset: -1px; }
+   with the keyboard is, where the keyboard brought it there (#627). */
+.sideViewBody:focus-visible { outline: 1px solid var(--vscode-list-focusOutline); outline-offset: -1px; }
 /* The Branches tree's drawn rows (#459): as tall as all of its rows, the
    ones drawn pushed down to where they sit. */
 .sideViewRows { box-sizing: border-box; }
@@ -103,6 +103,10 @@ body.sideViewResizing { cursor: col-resize; user-select: none; }
 .sideViewRow.worktree.elsewhere .sideViewLabel { font-style: italic; }
 .sideViewDescription { margin-left: 6px; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; color: var(--vscode-descriptionForeground); font-size: 12px; }
 .sideViewRow.selected .sideViewDescription { color: inherit; }
+/* A worktree's locked and prunable badges (#627): after its description, not
+   in it, so a long path is what the ellipsis cuts and the badges stay whole. */
+.sideViewWorktreeBadge { margin-left: 6px; flex: 0 0 auto; color: var(--vscode-descriptionForeground); font-size: 12px; }
+.sideViewRow.selected .sideViewWorktreeBadge { color: inherit; }
 /* A stash file's change, as VS Code's file decorations colour it; a rename as
    the working tree panel colours one (#403), the theme having no colour of its
    own for it. */
