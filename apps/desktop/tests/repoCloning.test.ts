@@ -23,6 +23,8 @@ type Pending = {
   folder: string;
   run: CloneRun;
   settle: (result: { repo: string } | undefined) => void;
+  /** Core's clone rejects, as it is not meant to (#589). */
+  fail: (error: unknown) => void;
 };
 
 type ChooseOptions = { detail?: string; actions: readonly { label: string; value: unknown }[] };
@@ -116,7 +118,7 @@ function make(answers: Answers = {}) {
       },
       cloneRepo: (url, folder, run = {}) => {
         events.push("clone");
-        return new Promise((settle) => clones.push({ url, folder, run, settle }));
+        return new Promise((settle, fail) => clones.push({ url, folder, run, settle, fail }));
       }
     },
     askpassRoute: () => {
@@ -311,6 +313,47 @@ describe("Clone Repository", () => {
     expect(h.logged.at(-1)).toBe("clone: did not clone");
   });
 
+  it("is idle again, and says so, when core's clone rejects: the next clone is asked for (#589)", async () => {
+    const h = make();
+
+    const done = h.cloning.clone();
+    (await started(h)).fail(new Error("spawn failed"));
+    await expect(done).rejects.toThrow("spawn failed");
+
+    expect(h.cloning.busy()).toBe(false);
+    expect(h.cloning.panel()).toBeNull();
+    expect(h.busyAtChange.at(-1)).toBe(false);
+    expect(h.routes).toEqual({ made: 1, disposed: 1 });
+    expect(h.opened).toEqual([]);
+    // Not turned away as one already running.
+    const again = h.cloning.clone();
+    await expect.poll(() => h.clones.length).toBe(2);
+    expect(h.asked.filter(([kind]) => kind === "input")).toHaveLength(2);
+    h.clones[1].settle(undefined);
+    await again;
+  });
+
+  it("tells the clone running apart, by its URL without credentials and its folder, from none (#589)", async () => {
+    const h = make({
+      url: "https://user:token@example.com/app.git",
+      credentials: "desktop.clone.credentials.keep"
+    });
+    expect(h.cloning.cloneRunning()).toBeNull();
+
+    const done = h.cloning.clone();
+    // Asked for, not running yet.
+    expect(h.cloning.cloneRunning()).toBeNull();
+    const clone = await started(h);
+    expect(h.cloning.cloneRunning()).toEqual({
+      url: "https://example.com/app.git",
+      folder: "/work/app"
+    });
+
+    clone.settle(undefined);
+    await done;
+    expect(h.cloning.cloneRunning()).toBeNull();
+  });
+
   it("runs one clone at a time: another asked for meanwhile does nothing", async () => {
     const h = make();
 
@@ -486,6 +529,17 @@ describe("Clone Repository of a URL with credentials in it (#471)", () => {
     expect(h.busyAtChange.every(Boolean)).toBe(true);
     expect(h.launchesOpened).toEqual([]);
     expect(h.opened).toEqual([]);
+    // Shown busy on the Welcome page meanwhile, its Cancel too late to stop
+    // anything: the clone is made, and not running any more.
+    expect(h.cloning.panel()).toEqual({
+      title: "desktop.clone.title|https://example.com/owner/app.git",
+      folder: "desktop.clone.into|/work/app",
+      stage: "desktop.clone.finishing",
+      percent: null,
+      cancelling: true,
+      cancel: "dialog.cancel"
+    });
+    expect(h.cloning.cloneRunning()).toBeNull();
 
     h.removals[0](true);
     await done;

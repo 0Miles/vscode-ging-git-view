@@ -104,6 +104,7 @@ import { createStatisticsWindow, type StatisticsWindow } from "./statisticsWindo
 import {
   createTabWindow,
   layoutTabViews,
+  leaveQuestion,
   type TabPageLike,
   tabStripEntries,
   type TabWindow
@@ -688,8 +689,11 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         tabWindow?.tabs.focus(message.id);
         break;
       case "closeTab":
-        // The last one closed, a new tab takes its place (tabs.ts).
-        tabWindow?.tabs.close(message.id);
+        // A busy one once the user says so, as a switch asks (#589). The
+        // last one closed, a new tab takes its place (tabs.ts).
+        tabWindow
+          ?.close(message.id)
+          .catch((e: unknown) => logger.logError(`tabs: closing a Tab failed: ${String(e)}`));
         break;
       case "newTab":
         openNewTab();
@@ -1243,13 +1247,14 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       repoSource: host.repoSource,
       logger,
       // Asked over the window, before a busy Tab is switched to another
-      // worktree: what is under way there stops (#506).
-      confirmLeave: async (_tab, worktree) => {
+      // worktree (#506) or closed (#589): what is under way there stops — a
+      // new tab's clone cancelled, and the folder it made deleted.
+      confirmLeave: async (tab, worktree) => {
+        const clone =
+          worktree === null ? (tab.content.page.welcome?.cloning.cloneRunning() ?? null) : null;
         const { response } = await dialogsFor(owner).showMessageBox({
           type: "warning",
-          message: host.l10n.t("desktop.worktree.busy"),
-          detail: host.l10n.t("desktop.worktree.busyDetail", worktree),
-          buttons: [host.l10n.t("desktop.worktree.busySwitch"), host.l10n.t("dialog.cancel")],
+          ...leaveQuestion(host.l10n, worktree, clone),
           defaultId: 1,
           cancelId: 1
         });

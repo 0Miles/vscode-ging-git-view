@@ -316,7 +316,7 @@ test("Cancel stops git, every process of it, and removes the folder it made; mea
   expect(logged).not.toContain("ERROR:");
 });
 
-test("closing a new tab with a clone running cancels it and removes the folder it made", async () => {
+test("closing a new tab with a clone running asks first, then cancels it and removes the folder it made (#589)", async () => {
   const remote: StallingRemote = await startStallingRemote();
   servers.push(remote);
   const parent = path.join(scratch, "clones");
@@ -332,8 +332,29 @@ test("closing a new tab with a clone running cancels it and removes the folder i
   await typeUrl(welcome, remote.url);
   await expect(welcome.locator("#clonePanel")).toBeVisible();
   await expect.poll(() => existsSync(folder)).toBe(true);
+  // Kept the first time, closed the second.
+  await answerMessageBoxes(electronApp, [1, 0]);
+  const tab = window.locator(`#tabStrip .tab[data-tab-id="${cloning.id}"]`);
 
-  await window.locator(`#tabStrip .tab[data-tab-id="${cloning.id}"] .tabClose`).click();
+  await tab.locator(".tabClose").click();
+
+  const question = {
+    type: "warning",
+    message: "Cancel the clone and delete its folder?",
+    detail: `Closing this tab stops cloning ${remote.url} and deletes ${folder}.`,
+    buttons: ["Cancel Clone and Close Tab", "Keep Cloning"],
+    defaultId: 1,
+    cancelId: 1
+  };
+  await expect.poll(() => messageBoxes(electronApp)).toEqual([question]);
+  // Kept, and its clone going on.
+  await expect(welcome.locator("#clonePanel")).toBeVisible();
+  expect((await stripTabs(window)).map(({ id }) => id)).toEqual([cloning.id]);
+  expect(existsSync(folder)).toBe(true);
+
+  // A middle click asks the same.
+  await tab.click({ button: "middle" });
+  await expect.poll(() => messageBoxes(electronApp)).toEqual([question, question]);
 
   // Another new tab in its place, and the clone gone with the one it was in.
   await expect
