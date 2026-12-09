@@ -976,6 +976,27 @@ describe("the desktop side views", () => {
       expect(mock.sentOf("loadBranches")).not.toEqual([]);
     });
 
+    // Ruling 598-1 (#628): the switch is the dialog's action, and Enter on a
+    // dialog presses its action (ADR-0031's dialog convention), here as on
+    // every other dialog of the graph's.
+    it("switches on Enter, the dialog's action, as a click on it does (#628)", () => {
+      receive({
+        command: "checkoutBranch",
+        status: LINE,
+        checkedOutElsewhere: { worktreePath: HOLDER }
+      });
+
+      expect(dialogShown()).toBe(true);
+      expect(document.activeElement).toBe(document.getElementById("dialog"));
+      pressKey("Enter");
+
+      expect(dialogShown()).toBe(false);
+      expect(sideViewPosts()).toEqual([
+        { command: "sideViewSwitchToHoldingWorktree", path: HOLDER }
+      ]);
+      expect(mock.sentOf("loadBranches")).not.toEqual([]);
+    });
+
     it("offers nothing for any other failure, and asks nothing when dismissed", () => {
       receive({ command: "checkoutBranch", status: LINE, checkedOutElsewhere: null });
       expect(dialogShown()).toBe(true);
