@@ -701,6 +701,7 @@
   "desktop.worktree.cannotSwitch.notWorkingTree": "无法切换到 {0}：这个文件夹已经不是 working tree 的顶端。",
   "desktop.worktree.cannotSwitch.otherRepository": "无法切换到 {0}：这个文件夹现在是另一个仓库的 working tree。",
   "desktop.worktree.cannotSwitch.notListed": "无法切换到 {0}：它已经不是这个仓库的 worktree。",
+  "desktop.worktree.cannotSwitch.notListable": "无法切换到 {0}：无法列出 worktree。Git 的信息：{1}",
   "desktop.worktree.busy": "这个标签页里还有 Git 命令在运行，或在等你回答。",
   "desktop.worktree.busyDetail": "切换到 {0} 会中止它。",
   "desktop.worktree.busySwitch": "切换",
