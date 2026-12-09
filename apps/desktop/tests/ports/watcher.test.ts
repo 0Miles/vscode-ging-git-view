@@ -381,6 +381,29 @@ describe("the desktop Watcher on a linked worktree (#514)", () => {
     expect(s.refreshes()).toBeGreaterThan(before);
   });
 
+  it("refreshes when another worktree switches branch, and not for that worktree's index or reflog (#625)", async () => {
+    const s = outsideSubject();
+    const wt = await s.linkedWorktree();
+    git(["branch", "side"], wt.main);
+    const other = toRepoPath(path.join(wt.beside, "other"));
+    git(["worktree", "add", "-q", "-b", "other", other], wt.main);
+    await s.start(wt.worktree);
+
+    // In the other worktree, outside GING: it writes only its own HEAD,
+    // reflog and index, in `<commonDir>/worktrees/other`.
+    await wait(100);
+    git(["switch", "-q", "side"], other);
+    await s.settle();
+    expect(s.refreshes()).toBeGreaterThan(0);
+
+    const before = s.refreshes();
+    const otherGitDir = path.join(wt.commonDir, "worktrees", "other");
+    await s.put(path.join(otherGitDir, "index"));
+    await s.put(path.join(otherGitDir, "logs", "HEAD"));
+    await s.settle();
+    expect(s.refreshes()).toBe(before);
+  });
+
   it("ignores what git writes beside the files it watches there", async () => {
     const s = outsideSubject();
     const wt = await s.linkedWorktree();

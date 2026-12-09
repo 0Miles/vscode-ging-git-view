@@ -22,15 +22,21 @@ function within(outer: string, inner: string): boolean {
 /**
  * What to watch of `dirs` that a recursive watch on `repo` does not reach:
  * `gitDirWatchPaths` — HEAD and its reflog in the git dir, the branches in
- * the common dir — and the common dir's `worktrees`, whose entries come and
- * go with the worktrees (the Worktrees view, #503). `glob` is a name in
- * `base`, `*` any name in it, `**` anything under it. Nothing for a plain
- * repository, whose git dir is inside its folder.
+ * the common dir — and the common dir's `worktrees`: its entries, which come
+ * and go with the worktrees (the Worktrees view, #503), and each one's HEAD,
+ * which another worktree's checkout writes and nothing else (#625; the same
+ * reach ADR-0030's #507 addendum gives a main worktree's watch, not the other
+ * worktrees' index or reflog). `glob` is a name in `base`, `*` any name in it,
+ * `*` followed by `/` and a name that name in any folder in it, `**` anything
+ * under it. Nothing for a plain repository, whose git dir is inside its
+ * folder.
  */
 export function watchPathsOutside(repo: string, dirs: GitDirs): WatchPath[] {
+  const worktrees = path.join(dirs.commonDir, "worktrees");
   return [
     ...gitDirWatchPaths(dirs),
-    { base: path.join(dirs.commonDir, "worktrees"), glob: "*" }
+    { base: worktrees, glob: "*" },
+    { base: worktrees, glob: "*/HEAD" }
   ].filter(({ base }) => !within(repo, base));
 }
 

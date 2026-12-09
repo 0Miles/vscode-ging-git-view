@@ -11,6 +11,7 @@ import { createBranchCleanup } from "@ging/core/extension/branchCleanupService";
 import { createBranchFacts, createGitSnapshotReader } from "@ging/core/extension/branchFacts";
 import { createBranchFilterStore } from "@ging/core/extension/branchFilterStore";
 import { batchNoTargetsMessage, resolveSideViewToggle } from "@ging/core/extension/branchSideView";
+import { findWatchPathsOutside } from "@ging/core/extension/gitDirsOutside";
 import { createInfoCommands } from "@ging/core/extension/infoCommands";
 import { registerMessageHandlers } from "@ging/core/extension/messageHandler";
 import { type ConfigScope, runPruneTagsMigration } from "@ging/core/extension/pruneTagsMigration";
@@ -501,16 +502,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // restored one comes back inert and the next open piles a second tab on top.
   const adoptPanel = (panel: vscode.WebviewPanel) => {
     let bridge!: WebviewBridge;
-    const repoFileWatcher = new RepoFileWatcher(() => {
-      // Changes made outside the extension (a CLI checkout, another tool): the
-      // backstop behind the mutation-path invalidation above.
-      branchFacts.invalidate();
-      if (panel.visible) {
-        bridge.post({ command: "refresh" });
-        branchesView.refresh();
-        remotesView.refresh();
-      }
-    });
+    const repoFileWatcher = new RepoFileWatcher(
+      () => {
+        // Changes made outside the extension (a CLI checkout, another tool): the
+        // backstop behind the mutation-path invalidation above.
+        branchFacts.invalidate();
+        if (panel.visible) {
+          bridge.post({ command: "refresh" });
+          branchesView.refresh();
+          remotesView.refresh();
+        }
+      },
+      // A linked worktree's HEAD, reflog and branches, and the other
+      // worktrees' HEADs, are kept outside its folder (#625).
+      { outside: findWatchPathsOutside({ gitPath: config.gitPath, gitEnv: gitEnv() }) }
+    );
     bridge = webviewBridgeFactory(panel.webview, repoFileWatcher, () => {
       // Every branch mutation lands here, including the side-view's (ADR-0010).
       // Dropping the cached read is only half of it: nothing else redraws the

@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 describe("watchPathsOutside", () => {
-  it("is everything git keeps of a linked worktree, none of it in its folder (#514)", () => {
+  it("is everything git keeps of a linked worktree, none of it in its folder (#514, #625)", () => {
     const repo = path.join("/w", "linked");
     const commonDir = path.join("/r", ".git");
     const gitDir = path.join("/r", ".git", "worktrees", "linked");
@@ -22,7 +22,8 @@ describe("watchPathsOutside", () => {
       { base: path.join("/r", ".git", "worktrees", "linked", "logs"), glob: "HEAD" },
       { base: path.join("/r", ".git", "refs", "heads"), glob: "**" },
       { base: commonDir, glob: "packed-refs" },
-      { base: path.join("/r", ".git", "worktrees"), glob: "*" }
+      { base: path.join("/r", ".git", "worktrees"), glob: "*" },
+      { base: path.join("/r", ".git", "worktrees"), glob: "*/HEAD" }
     ]);
   });
 
@@ -38,7 +39,7 @@ describe("watchPathsOutside", () => {
     const repo = path.join("/r", "wt", "linked");
     const commonDir = path.join("/r", ".git");
     const gitDir = path.join(commonDir, "worktrees", "linked");
-    expect(watchPathsOutside(repo, { gitDir, commonDir })).toHaveLength(5);
+    expect(watchPathsOutside(repo, { gitDir, commonDir })).toHaveLength(6);
   });
 });
 
@@ -75,7 +76,8 @@ describe("findWatchPathsOutside (real git)", () => {
       { base: path.join(gitDir, "logs"), glob: "HEAD" },
       { base: path.join(commonDir, "refs", "heads"), glob: "**" },
       { base: commonDir, glob: "packed-refs" },
-      { base: path.join(commonDir, "worktrees"), glob: "*" }
+      { base: path.join(commonDir, "worktrees"), glob: "*" },
+      { base: path.join(commonDir, "worktrees"), glob: "*/HEAD" }
     ]);
   });
 
