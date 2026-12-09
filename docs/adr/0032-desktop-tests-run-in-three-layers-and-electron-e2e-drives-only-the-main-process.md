@@ -232,3 +232,14 @@ GING 有了第二個宿主([#291](https://github.com/0Miles/vscode-ging-git-view
 - **關窗。** Tab 照舊以清單存下;Welcome page 在前面時,存成 active 的是 `returnTo()` 的 Tab。暫時項目不是 Tab,不會存。
 - **E2E 的兩個做法。** 401 server 可以先 hold(`startUnauthorizedRemote({ hold: true })`):git 停在第一個請求上，測試先點 Tab、點暫時項目、再點 Tab,`release()` 之後才收到 401,證明帳密提示把 Welcome page 帶回前面。鍵盤交給視窗頁面這件事讀的是 `WebContents.focus()` 這個呼叫(測試在 main process 包一層記下最後被交鍵盤的頁面):Playwright 經 CDP 打字，不管哪頁有鍵盤都打得進去，而 quietWindows.js 的視窗不能 focus,`isFocused()` 永遠是 false。
 - **驗法。** tabs.test.ts 驗 `focusWelcome` / `returnTo` / `restoreFocus`;tabWindow.test.ts 驗 Welcome page 在前面時 `layoutTabViews` 沒有 view 在視窗內、`tabStripEntries` 每個都 `focused: false`,以及下次啟動恢復的 Tab;jsdom 驗暫時項目的畫法與 `showClone`。clone.spec.ts 新增兩條:先開一個 Tab 再 clone `file://` bare repo(新 Tab 在原 Tab 之後、原 Tab 還在);先開一個 Tab 再 clone 401 server(Username 提示在 Welcome page 上、視窗內沒有 view、分頁列只有暫時項目是 focused,失敗後回到原 Tab)。兩條都先讀 `enabled` 再 `click()`。phaseC.spec.ts 的 known gap annotation 拿掉,斷言翻成 `true`。
+
+## 補記(2026-12-09,E2E 被中斷時不留下 app)
+
+**每次 E2E 啟動都在 app 的 main 之前用 `-r` 載入測試端的 [exitWithRunner.js](../../apps/desktop/e2e/exitWithRunner.js)(`GING_E2E_SHOW=1` 也載入):啟動它的行程(Playwright 的 worker)不在了,app 就自己 `app.quit()`,10 秒內沒結束就 `app.exit(1)`。** Playwright 把 Electron 放在它自己的 process group,只在 worker 收到 SIGINT、SIGTERM、SIGHUP 時收掉它;worker 被直接殺掉(SIGKILL、crash、跑它的 shell 或 agent 被收掉)時什麼都不收,app 改由 launchd 當 parent 繼續活著,而且 quietWindows.js 讓它的視窗看不見。本機的 E2E 一再被中斷,這些 app 就一個個累積下來,直到重開機。
+
+- **實測(macOS 26.7,Electron 45.3.1):** `tabs.spec.ts` 跑到一半對 runner 的 process group 送 SIGKILL,app 的 main 與 4 個 helper 都還在,parent 是 1;之後 30 秒 CPU 0%、RSS 約 550 MB、開著 150 個檔案。對它送 SIGTERM,helper 結束了,main 卻停在 `will-quit` 裡不走,只能 SIGKILL。同一台機器上正常跑完的整輪(90 條)每條結束後都沒有留下行程,同時只有一個 app(最多 7 個 Electron 行程、890 MB、326 個 fd),記憶體壓力一直是 normal。
+- **判斷 launcher 不在了:`process.ppid` 變了,或對原本的 parent 送 signal 0 得到 `ESRCH`,每秒看一次。**
+- **先 `quit` 再 `exit`。** `quit` 走 app 自己的結束流程,停掉 Tab 的 git(#450,最多等 5 秒,`QUIT_WAITS_FOR_GIT_MS`)、寫出 log 與狀態檔;卡住時才 `exit`。
+- **Windows 不適用:** Playwright 在 Windows 經 shell 啟動 Electron,shell 不會隨 worker 結束,parent 一直在。
+- **驗法:** [exitWithRunner.spec.ts](../../apps/desktop/e2e/exitWithRunner.spec.ts) 讓另一個 node 行程照 `launchApp` 的參數用 Playwright 啟動 app,等視窗出現後對那個行程送 SIGKILL,斷言 app 在 20 秒內結束。拿掉 exitWithRunner.js 時這條紅(20 秒後 app 還在),放回去後整條 2.4 秒。
+- **`spawn(ELECTRON, ...)` 啟動的第二個 instance 不載入它:** 它把參數交給第一個 instance 後立刻結束,而且是 worker 的一般子行程。
