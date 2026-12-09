@@ -257,21 +257,21 @@ describe("repoPresence on a disk that does not answer (#621)", () => {
    *  hangs: nothing yet a moment before 15 s, and then that the look did not
    *  answer in time. */
   async function answerOnceTimeIsUp(
-    repo: string,
+    dir: string,
     gitPath: string,
     stuck: ReturnType<typeof stuckAt>,
     at: string
   ) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let answer: RepoPresence | undefined;
-    void repoPresence(repo, gitPath, stuck.disk).then((a) => (answer = a));
+    void repoPresence(dir, gitPath, stuck.disk).then((a) => (answer = a));
     await stuck.asked;
     await vi.advanceTimersByTimeAsync(14_999);
     expect(answer).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
     expect(answer).toEqual({
       kind: "unknown",
-      why: `looking at ${at} for ${repo} did not answer in time`
+      why: `looking at ${at} for ${dir} did not answer in time`
     });
   }
 
