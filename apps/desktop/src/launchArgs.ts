@@ -115,6 +115,32 @@ export function relaunchArgs(commandLine: LaunchCommandLine, runtime: LaunchRunt
   return args.slice(1);
 }
 
+/**
+ * The arguments for Electron's `app.relaunch` that start the app as a launch
+ * naming no repository would (#595): `commandLine`'s, less every argument
+ * that names one — `--repo` with its path, and each positional argument — so
+ * the app restores the Tabs it left. Its other switches are kept, and in an
+ * unpackaged build the runtime's and the app's path, taken from its working
+ * directory. For a relaunch with no command line of its own to go by: given
+ * none, `app.relaunch` takes this process's, repository and all.
+ */
+export function relaunchArgsNamingNoRepo(
+  commandLine: LaunchCommandLine,
+  runtime: LaunchRuntime
+): string[] {
+  const { argv, workingDirectory } = commandLine;
+  const { start, app } = userArgs(argv, runtime);
+  const args = argv.slice(0, start);
+  if (app !== -1) args[app] = path.resolve(workingDirectory, argv[app]);
+  const { claims } = readClaims(argv, runtime);
+  for (const { tokens } of claims) {
+    if (tokens.length === 1 && isSwitch(tokens[0]) && tokens[0] !== REPO_SWITCH) {
+      args.push(tokens[0]);
+    }
+  }
+  return args.slice(1);
+}
+
 function isSwitch(arg: string): boolean {
   return arg.startsWith("-");
 }
