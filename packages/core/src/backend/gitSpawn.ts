@@ -225,8 +225,10 @@ export type GitSpawnResult =
  * Everything else matches a git client's command — the same sanitised
  * environment, the same `-c` overrides, the same command log.
  *
- * Never rejects: a git that can't start is an `error`, a non-zero exit is an
- * `ok` with its exit code. A child past `timeoutMs`, or whose `signal` aborts,
+ * Never rejects: a git that can't start is an `error` — whether `spawn` says
+ * so by an `error` event or throws it as it is called (EBUSY, ENOTDIR,
+ * EMFILE, ...), the thrown error itself — and a non-zero exit is an `ok` with
+ * its exit code. A child past `timeoutMs`, or whose `signal` aborts,
  * is sent a kill (best-effort, see `killTree`) and reported as `timeout` /
  * `aborted` at once; nothing a settled run prints is used.
  *
@@ -242,12 +244,19 @@ export function spawnGit(options: GitSpawnOptions): Promise<GitSpawnResult> {
   // `detached` on Windows is a console of its own, not a process group.
   const group = options.ownProcessGroup === true && process.platform !== "win32";
   return new Promise((resolve) => {
-    const child = cp.spawn(options.gitPath, args, {
-      cwd: options.cwd,
-      env: gitChildEnv(options.gitEnv),
-      windowsHide: true,
-      detached: group
-    });
+    let child: cp.ChildProcessWithoutNullStreams;
+    try {
+      child = cp.spawn(options.gitPath, args, {
+        cwd: options.cwd,
+        env: gitChildEnv(options.gitEnv),
+        windowsHide: true,
+        detached: group
+      });
+    } catch (error) {
+      // Thrown, not emitted: nothing was started, so there is nothing to kill.
+      resolve({ kind: "error", error: error instanceof Error ? error : new Error(String(error)) });
+      return;
+    }
     // `close` comes once every process holding the child's stdio has let go
     // of it — git's own children inherit its stderr — or `error` once it never
     // started.
@@ -327,16 +336,24 @@ export type GitStream = {
  * a page of a long `git log` (#408), without git writing — or the caller
  * holding — the whole of it at once. The same environment, `-c` overrides and
  * command log as `spawnGit`. A read only: stdin is closed at once.
+ *
+ * Outside Windows git runs in a process group of its own, as `spawnGit`'s
+ * `ownProcessGroup` (ADR-0028), so `kill` reaches what git started too: the
+ * git a `git log` in a partial clone starts to fetch missing objects would
+ * otherwise run on (#600). Windows' `taskkill /T` takes the tree already.
  */
 export function streamGit(
   options: Pick<GitSpawnOptions, "gitPath" | "cwd" | "args" | "onCommand" | "gitEnv">
 ): GitStream {
   const args = [...GIT_CONFIG_OVERRIDES.flatMap((c) => ["-c", c]), ...options.args];
   options.onCommand?.(options.gitPath, args);
+  // `detached` on Windows is a console of its own, not a process group.
+  const group = process.platform !== "win32";
   const child = cp.spawn(options.gitPath, args, {
     cwd: options.cwd,
     env: gitChildEnv(options.gitEnv),
-    windowsHide: true
+    windowsHide: true,
+    detached: group
   });
   child.stdout.pause();
   const stderr: Buffer[] = [];
@@ -364,7 +381,7 @@ export function streamGit(
       // Dropping the read end also ends a git still writing, should the kill
       // miss it.
       child.stdout.destroy();
-      killTree(child);
+      killTree(child, group);
     },
     ended
   };
