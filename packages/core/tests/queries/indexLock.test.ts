@@ -55,31 +55,56 @@ function makeStatDirty(...files: string[]) {
   for (const file of files) fs.utimesSync(path.join(repo, file), touched, touched);
 }
 
+/** How many watches `locksTakenBy` has started. */
+let watches = 0;
+
 /**
  * The lock files created in the repo's git dir while `read` runs. Every event
  * the read caused is in before the watcher hears about a file written after
  * it: a watcher's events arrive in the order they happened.
+ *
+ * The read starts only once the watcher has heard a file written before it
+ * (#602). On macOS `fs.watch` is FSEvents, which starts listening some time
+ * after `fs.watch` returns and can still hand over, after that, events of the
+ * git commands that set the repo up: without this the watcher missed the
+ * control's lock and heard the set-up's as the read's.
  */
 async function locksTakenBy<T>(read: () => Promise<T>): Promise<{ result: T; locks: string[] }> {
   const gitDir = path.join(repo, ".git");
-  const sentinel = "ging-test-sentinel";
+  // Named afresh for each watch: an event of an earlier watch's sentinel may
+  // still reach this one.
+  const id = ++watches;
+  const before = `ging-test-before-${id}`;
+  const after = `ging-test-after-${id}`;
   const locks = new Set<string>();
   const watcher = fs.watch(gitDir);
-  const sentinelHeard = new Promise<void>((resolve) => {
-    watcher.on("change", (_event, name) => {
-      const file = String(name);
-      if (file.endsWith(".lock")) locks.add(file);
-      if (file === sentinel) resolve();
+  const heard = (sentinel: string) =>
+    new Promise<void>((resolve) => {
+      watcher.on("change", (_event, name) => {
+        if (String(name) === sentinel) resolve();
+      });
     });
+  watcher.on("change", (_event, name) => {
+    const file = String(name);
+    if (file.endsWith(".lock")) locks.add(file);
   });
   try {
+    // Written until the watcher hears it: FSEvents may not be listening yet.
+    const listening = heard(before);
+    const touchBefore = () => fs.writeFileSync(path.join(gitDir, before), "");
+    const writing = setInterval(touchBefore, 20);
+    touchBefore();
+    await listening.finally(() => clearInterval(writing));
+    locks.clear();
+    const done = heard(after);
     const result = await read();
-    fs.writeFileSync(path.join(gitDir, sentinel), "");
-    await sentinelHeard;
+    fs.writeFileSync(path.join(gitDir, after), "");
+    await done;
     return { result, locks: [...locks] };
   } finally {
     watcher.close();
-    fs.rmSync(path.join(gitDir, sentinel), { force: true });
+    fs.rmSync(path.join(gitDir, before), { force: true });
+    fs.rmSync(path.join(gitDir, after), { force: true });
   }
 }
 
