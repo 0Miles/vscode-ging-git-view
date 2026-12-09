@@ -82,6 +82,13 @@ type RecentReposDeps = {
   onChange?: () => void;
 };
 
+/** The paths `value` lists, each once; null when it is no list. */
+function pathList(value: unknown): string[] | null {
+  return Array.isArray(value)
+    ? [...new Set(value.filter((p): p is string => typeof p === "string"))]
+    : null;
+}
+
 export function createRecentRepos({
   store,
   repoSource,
@@ -91,12 +98,7 @@ export function createRecentRepos({
 }: RecentReposDeps): RecentRepos {
   /** The paths under `key`, each once; null when it holds no list (nothing
    *  written yet, or a later version's). */
-  const read = (key: string): string[] | null => {
-    const value = store.get<unknown>(key, null);
-    return Array.isArray(value)
-      ? [...new Set(value.filter((p): p is string => typeof p === "string"))]
-      : null;
-  };
+  const read = (key: string): string[] | null => pathList(store.get<unknown>(key, null));
   const keep = (order: string[]) => void store.update(KEY, order.slice(0, RECENT_REPOS_SHOWN));
   /** The `Remapping` a session that ended before git answered left; null
    *  when there is none (or a later version's). */
@@ -104,13 +106,10 @@ export function createRecentRepos({
     const value = store.get<unknown>(KEY_REMAPPING, null);
     if (typeof value !== "object" || value === null) return null;
     const { from, forgotten, left } = value as Record<string, unknown>;
-    const strings = (list: unknown): string[] =>
-      Array.isArray(list)
-        ? [...new Set(list.filter((p): p is string => typeof p === "string"))]
-        : [];
-    return Array.isArray(from)
-      ? { from: strings(from), forgotten: strings(forgotten), left: strings(left) }
-      : null;
+    const fromList = pathList(from);
+    return fromList === null
+      ? null
+      : { from: fromList, forgotten: pathList(forgotten) ?? [], left: pathList(left) ?? [] };
   })();
   /** What the linked worktrees are to stand for their repositories in:
    *  nothing once that is written. Read before the list was ever written, it
