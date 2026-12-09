@@ -77,14 +77,13 @@ import { type AppMenuCommands, appMenuTemplate, menuFocus } from "./appMenu";
 import { CHANNELS } from "./channels";
 import { createGraphInstance, type GraphInstance, type InstanceCommands } from "./graphInstance";
 import {
-  forwardedCommandLine,
   type LaunchCommandLine,
   type LaunchRequest,
   type LaunchRuntime,
   parseForwardedLaunch,
-  parseLaunchArgs,
-  relaunchArgs
+  parseLaunchArgs
 } from "./launchArgs";
+import { handleLaterLaunches } from "./laterLaunches";
 import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./page";
 import { keepPageInPlace } from "./pageGuard";
 import { createRecentRepos, type RecentRepos } from "./recentRepos";
@@ -346,6 +345,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   let statisticsWindow: StatisticsWindow | null = null;
   /** The window's Tabs (tabWindow.ts), once the window is there. */
   let tabWindow: TabWindow<WebContentsView, TabPage, WelcomePage> | null = null;
+  /** The window was there and has gone: the app is quitting. */
+  let windowGone = false;
   /** The window's page has said it listens, since it last started loading. */
   let windowListening = false;
   /** Version Information as the menu runs it on a Tab with a notice, which
@@ -609,10 +610,14 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
    *  tab's in front, where it stands (#501) — or a notice that it is none.
    *  The notice is said on an empty new tab in front: a later launch naming a
    *  bad path must not take the place of a graph someone is using, nor of a
-   *  clone under way, so there it is said in a box over it. */
-  const open = (target: RepoToOpen | null) => {
+   *  clone under way, so there it is said in a box over it.
+   *
+   *  `false` when it came to nothing because the window has gone — the app is
+   *  quitting (laterLaunches.ts) — and `true` otherwise. */
+  const open = (target: RepoToOpen | null): boolean => {
     const owner = liveWindow();
-    if (shared === null || owner === null || tabWindow === null || target === null) return;
+    if (windowGone && owner === null) return false;
+    if (shared === null || owner === null || tabWindow === null || target === null) return true;
     const host = shared;
     if ("unusable" in target) {
       logger.log(`launch: cannot open ${target.unusable}, not a Git repository`);
@@ -627,10 +632,11 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
           detail: notice.detail
         });
       }
-      return;
+      return true;
     }
     logger.log(`launch: opening ${tabWindow.resolve(target.repo)}`);
     openInTab(target.repo, emptyFocusedNewTab()?.id);
+    return true;
   };
 
   /** Show `repo`, a working tree as git spells it, in the Tab of its
@@ -707,6 +713,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   const disposeWindow = () => {
     windowListening = false;
     win = null;
+    windowGone = true;
     // A new tab's clone is sent a kill with it, and what it made removed:
     // quitting waits for it (`clonesEnded`).
     tabWindow?.tabs.disposeAll();
@@ -719,44 +726,29 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   const launchTarget = check(launch);
   /** The log is written out and closed: the app is about to exit. */
   let logClosed = false;
-  /** Once the app is quitting, the launches that came meanwhile (#539): the
-   *  window is gone but the single-instance lock is still this process's, so
-   *  each would come to nothing. Started again once it has gone; `null` is
-   *  what a launch forwarded nothing readable of. */
-  let launchesWhileQuitting: (LaunchCommandLine | null)[] | null = null;
-  /** Start the app again, as `commandLine` asked, once this process has gone. */
-  const relaunch = (commandLine: LaunchCommandLine | null) =>
-    app.relaunch(commandLine === null ? undefined : { args: relaunchArgs(commandLine, runtime) });
-  // The later launch's own command line, not the `argv` beside it: see LaunchCommandLine.
-  app.on("second-instance", (_event, _argv, _workingDirectory, data) => {
-    if (launchesWhileQuitting !== null) {
-      const commandLine = forwardedCommandLine(data);
-      // Not opened here, and the lock not let go early: the Tabs and the
-      // recent list are written out during the wait, and a process started
-      // before that would read the ones from before. Once the log is closed
-      // they are, and the app is a moment from exiting.
-      if (logClosed) {
-        relaunch(commandLine);
+  /** The launches after this one (laterLaunches.ts): opened in the window,
+   *  or, once the app is quitting, started again when it has gone (#539). */
+  const laterLaunches = handleLaterLaunches({
+    app,
+    runtime,
+    thisLaunch,
+    logger,
+    open: (data) => {
+      const request = parseForwardedLaunch(data, runtime);
+      if (request === null) {
+        logger.log("launch: a later launch forwarded nothing readable");
       } else {
-        logger.log("launch: came while quitting, starting again with it once quit");
-        launchesWhileQuitting.push(commandLine);
+        logLaunch(request, logger);
       }
-      return;
-    }
-    const request = parseForwardedLaunch(data, runtime);
-    if (request === null) {
-      logger.log("launch: a later launch forwarded nothing readable");
-    } else {
-      logLaunch(request, logger);
+      const owner = liveWindow();
+      if (owner !== null) {
+        if (owner.isMinimized()) owner.restore();
+        owner.focus();
+      }
       // In a Tab of its own, or the one it is open in, brought forward. A
       // clone under way is in a new tab of its own, which this covers
       // nothing of (#501).
-      void check(request).then(open);
-    }
-    const owner = liveWindow();
-    if (owner !== null) {
-      if (owner.isMinimized()) owner.restore();
-      owner.focus();
+      return (request === null ? Promise.resolve(null) : check(request)).then(open);
     }
   });
   ipcMain.on(
@@ -779,7 +771,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   app.on("will-quit", (event) => {
     if (logClosed) return;
     event.preventDefault();
-    launchesWhileQuitting ??= [];
+    laterLaunches.quitBegan();
     disposeWindow();
     void clonesEnded
       .then(async () => {
@@ -795,7 +787,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       })
       .finally(() => {
         logClosed = true;
-        launchesWhileQuitting?.forEach(relaunch);
+        laterLaunches.quitEnded();
         app.quit();
       });
   });
