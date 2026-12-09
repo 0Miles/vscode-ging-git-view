@@ -76,28 +76,10 @@ type GraphInstanceOptions = {
   /** The worktree it opens on, already checked (`repoToOpen`): its Tab's
    *  current worktree. */
   repo: string;
-  /** Switch its Tab to another worktree of the repository, `path` one this
-   *  instance listed (#506): the Tab disposes of this instance and opens
-   *  another on it. Settles on whether it did: a busy Tab may be kept where
-   *  it is. */
-  switchWorktree: (path: string) => Promise<boolean>;
-  /** A standalone worktree Tab's (#516): it shows `repo` and no other
-   *  worktree, with no Worktrees view. */
-  standalone: boolean;
-  /** Open `path`, a worktree its Worktrees view listed, in a standalone
-   *  worktree Tab — or bring the Tab showing it to the front (#516). */
-  openInNewTab: (path: string) => Promise<void>;
-  /** Whether a Tab other than its own shows the worktree at `path` (#516). */
-  shownElsewhere: (path: string) => boolean;
-  /** Remove `path`, a linked worktree its Worktrees view listed (#510), git
-   *  run in `main` — its repository's main worktree as git lists it, a bare
-   *  repository's folder included. `signal` aborts once this instance is
-   *  disposed of: its Tab closed, or switched away while the folder was
-   *  scanned. */
-  removeWorktree: (path: string, main: string, signal: AbortSignal) => Promise<void>;
-  /** Whether the Tab showing the worktree at `path` — its own or another —
-   *  waits for an answer to one of its prompts (#510). */
-  worktreeAsking: (path: string) => boolean;
+  /** What its Tab does with the repository's worktrees, which its Worktrees
+   *  view lists (#506); null in a standalone worktree Tab (#516), which shows
+   *  `repo` and no other worktree, with no Worktrees view. */
+  tabWorktrees: TabWorktrees | null;
   /** Its page. */
   channel: WebviewChannel;
   /** Asks in its own page: a prompt git raises comes back here. */
@@ -117,6 +99,30 @@ type GraphInstanceOptions = {
    *  none was: the application menu's File History… (#408) and Blame File…
    *  (#409), each its own dialog. */
   pickFile: (repo: string, purpose: "fileHistory" | "blame") => Promise<string | null>;
+};
+
+/** What a repository's Tab does with its repository's worktrees, for the
+ *  Worktrees view of the graph instance it shows (`tabWorktrees`). */
+export type TabWorktrees = {
+  /** Switch the Tab to another worktree of the repository, `path` one the
+   *  instance listed (#506): the Tab disposes of the instance and opens
+   *  another on it. Settles on whether it did: a busy Tab may be kept where
+   *  it is. */
+  switchTo: (path: string) => Promise<boolean>;
+  /** Open `path`, a worktree its Worktrees view listed, in a standalone
+   *  worktree Tab — or bring the Tab showing it to the front (#516). */
+  openInNewTab: (path: string) => Promise<void>;
+  /** Whether a Tab other than its own shows the worktree at `path` (#516). */
+  shownElsewhere: (path: string) => boolean;
+  /** Remove `path`, a linked worktree its Worktrees view listed (#510), git
+   *  run in `main` — its repository's main worktree as git lists it, a bare
+   *  repository's folder included. `signal` aborts once the instance is
+   *  disposed of: its Tab closed, or switched away while the folder was
+   *  scanned. */
+  remove: (path: string, main: string, signal: AbortSignal) => Promise<void>;
+  /** Whether the Tab showing the worktree at `path` — its own or another —
+   *  waits for an answer to one of its prompts (#510). */
+  asking: (path: string) => boolean;
 };
 
 export type GraphInstance = {
@@ -182,12 +188,7 @@ export function createGraphInstance(
   shared: SharedServices,
   {
     repo,
-    switchWorktree,
-    standalone,
-    openInNewTab,
-    shownElsewhere,
-    removeWorktree,
-    worktreeAsking,
+    tabWorktrees,
     channel: pageChannel,
     prompts,
     postSideView: postSideViewToPage,
@@ -648,24 +649,25 @@ export function createGraphInstance(
     // switched to by its Tab, which opens another instance on the one chosen;
     // none in a standalone worktree Tab, which shows its own alone (#516) —
     // with nothing listed, its graph is offered no other worktree either.
-    worktrees: standalone
-      ? null
-      : {
-          list: () => loadWorktrees(gitClients.gitClientFor(repo)),
-          unusable: (entry) => worktreeUnusable(entry, repo, shared.gitPath()),
-          switchTo: switchWorktree,
-          openInNewTab,
-          shownElsewhere,
-          reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
-          listed: worktreesListed,
-          remove: (folder, main) => removeWorktree(folder, main, disposed.signal),
-          asking: worktreeAsking,
-          add: (branch) => worktreeCommands.add(repo, branch),
-          addAtCommit: (commit) => worktreeCommands.addAtCommit(repo, commit),
-          lock: (folder) => worktreeCommands.lock(repo, folder),
-          unlock: (folder) => worktreeCommands.unlock(repo, folder),
-          prune: () => worktreeCommands.prune(repo)
-        },
+    worktrees:
+      tabWorktrees === null
+        ? null
+        : {
+            list: () => loadWorktrees(gitClients.gitClientFor(repo)),
+            unusable: (entry) => worktreeUnusable(entry, repo, shared.gitPath()),
+            switchTo: tabWorktrees.switchTo,
+            openInNewTab: tabWorktrees.openInNewTab,
+            shownElsewhere: tabWorktrees.shownElsewhere,
+            reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
+            listed: worktreesListed,
+            remove: (folder, main) => tabWorktrees.remove(folder, main, disposed.signal),
+            asking: tabWorktrees.asking,
+            add: (branch) => worktreeCommands.add(repo, branch),
+            addAtCommit: (commit) => worktreeCommands.addAtCommit(repo, commit),
+            lock: (folder) => worktreeCommands.lock(repo, folder),
+            unlock: (folder) => worktreeCommands.unlock(repo, folder),
+            prune: () => worktreeCommands.prune(repo)
+          },
     formatDate: (unixSec) => new Date(unixSec * 1000).toLocaleString(),
     logger,
     nowMs: () => Date.now()

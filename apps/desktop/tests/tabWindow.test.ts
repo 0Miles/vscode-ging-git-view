@@ -10,6 +10,7 @@ import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
 import {
   createTabWindow,
+  isRepoTab,
   layoutTabViews,
   leaveQuestion,
   type TabRepoIdentity,
@@ -96,6 +97,8 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
     const views: FakeView[] = [];
     /** The Tabs the window was brought forward for, the keyboard in each. */
     const revealed: number[] = [];
+    /** No graph's page can be made, while set. */
+    let pagesFail = false;
     const window = createTabWindow<FakeView, FakePage>({
       tabStates: new TabStates(storage),
       repoSource,
@@ -114,7 +117,10 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
         views.push(view);
         return view;
       },
-      graphPage: (_view, repo, _state, standalone) => fakePage(true, repo, standalone),
+      graphPage: (_view, repo, _state, standalone) => {
+        if (pagesFail) throw new Error(`cannot make the page on ${repo}`);
+        return fakePage(true, repo, standalone);
+      },
       noticePage: (persisted) => fakePage(false, persisted),
       welcomePage: () => fakePage(false, WELCOME),
       load: (view, id) => view.loads.push(id),
@@ -126,20 +132,37 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
     });
     const shown = () =>
       window.tabs.list().map((tab) => {
+        const repoTab = isRepoTab(tab) ? tab : null;
         const one: { repo: string | null; page: string; focused: boolean; standalone?: true } = {
-          repo: tab.content.worktree,
-          page: tab.content.newTab ? "new tab" : tab.content.page.graph ? "graph" : "notice",
+          repo: repoTab?.content.worktree ?? null,
+          page: repoTab === null ? "new tab" : repoTab.content.page.graph ? "graph" : "notice",
           focused: tab === window.tabs.focused()
         };
-        if (tab.content.standalone) one.standalone = true;
+        if (repoTab?.content.standalone) one.standalone = true;
         return one;
       });
+    /** The repositories' Tabs, in the strip's order. */
+    const repoTabs = () => window.tabs.list().filter(isRepoTab);
     /** The Tab showing `worktree`. Not `tabs.find`: a Tab is keyed by its
      *  repository — its common dir as the OS spells it, backslashes on
      *  Windows — not by the folder as opened (#506). */
     const tabOn = (worktree: string) =>
-      window.tabs.list().find((tab) => tab.content.worktree === worktree) ?? null;
-    return { window, repoSource, logged, views, shown, storage, tabOn, revealed };
+      window.tabs.list().find((tab) => isRepoTab(tab) && tab.content.worktree === worktree) ?? null;
+    return {
+      window,
+      repoSource,
+      logged,
+      views,
+      shown,
+      storage,
+      tabOn,
+      repoTabs,
+      revealed,
+      /** No graph's page can be made from now on, or again. */
+      failPages: (fail: boolean) => {
+        pagesFail = fail;
+      }
+    };
   };
   /** A repository with a linked worktree beside it, as git spells both. */
   const repoWithWorktree = () => {
@@ -467,7 +490,7 @@ describe("a repository's Tab and its worktrees", () => {
     await window.switchWorktree(tab.id, main);
     expect(shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
     // Shown already: nothing loads again.
-    await window.switchWorktree(tab.id, main);
+    expect(await window.switchWorktree(tab.id, main)).toBe("shown");
     expect(tab.content.view.loads).toHaveLength(3);
   });
 
@@ -482,7 +505,7 @@ describe("a repository's Tab and its worktrees", () => {
       throw new Error("a part of it failed");
     };
 
-    expect(await window.switchWorktree(tab.id, main)).toBe(true);
+    expect(await window.switchWorktree(tab.id, main)).toBe("switched");
 
     expect(leaving.disposed).toBe(true);
     expect(tab.content.page).toMatchObject({ shows: main, disposed: false });
@@ -573,7 +596,7 @@ describe("a repository's Tab and its worktrees", () => {
     expect(await window.openRepo(linked)).toBe(byPath);
     // Chosen in the repository's Tab: the Tab that shows it comes to the front.
     window.tabs.focus(tab.id);
-    expect(await window.switchWorktree(tab.id, linked)).toBe(false);
+    expect(await window.switchWorktree(tab.id, linked)).toBe("elsewhere");
 
     expect(shown()).toEqual([
       { repo: main, page: "graph", focused: false },
@@ -591,14 +614,14 @@ describe("a repository's Tab and its worktrees", () => {
 
     await window.openRepo(linked);
     // Kept where it was: what the graph that asked is told (#506 F9).
-    expect(await window.switchWorktree(tab.id, linked)).toBe(false);
+    expect(await window.switchWorktree(tab.id, linked)).toBe("kept");
 
     expect(leaveAsked).toEqual([linked, linked]);
     expect(busy.disposed).toBe(false);
     expect(shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
 
     answerLeave(true);
-    expect(await window.switchWorktree(tab.id, linked)).toBe(true);
+    expect(await window.switchWorktree(tab.id, linked)).toBe("switched");
     expect(busy.disposed).toBe(true);
     expect(shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
   });
@@ -640,7 +663,7 @@ describe("a repository's Tab and its worktrees", () => {
     silenceGit(true);
     const second = session();
     await second.window.restore();
-    expect(second.window.tabs.list()[0].content.repository).toBe(main);
+    expect(second.repoTabs()[0].content.repository).toBe(main);
     await second.storage.flush();
     second.window.tabs.disposeAll();
 
@@ -667,7 +690,7 @@ describe("a repository's Tab and its worktrees", () => {
     const second = session();
     await second.window.restore();
     expect(second.shown()).toEqual([{ repo: linked, page: "notice", focused: true }]);
-    expect(second.window.tabs.list()[0].content.state?.getPersistedRepoPath()).toBe(linked);
+    expect(second.repoTabs()[0].content.state.getPersistedRepoPath()).toBe(linked);
     await second.storage.flush();
     second.window.tabs.disposeAll();
 
@@ -686,11 +709,11 @@ describe("a repository's Tab and its worktrees", () => {
       JSON.stringify({ "workspace:openTabs": { repos: [linked, main], active: 1 } })
     );
 
-    const { window, shown } = session();
+    const { window, shown, repoTabs } = session();
     await window.restore();
 
     expect(shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
-    expect(window.tabs.list()[0].content.repository).toBe(main);
+    expect(repoTabs()[0].content.repository).toBe(main);
   });
 });
 
@@ -728,7 +751,7 @@ describe("a standalone worktree Tab", () => {
     window.tabs.focus(repositoryTab.id);
 
     // Chosen in the repository's Tab's Worktrees view.
-    expect(await window.switchWorktree(repositoryTab.id, linked)).toBe(false);
+    expect(await window.switchWorktree(repositoryTab.id, linked)).toBe("elsewhere");
     expect(window.tabs.focused()).toBe(standalone);
     // Opened from Open Folder or the recent list.
     window.tabs.focus(repositoryTab.id);
@@ -769,7 +792,7 @@ describe("a standalone worktree Tab", () => {
     const { window } = session();
     const tab = await window.openStandalone(linked, main);
 
-    expect(await window.switchWorktree(tab.id, main)).toBe(false);
+    expect(await window.switchWorktree(tab.id, main)).toBe("standalone");
 
     expect(tab.content.page).toMatchObject({ shows: linked, disposed: false });
   });
@@ -1208,7 +1231,7 @@ describe("new tabs", () => {
     const tabB = await window.openRepo(b);
 
     const { tab, cancelled } = window.askInEmptyNewTab();
-    expect(tab.content.newTab).toBe(true);
+    expect(tab.repo).toBeNull();
     expect(window.tabs.focused()).toBe(tab);
     expect(revealed).toEqual([tab.id]);
     cancelled();
@@ -1436,7 +1459,7 @@ describe("tabStripEntries", () => {
 
     const entries = tabStripEntries(
       window.tabs,
-      (tab) => `name of ${tab.content.worktree}`,
+      (tab) => `name of ${isRepoTab(tab) ? tab.content.worktree : null}`,
       () => true
     );
 
@@ -1455,9 +1478,9 @@ describe("tabStripEntries", () => {
 
     const entries = tabStripEntries(
       window.tabs,
-      (tab) => (tab.content.newTab ? "New Tab" : "repo"),
+      (tab) => (isRepoTab(tab) ? "repo" : "New Tab"),
       (tab) => tab === blank,
-      (tab) => (tab.content.newTab ? "New Tab" : "repo")
+      (tab) => (isRepoTab(tab) ? "repo" : "New Tab")
     );
 
     expect(entries).toEqual([
@@ -1480,6 +1503,153 @@ describe("tabStripEntries", () => {
         newTab: true
       }
     ]);
+  });
+});
+
+// #590: what a Tab is, and what it is on, kept in one place each; and a Tab
+// changed all at once or not at all.
+describe("a Tab changed all or nothing", () => {
+  it("leaves a new tab as it was when the graph of the repository opened from it cannot be made, and opens it there later", async () => {
+    const { folder, session } = setUp();
+    const repo = folder();
+    const { window, shown, failPages } = session();
+    await window.restore();
+    const [blank] = window.tabs.list();
+    const welcome = blank.content.page;
+
+    failPages(true);
+    await expect(window.openRepo(repo, { into: blank.id })).rejects.toThrow(/cannot make/);
+
+    expect(blank.repo).toBeNull();
+    expect(blank.content.page).toBe(welcome);
+    expect(welcome.disposed).toBe(false);
+    expect(shown()).toEqual([{ repo: null, page: "new tab", focused: true }]);
+
+    failPages(false);
+    expect(await window.openRepo(repo, { into: blank.id })).toBe(blank);
+    expect(welcome.disposed).toBe(true);
+    expect(shown()).toEqual([{ repo, page: "graph", focused: true }]);
+  });
+
+  it("leaves a Tab on its worktree when the graph of the one it switches to cannot be made, and switches later", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, shown, failPages } = session();
+    const tab = await window.openRepo(main);
+    const page = tab.content.page;
+
+    failPages(true);
+    await expect(window.switchWorktree(tab.id, linked)).rejects.toThrow(/cannot make/);
+
+    expect(tab.content.page).toBe(page);
+    expect(page.disposed).toBe(false);
+    expect(tab.content.worktree).toBe(main);
+    expect(tab.content.state.getLastActiveRepo()).toBe(main);
+    expect(tab.content.view.loads).toEqual([tab.id]);
+
+    failPages(false);
+    expect(await window.switchWorktree(tab.id, linked)).toBe("switched");
+    expect(page.disposed).toBe(true);
+    expect(shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
+  });
+
+  it("opens a new tab when bringing the Tabs back fails on the way, the stored list kept for the next session", async () => {
+    /** Git fails, while set. */
+    const failing = { git: false };
+    const { folder, session } = setUp((target) =>
+      failing.git ? Promise.reject(new Error("git broke")) : folderIdentity(target)
+    );
+    const repo = folder();
+    const first = session();
+    await first.window.openRepo(repo);
+    await first.storage.flush();
+
+    failing.git = true;
+    const second = session();
+    await expect(second.window.restore()).rejects.toThrow(/git broke/);
+
+    // The window is never empty…
+    expect(second.shown()).toEqual([{ repo: null, page: "new tab", focused: true }]);
+    await second.storage.flush();
+    second.window.tabs.disposeAll();
+
+    // …and what it could not bring back is not forgotten.
+    failing.git = false;
+    const third = session();
+    await third.window.restore();
+    expect(third.shown()).toEqual([{ repo, page: "graph", focused: true }]);
+  });
+
+  it("opens a repository in a Tab of its own when the Tab it would switch closed while the user was asked, never handing back a closed Tab", async () => {
+    const { session, repoWithWorktree, holdLeave, heldAnswers } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, shown } = session();
+    const tab = await window.openRepo(main);
+    tab.content.page.working = true;
+    holdLeave();
+
+    const opening = window.openRepo(linked);
+    await expect.poll(() => heldAnswers.length).toBe(1);
+    // Closed meanwhile, as removing a worktree closes a Tab (#510).
+    window.tabs.close(tab.id);
+    heldAnswers[0](true);
+    const opened = await opening;
+
+    expect(opened).not.toBe(tab);
+    expect(window.tabs.list()).toContain(opened);
+    expect(opened.content.page).toMatchObject({ graph: true, shows: linked, disposed: false });
+    expect(shown()).toEqual([
+      { repo: null, page: "new tab", focused: false },
+      { repo: linked, page: "graph", focused: true }
+    ]);
+  });
+
+  it("says why a Tab did not switch: no such Tab, or a new tab, is gone", async () => {
+    const { folder, session } = setUp();
+    const { window } = session();
+    const tab = await window.openRepo(folder());
+    const blank = window.tabs.openNew();
+
+    expect(await window.switchWorktree(blank.id, folder())).toBe("gone");
+    window.tabs.close(tab.id);
+    expect(await window.switchWorktree(tab.id, folder())).toBe("gone");
+  });
+
+  it("tells the focused new tab empty only while nothing is under way in it and no repository is asked to open into it", async () => {
+    const { folder, session } = setUp();
+    const { window } = session();
+    await window.restore();
+    const [blank] = window.tabs.list();
+    expect(window.focusedEmptyNewTab()).toBe(blank);
+
+    const asked = window.ask(blank.id);
+    expect(window.focusedEmptyNewTab()).toBeNull();
+    asked.drop();
+    expect(window.focusedEmptyNewTab()).toBe(blank);
+
+    blank.content.page.working = true;
+    expect(window.focusedEmptyNewTab()).toBeNull();
+    blank.content.page.working = false;
+
+    await window.openRepo(folder());
+    expect(window.focusedEmptyNewTab()).toBeNull();
+  });
+
+  it("keeps a Tab's repository and whether it is standalone where they persist, for the next session alike", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const first = session();
+    const tab = await first.window.openRepo(main);
+    const standalone = await first.window.openStandalone(linked, main);
+    await first.storage.flush();
+
+    const second = session();
+    await second.window.restore();
+    const [back, backStandalone] = second.repoTabs();
+
+    expect([tab.content.standalone, standalone.content.standalone]).toEqual([false, true]);
+    expect([back.content.standalone, backStandalone.content.standalone]).toEqual([false, true]);
+    expect([back.content.repository, backStandalone.content.repository]).toEqual([main, main]);
   });
 });
 

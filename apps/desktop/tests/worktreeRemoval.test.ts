@@ -11,7 +11,7 @@ import type { Prompts } from "@ging/core/host/ports";
 import { TabStates } from "@ging/core/tabStates";
 import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
-import { createTabWindow, type TabRepoIdentity } from "@ging/desktop/tabWindow";
+import { createTabWindow, isRepoTab, type TabRepoIdentity } from "@ging/desktop/tabWindow";
 import { createWorktreeRemover } from "@ging/desktop/worktreeRemoval";
 
 import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
@@ -164,9 +164,9 @@ function setUp() {
   });
   const shown = () =>
     window.tabs.list().map((tab) => ({
-      shows: tab.content.worktree,
+      shows: isRepoTab(tab) ? tab.content.worktree : null,
       focused: tab === window.tabs.focused(),
-      standalone: tab.content.standalone
+      standalone: isRepoTab(tab) && tab.content.standalone
     }));
   return {
     main,

@@ -18,6 +18,14 @@ _取代 ADR-0027 #393 補記中「每個 Tab 交給圖形的 `RepoSource` 只有
 - **`branchFilterStore` 的前提改成「同一個 working tree 同一時間至多由一個 Tab 顯示」。** 篩選以 working tree 路徑為鍵;存放庫至多一個 Tab、Tab 一次只顯示一個 worktree,所以兩個實例不會共用同一筆。之後「在新分頁開啟 worktree」(#516)會讓同一個存放庫出現第二個 Tab,它必須守住這一條:同一個 working tree 不能同時在兩個 Tab 裡。
 - **頁面到 host 的 worktree 請求是一個帶 `action` 的 command**(`sideViewWorktree`,`switch` / `reveal` / `copyPath`),只能指名 host 最後一次列出的那一列:host 以路徑比對，比對不到就什麼都不做。之後的新增、移除、Lock、Prune(#509–#511)只需擴充 `action`。
 
+## 補記(2026-12-09,#590)
+
+**切換是全有全無，順序改成「先建新的，再 dispose 舊的」。上面「舊的 dispose,新的以新的 worktree 建立」的順序從此不成立;其餘仍然成立。**
+
+- **先建新頁面，建成了才換。** [tabWindow.ts](../../apps/desktop/src/tabWindow.ts) 的 `show` 先以新的 worktree 建 graph 頁面，成功後才寫 Current repository、換掉 Tab 的頁面、dispose 舊的(dispose 失敗照舊只記 log,Tab 留在新的 worktree)。建頁面丟例外時 Tab 原封不動：舊頁面沒被 dispose,worktree 與 Current repository 都沒變，之後可以再切。新分頁原地變成存放庫 Tab(`becomeRepoTab`,ADR-0036)同理：先建好圖形頁面，再 `rekey` 並換上，最後才 dispose Welcome 頁。
+- **`switchWorktree` 回帶原因的 `TabSwitch`**:`switched`、`shown`(已經顯示)、`kept`(忙碌、使用者留下)、`gone`(沒有這個存放庫 Tab,或問的期間關掉了)、`standalone`(#516)、`elsewhere`(別的 Tab 顯示著它，改聚焦那個);建頁面失敗是 reject,不是其中一種。graph instance 的 Worktrees 側檢視仍只看「切了沒」,其餘原因寫進 log。
+- **Tab 的存放庫與是否獨立只存在 `TabStates`。** `RepoTabContent.repository` / `standalone` 是讀 `TabStates.repositoryOf` / `isStandalone` 的 getter,不另存一份;改存放庫一律經 `TabStates.setRepository`。還原時不論顯示圖形或 notice,都把 Tab 的存放庫告訴 `TabStates`。
+
 ## 為什麼未來的讀者會困惑
 
 - **ADR-0027 的 #393 補記說每個 Tab 的 `RepoSource` 只含自己，這裡卻含整個存放庫的 worktree。** 那條的目的是不讓圖形切到別的 Tab 可能開著的 repo;同一個存放庫的 worktree 不會開在別的 Tab(存放庫至多一個 Tab),而且切換不經過圖形自己的流程，而是整個 instance 換掉，所以那條要防的事不會發生。那條補記裡「為什麼不把 `selectRepo` 轉給分頁」的理由 —— 要替圖形補一條把它拉回原 repo 的撤銷路徑 —— 在這裡也不成立：切換之後頁面整個以新的 worktree 重新載入，沒有東西要拉回。

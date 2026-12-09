@@ -208,6 +208,24 @@ describe("the desktop host's Tabs", () => {
     expect(changes()).toBe(before);
   });
 
+  it("open a new tab, focused, only when there is no Tab and the window is there (#590)", () => {
+    const { tabs, open, repos, changes } = setUp();
+
+    const blank = tabs.ensureOne();
+
+    expect(blank).not.toBeNull();
+    expect(repos()).toEqual([null]);
+    expect(tabs.focused()).toBe(blank);
+    expect(changes()).toBe(1);
+    open("/a");
+    expect(tabs.ensureOne()).toBeNull();
+    expect(repos()).toEqual([null, "/a"]);
+    expect(changes()).toBe(2);
+    tabs.disposeAll();
+    expect(tabs.ensureOne()).toBeNull();
+    expect(tabs.list()).toEqual([]);
+  });
+
   it("move a Tab to another repository key, unless another Tab holds it (#506)", () => {
     const { tabs, open, repos } = setUp();
     const a = open("/a").tab;

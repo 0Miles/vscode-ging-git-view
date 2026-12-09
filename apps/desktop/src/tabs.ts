@@ -44,8 +44,13 @@ export type Tabs<C> = {
   focus(id: number): void;
   /** Close Tab `id` and dispose of what it showed. Closing the focused Tab
    *  focuses the one to its right, or else to its left; closing the last
-   *  one opens a new tab in its place, focused (#501). */
+   *  one opens a new tab in its place, focused (`ensureOne`). */
   close(id: number): void;
+  /** The window is never without a Tab (#501): with none, a new tab opens,
+   *  focused, and is returned. Null when there is a Tab already, or once
+   *  `disposeAll` has run. The one place the rule is kept: `close` keeps it
+   *  through this, and so does whatever else empties or fills the list. */
+  ensureOne(): Tab<C> | null;
   /** Close every Tab without a word to `onChange`: the window is going, and
    *  the list as it stood is what the next session opens. No Tab opens after
    *  it (`open`). */
@@ -100,6 +105,9 @@ export function createTabs<C>({
     focusedId = id;
     return tab;
   };
+  /** Never a window with nothing in it: a new tab when there is no Tab and
+   *  the window is there, with no word to `onChange` yet. */
+  const fill = (): Tab<C> | null => (tabs.length === 0 && !gone ? addNew() : null);
 
   return {
     list: () => tabs,
@@ -140,9 +148,14 @@ export function createTabs<C>({
       tabs = [...tabs];
       if (focusedId === id) focusedId = (tabs[index] ?? tabs[index - 1] ?? null)?.id ?? null;
       dispose(closed.content);
-      // Never a window with nothing in it: a new tab where the last one was.
-      if (tabs.length === 0 && !gone) addNew();
+      // A new tab where the last one was.
+      fill();
       onChange();
+    },
+    ensureOne() {
+      const tab = fill();
+      if (tab !== null) onChange();
+      return tab;
     },
     disposeAll() {
       gone = true;
