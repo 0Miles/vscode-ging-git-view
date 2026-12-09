@@ -436,6 +436,9 @@ describe("spawnGit (real git)", () => {
     // untranslated `fatal:` prefix formatGitError reads.
     it("pins git's messages to English under a translated locale", async () => {
       setEnv("LC_ALL", "zh_TW.UTF-8");
+      // setup.ts pins these two for the suites' own git; undo that here.
+      setEnv("LC_MESSAGES", "zh_TW.UTF-8");
+      setEnv("LANGUAGE", "zh_TW");
       const result = await spawnGit({
         gitPath: "git",
         cwd: repo,
@@ -450,7 +453,19 @@ describe("spawnGit (real git)", () => {
 
   describe("gitChildEnv", () => {
     it("sets only the message locale to C", () => {
-      const env = gitChildEnv();
+      // Translated, unlike the one setup.ts gives the suites' own git.
+      const saved = { LC_MESSAGES: process.env.LC_MESSAGES, LANGUAGE: process.env.LANGUAGE };
+      process.env.LC_MESSAGES = "zh_TW.UTF-8";
+      process.env.LANGUAGE = "zh_TW";
+      let env: NodeJS.ProcessEnv;
+      try {
+        env = gitChildEnv();
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
       expect(env["LC_MESSAGES"]).toBe("C");
       expect(env["LANGUAGE"]).toBe("C");
       expect(env["LC_ALL"]).toBe(process.env["LC_ALL"]);

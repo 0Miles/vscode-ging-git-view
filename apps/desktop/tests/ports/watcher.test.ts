@@ -1,3 +1,4 @@
+import * as cp from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -92,6 +93,42 @@ const RESUME_GRACE_MS = 300;
  *  they started to have finished. */
 const SETTLED_MS = RESUME_GRACE_MS + DEBOUNCE_MS + 300;
 
+/** Run in a child of its own by `quiet`: watch the folder it is given, write
+ *  a new file in it until one is heard, then one more, and wait to hear that
+ *  one. The files stay: removing one is an event too. */
+const QUIET_SCRIPT = `
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = process.argv[1];
+let n = 0;
+const write = (name) => fs.writeFileSync(path.join(dir, name), "");
+const writing = setInterval(() => write(".ging-quiet-" + ++n), 20);
+const done = () => { watcher.close(); clearInterval(writing); process.exit(0); };
+const watcher = fs.watch(dir, (_event, f) => {
+  if (f === ".ging-quiet-end") return done();
+  if (n === -1 || !String(f).startsWith(".ging-quiet-")) return;
+  clearInterval(writing);
+  n = -1;
+  write(".ging-quiet-end");
+});
+write(".ging-quiet-" + ++n);
+setTimeout(done, 5000);
+`;
+
+/**
+ * Wait until the file system has reported, to anyone, everything done in
+ * `folder` so far (#602). On macOS `fs.watch` is FSEvents, which can hand a
+ * watch started just now the events of a folder made just before it: the
+ * folder's own making turned into a refresh no change had caused. A watch
+ * started after this hears none of them: FSEvents reports in order, and a
+ * watch starts after the last event reported. Elsewhere a watch hears only
+ * what comes after it, and this does nothing.
+ */
+function quiet(folder: string): void {
+  if (process.platform !== "darwin") return;
+  cp.spawnSync(process.execPath, ["-e", QUIET_SCRIPT, folder], { timeout: 10_000 });
+}
+
 function subject() {
   let refreshes = 0;
   const errors: string[] = [];
@@ -110,7 +147,11 @@ function subject() {
     watcher,
     errors,
     repo: (name: string) => {
-      if (!folders.has(name)) folders.set(name, toRepoPath(makeTempDir(`ging-watch-${name}-`)));
+      if (!folders.has(name)) {
+        const folder = toRepoPath(makeTempDir(`ging-watch-${name}-`));
+        quiet(folder);
+        folders.set(name, folder);
+      }
       return folders.get(name)!;
     },
     /** Write `relativePath` in `repo`, a while after whatever came before it:

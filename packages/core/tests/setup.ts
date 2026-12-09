@@ -22,3 +22,25 @@ for (const [i, [key, value]] of gitConfigOverrides.entries()) {
   process.env[`GIT_CONFIG_KEY_${i}`] = key;
   process.env[`GIT_CONFIG_VALUE_${i}`] = value;
 }
+
+/**
+ * The product's git clients and `spawnGit` give every git child a cleaned
+ * environment (`gitChildEnv`): no PAGER, and git's messages in English. Many
+ * suites drive a plain `simpleGit(dir)` or `git` directly instead, which
+ * inherit this process's environment as it is. Make that environment the one
+ * the product's git sees, so a suite's result does not depend on the shell it
+ * runs in (#602):
+ *
+ * - PAGER / GIT_PAGER, set in many shells (macOS's included), make simple-git
+ *   refuse every command it is not told to allow them for.
+ * - git translates its messages under a translated locale; on macOS a git
+ *   built with gettext reads the system's preferred language even with no LANG
+ *   at all. Suites match git's English text (`not a git repository`,
+ *   `overwritten`, ...), and so does the product, which pins the same two
+ *   variables. The suites that check that pin set a translated locale
+ *   themselves.
+ */
+delete process.env.PAGER;
+delete process.env.GIT_PAGER;
+process.env.LC_MESSAGES = "C";
+process.env.LANGUAGE = "C";

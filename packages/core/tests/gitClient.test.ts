@@ -69,6 +69,9 @@ describe("gitClientFactory (real git)", () => {
     it("pins git's messages to English whatever the user's locale", async () => {
       git(["config", "alias.nggecholocale", '!printf %s "$LC_MESSAGES|$LANGUAGE|$LC_TIME"'], repo);
       setEnv("LC_TIME", "zh_TW.UTF-8");
+      // setup.ts pins these two for the suites' own git; undo that here.
+      setEnv("LC_MESSAGES", "zh_TW.UTF-8");
+      setEnv("LANGUAGE", "zh_TW");
       const client = gitClientFactory(repo, "git");
       expect(await client.getInstance().raw(["nggecholocale"])).toBe("C|C|zh_TW.UTF-8");
     });
@@ -81,6 +84,10 @@ describe("gitClientFactory (real git)", () => {
       ["LC_ALL", "zh_TW.UTF-8"]
     ])("keeps git's 'fatal:' prefix under %s=%s", async (key, value) => {
       setEnv(key, value);
+      // setup.ts pins these two for the suites' own git; the user's locale
+      // here is all translated.
+      setEnv("LC_MESSAGES", value);
+      setEnv("LANGUAGE", "zh_TW");
       const client = gitClientFactory(repo, "git");
       await expect(
         client.getInstance().raw(["rev-parse", "--verify", "ngg-no-such-ref^{commit}"])
