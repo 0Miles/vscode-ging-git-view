@@ -727,6 +727,7 @@
   "worktree.remove.forceDetail": "Removing it anyway deletes them.",
   "worktree.remove.forceAction": "Remove Anyway",
   "worktree.remove.failed": "Could not remove the worktree {0}",
+  "worktree.remove.unlinkNeedsForce": "Could not remove the worktree {0}: once GING took out its symlinks, Git asks for the removal to be forced, as something else in it changed meanwhile",
   "worktree.remove.notRelinked": "These links could not be put back:",
   "worktree.remove.folderLeft": "The worktree {0} is removed, but its folder could not be deleted. A program may be using it, such as a terminal.",
   "worktree.remove.reveal": "Reveal in File Explorer",
