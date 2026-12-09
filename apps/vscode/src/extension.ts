@@ -565,7 +565,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         branchActionDelegate.forgetPending();
         messageHandlers.dispose();
       },
-      onPanelShown: messageHandlers.onPanelShown
+      onPanelShown: messageHandlers.onPanelShown,
+      onPanelHidden: messageHandlers.onPanelHidden
     });
   };
 

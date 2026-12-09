@@ -157,6 +157,8 @@ export function registerMessageHandlers(
   } = deps;
 
   let currentRepo: string | null = null;
+  /** Whether the host hid the panel and stopped its watcher (`onPanelHidden`). */
+  let panelHidden = false;
 
   /** The repo's "show remote branches" state. The webview no longer sends its
    *  own copy: it was a one-way echo of this and could only be staler. */
@@ -706,26 +708,38 @@ export function registerMessageHandlers(
 
   // --- Infrastructure handlers ---
 
-  /** The look at whether the current repo is still watched, while one is
-   *  under way: the graph's reloads meanwhile wait on it rather than each
-   *  starting the watcher again. */
-  let rewatching: Promise<void> | null = null;
+  /** The looks at whether a repo is still watched, by repo, while one is
+   *  under way: the graph's reloads of that repo meanwhile wait on it rather
+   *  than each starting the watcher again. By repo, so a look that does not
+   *  end for one repo neither holds up nor stands in for another's (#625). */
+  const rewatching = new Map<string, Promise<void>>();
   bridge.onMessage(
     "selectRepo",
     (msg) => {
       if (msg.repo === currentRepo) {
+        // A hidden panel's watcher was stopped on purpose, and stays stopped
+        // until the panel is shown (#625): a refresh reaching a webview VS Code
+        // keeps alive while hidden still reloads it, and sends this.
+        if (panelHidden) return;
         // Its folder went away and came back, or the watch failed: watched
         // again, or changes made outside GING would refresh nothing (#523).
         // A watcher still watching it is left as it is. The graph sends this
         // before every reload: nothing here touches the disk on this thread.
-        rewatching ??= (async (repo: string) => {
-          try {
-            if (!(await watcher.isWatching(repo)) && repo === currentRepo) watcher.start(repo);
-          } finally {
-            rewatching = null;
-          }
-        })(msg.repo);
-        return rewatching;
+        const repo = msg.repo;
+        let look = rewatching.get(repo);
+        if (look === undefined) {
+          look = (async () => {
+            try {
+              if (!(await watcher.isWatching(repo)) && repo === currentRepo && !panelHidden) {
+                watcher.start(repo);
+              }
+            } finally {
+              rewatching.delete(repo);
+            }
+          })();
+          rewatching.set(repo, look);
+        }
+        return look;
       }
       // A falsy path is not a selection, and it is the one input that fails
       // *quietly*: simple-git treats an empty `baseDir` as absent and falls
@@ -768,7 +782,8 @@ export function registerMessageHandlers(
       }
       currentRepo = msg.repo;
       extensionState.setLastActiveRepo(msg.repo);
-      watcher.start(msg.repo);
+      // Watched once the panel is shown, which reloads the graph (#625).
+      if (!panelHidden) watcher.start(msg.repo);
       onSelectRepo(msg.repo);
     },
     { mutatesRepo: false }
@@ -1035,7 +1050,14 @@ export function registerMessageHandlers(
 
   return {
     onPanelShown: () => {
+      panelHidden = false;
       currentRepo = null;
+    },
+    /** The host hid the panel and stopped its watcher (VS Code, a panel kept
+     *  alive while hidden): nothing here starts it again until `onPanelShown`
+     *  (#625). */
+    onPanelHidden: () => {
+      panelHidden = true;
     },
     dispose: () => filterSub.dispose()
   };
