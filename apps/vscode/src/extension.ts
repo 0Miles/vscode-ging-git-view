@@ -274,7 +274,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     worktreeIcon: {
       light: vscode.Uri.joinPath(context.extensionUri, "resources", "icons", "worktree-light.svg"),
       dark: vscode.Uri.joinPath(context.extensionUri, "resources", "icons", "worktree-dark.svg")
-    }
+    },
+    // The graph's watcher, stopped while the panel is hidden and gone with it:
+    // without it a batch reads the branches again before it is planned (#625).
+    isWatched: async (repo) => (await currentWatcher?.isWatching(repo)) === true
   });
   context.subscriptions.push(branchesView, branchFilterStore);
   // The side-view draws itself from three repo-state fields, and more than one

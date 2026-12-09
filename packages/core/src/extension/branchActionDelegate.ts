@@ -32,8 +32,12 @@ export type BranchActionDelegateDeps = {
    *  isn't a branch leaf ({@link branchActionTarget}). */
   resolveTarget: (item: unknown) => BranchActionTarget | null;
   /** A batch action's targets and skipped refs for a multi-selection
-   *  (`branchesView.actionTargetsForSelection`). */
-  resolveBatchTargets: (items: unknown[], action: BatchAction) => BranchActionTargets | null;
+   *  (`branchesView.actionTargetsForSelection`), which may first read the
+   *  branches again (#625). */
+  resolveBatchTargets: (
+    items: unknown[],
+    action: BatchAction
+  ) => BranchActionTargets | null | PromiseLike<BranchActionTargets | null>;
   /** Open/reveal the graph panel on the repo, so any confirmation appears
    *  focused. */
   openGraphView: (repo: string) => Promise<void>;
@@ -142,7 +146,7 @@ export function createBranchActionDelegate(deps: BranchActionDelegateDeps) {
 
   /** Run a batch action against the whole selection. */
   const runBatch = async (items: unknown[], action: BatchAction): Promise<void> => {
-    const resolved = deps.resolveBatchTargets(items, action);
+    const resolved = await deps.resolveBatchTargets(items, action);
     if (resolved === null) return;
     // What the batch comes to is shared with the desktop side view's
     // (`planBatch`); only carrying it out is this host's.

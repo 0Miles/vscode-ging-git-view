@@ -168,6 +168,10 @@ type BranchesProviderDeps = {
   resolveExemptPatterns: () => string[];
   /** The icon of a branch another worktree has checked out (#508). */
   worktreeIcon: WorktreeIconPath;
+  /** Whether the graph's file watcher watches `repo` now. Nothing else redraws
+   *  the tree after a change made outside GING: while nothing watches (the
+   *  graph closed or hidden), a batch re-reads the branches first (#625). */
+  isWatched: (repo: string) => PromiseLike<boolean>;
 };
 
 class BranchesProvider implements vscode.TreeDataProvider<BranchItem> {
@@ -211,6 +215,11 @@ class BranchesProvider implements vscode.TreeDataProvider<BranchItem> {
    *  for the reloads that follow a toggle or a setting change. */
   refresh(opts?: { hard?: boolean }): void {
     void this.reload(opts?.hard === true);
+  }
+
+  /** Rebuild the tree from a real git read, resolving once it is built. */
+  reread(): Promise<void> {
+    return this.reload(true);
   }
 
   private async reload(hard = false): Promise<void> {
@@ -552,16 +561,25 @@ export function createBranchesView(deps: BranchesProviderDeps) {
   /** Resolve a batch action's targets from a tree-view multi-selection. VSCode
    *  passes the clicked item first and the whole selection second, but only for
    *  a `canSelectMany` tree — a keybinding or the command palette supplies just
-   *  the one, hence the `[item]` fallback at the call sites. */
-  const actionTargetsForSelection = (
+   *  the one, hence the `[item]` fallback at the call sites.
+   *
+   *  Planned on the tree, which only the graph's watcher keeps current with
+   *  changes made outside GING: while it does not watch the repo (the graph
+   *  closed, or hidden, its watcher stopped), the branches are read
+   *  again first, so a branch deleted meanwhile is no target and one checked
+   *  out elsewhere meanwhile is skipped (#625). */
+  const actionTargetsForSelection = async (
     items: unknown[],
     action: BatchAction
-  ): BranchActionTargets | null => {
+  ): Promise<BranchActionTargets | null> => {
     const repo = provider.getRepo();
     if (repo === null) return null;
     const selected = selectedBranchRefs(
       items.filter((i): i is BranchItem => i instanceof BranchItem)
     );
+    if (!(await deps.isWatched(repo))) await provider.reread();
+    // Moved to another repo meanwhile: the selection was made in this one.
+    if (provider.getRepo() !== repo) return null;
     return actionTargetRefs(repo, resolveActionTargets(provider.getRoots(), selected, action));
   };
 
