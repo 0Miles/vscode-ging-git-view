@@ -59,7 +59,8 @@ export type NetworkGit = {
   onAborted?: (exited: Promise<void>) => void;
   /** Handed, for each run as it starts, what settles once it has ended,
    *  however it ended: for a host that must know a git is still out on the
-   *  network — not to drop it unasked (#506). */
+   *  network — not to drop it unasked (#506). An auto-fetch's runs are not
+   *  handed it: dropped unasked, they lose no one's work (#611). */
   onRun?: (ended: Promise<void>) => void;
 };
 

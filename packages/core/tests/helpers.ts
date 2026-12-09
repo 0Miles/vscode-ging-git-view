@@ -238,24 +238,49 @@ export function pushTwoStashes(repo: string): { older: string; newer: string } {
   return { older, newer: rev(repo, "stash@{0}") };
 }
 
+/** Files one commit of `makeMergeConflict` changes besides its names: each
+ *  name's new content, or `null` to delete it. */
+export type FileChanges = Readonly<Record<string, string | null>>;
+
 /**
  * A `makeRepo()` in the middle of a merge that conflicts on every name in
  * `names`: main and side both change each of them from "base", so merging side
  * into main leaves each one unmerged at stages 1, 2 and 3. The caller removes
  * it, as it would a `makeRepo()`.
+ *
+ * `more` shapes the merge further: `base`, `side` and `main` are other changes
+ * each of those commits makes with the names' own (a file side deletes and main
+ * changes is a modify/delete conflict); `mergeIn` gets the repository once side
+ * is committed and main checked out, and returns where main's commit and the
+ * merge are made instead — a linked worktree it added, on a branch of its own
+ * from main.
  */
-export function makeMergeConflict(names: readonly string[]): string {
+export function makeMergeConflict(
+  names: readonly string[],
+  more: {
+    base?: FileChanges;
+    side?: FileChanges;
+    main?: FileChanges;
+    mergeIn?: (repo: string) => string;
+  } = {}
+): string {
   const repo = makeRepo();
-  for (const name of names) fs.writeFileSync(path.join(repo, name), "base\n");
-  git(["add", "-A"], repo);
-  git(["commit", "-m", "base"], repo);
+  const commit = (at: string, text: string, changes: FileChanges = {}) => {
+    for (const name of names) fs.writeFileSync(path.join(at, name), `${text}\n`);
+    for (const [name, content] of Object.entries(changes)) {
+      if (content === null) fs.rmSync(path.join(at, name));
+      else fs.writeFileSync(path.join(at, name), content);
+    }
+    git(["add", "-A"], at);
+    git(["commit", "-m", text], at);
+  };
+  commit(repo, "base", more.base);
   git(["checkout", "-b", "side"], repo);
-  for (const name of names) fs.writeFileSync(path.join(repo, name), "side\n");
-  git(["commit", "-am", "side"], repo);
+  commit(repo, "side", more.side);
   git(["checkout", "main"], repo);
-  for (const name of names) fs.writeFileSync(path.join(repo, name), "main\n");
-  git(["commit", "-am", "main"], repo);
-  gitMayFail(["merge", "side"], repo);
+  const at = more.mergeIn?.(repo) ?? repo;
+  commit(at, "main", more.main);
+  gitMayFail(["merge", "side"], at);
   return repo;
 }
 
