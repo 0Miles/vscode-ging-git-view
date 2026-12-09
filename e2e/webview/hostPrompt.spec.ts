@@ -8,8 +8,6 @@ import { harnessPage, harnessRepo, hostSays, pageErrors, posted } from "./harnes
 // by posting its messages to the page as the preload does, and by reading the
 // page's replies off the harness's record of what it posted.
 
-const harnessUrl = harnessPage("desktop");
-
 /** A host prompt (HostPromptMessage in packages/webview/src/desktop/hostPrompt.ts). */
 function prompt(id: number, asked: Record<string, unknown>) {
   return { command: "hostPrompt", id, prompt: asked, labels: { ok: "OK", cancel: "Cancel" } };
@@ -32,7 +30,7 @@ let errors: string[];
 
 test.beforeEach(async ({ page }) => {
   errors = pageErrors(page);
-  await page.goto(harnessUrl);
+  await page.goto(harnessPage("desktop"));
   await expect(page.locator("#commitTable tr.commit")).toHaveCount(3);
   // The page said it listens, so the host may send its prompts.
   expect(await posted(page, "hostPromptReady")).toHaveLength(1);

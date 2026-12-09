@@ -48,7 +48,38 @@ jobs:
           node-version: 20
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # VS Code comes from the network: a download that times out once must
+      # neither fail the run nor turn main red (#603). The stable version is
+      # resolved once, so the cache key, the download and the run all name the
+      # same one; a cached copy needs no network at all.
+      - name: Resolve the stable VS Code version
+        id: vscode
+        run: |
+          version=$(curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 \
+            https://update.code.visualstudio.com/api/releases/stable?released=true | jq -r '.[0]')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Unexpected version: $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          # Only the install itself: user data and extensions are the run's own.
+          path: apps/vscode/.vscode-test/vscode-linux-x64-${{ steps.vscode.outputs.version }}
+          key: vscode-test-${{ runner.os }}-${{ steps.vscode.outputs.version }}
+      # Retried as a whole: @vscode/test-electron retries a broken download,
+      # not a connection that times out before it starts.
+      - name: Download VS Code
+        working-directory: apps/vscode
+        env:
+          VSCODE_TEST_VERSION: ${{ steps.vscode.outputs.version }}
+        run: |
+          for attempt in 1 2 3; do
+            node -e "require('@vscode/test-electron').download({ version: process.env.VSCODE_TEST_VERSION })" && exit 0
+            echo "Download attempt $attempt failed"
+            sleep $((attempt * 15))
+          done
+          exit 1
       - run: xvfb-run -a pnpm run test:ext
+        env:
+          VSCODE_TEST_VERSION: ${{ steps.vscode.outputs.version }}
 
   # The Electron E2E (ADR-0032): the unpackaged desktop build in apps/desktop,
   # driven by Playwright under a virtual display.
