@@ -282,8 +282,12 @@ const page = (): Page => ({ graph: true, busy: () => false, dispose: () => {} })
 describe("a later launch whose Tab is not yet placed when quitting begins", () => {
   async function withTabs() {
     const userData = makeTempDir("ging-later-launches-");
-    const repo = makeTempDir("ging-later-launches-repo-").replace(/\\/g, "/");
-    onTestFinished(() => [userData, repo].forEach(rmrf));
+    /** The folder as the launch's command line names it: as the OS spells
+     *  it, backslashes on Windows. */
+    const named = makeTempDir("ging-later-launches-repo-");
+    /** As git spells it, which is what main.ts opens (`repoToOpen`). */
+    const repo = named.replace(/\\/g, "/");
+    onTestFinished(() => [userData, named].forEach(rmrf));
     /** Git's answer to which repository a folder is, held until given. */
     let answer!: () => void;
     const answered = new Promise<void>((r) => {
@@ -314,8 +318,8 @@ describe("a later launch whose Tab is not yet placed when quitting begins", () =
       open: () =>
         tabTook(window.ask().open(window.resolve(repo)), window.tabs, (e) => failures.push(e))
     });
-    const launch: LaunchCommandLine = { argv: [EXE, "--repo", repo], workingDirectory: HERE };
-    return { ...t, window, repo, launch, answer, failures };
+    const launch: LaunchCommandLine = { argv: [EXE, "--repo", named], workingDirectory: HERE };
+    return { ...t, window, named, repo, launch, answer, failures };
   }
 
   it("is started again with its own command line once quit, when the window went before git answered", async () => {
@@ -330,7 +334,8 @@ describe("a later launch whose Tab is not yet placed when quitting begins", () =
     await settle();
     t.launches.quitEnded();
     expect(t.failures).toHaveLength(1);
-    expect(t.relaunches).toEqual([{ args: ["--repo", t.repo] }]);
+    // Its own command line, as it named the folder.
+    expect(t.relaunches).toEqual([{ args: ["--repo", t.named] }]);
   });
 
   it("is not started again when its Tab was placed before quitting began", async () => {
