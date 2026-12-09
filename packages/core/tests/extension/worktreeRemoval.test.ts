@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createWorktreeRemoval,
   findDirectoryLinks,
+  nodeWorktreeDisk,
   type WorktreeRemovalDisk,
   type WorktreeRemovalRequest
 } from "@ging/core/extension/worktreeRemoval";
@@ -358,19 +359,22 @@ describe("remove", () => {
     expect(fs.lstatSync(path.join(linked, "a")).isSymbolicLink()).toBe(true);
   });
 
-  // A link git tracks is a symlink git checks out; a junction it does not.
-  describe.skipIf(process.platform === "win32")(
-    "links to folders, judged as before they are taken out (#617)",
-    () => {
-      /** A link at `name` in `linked` to `kept`, committed on its branch. */
-      const trackedLink = (linked: string, kept: string, name = "shared") => {
-        linkFolder(kept, path.join(linked, name));
-        git(["add", name], linked);
-        git(["commit", "-m", "link"], linked);
-        return path.join(linked, name);
-      };
+  describe("links to folders, judged as before they are taken out (#617)", () => {
+    // A link git tracks is a symlink git checks out; a junction, which is
+    // what Windows gets here, it does not.
+    const itTracked = it.skipIf(process.platform === "win32");
 
-      it("removes a clean worktree holding a link git tracks with `--force`, asking nothing about it", async () => {
+    /** A link at `name` in `linked` to `kept`, committed on its branch. */
+    const trackedLink = (linked: string, kept: string, name = "shared") => {
+      linkFolder(kept, path.join(linked, name));
+      git(["add", name], linked);
+      git(["commit", "-m", "link"], linked);
+      return path.join(linked, name);
+    };
+
+    itTracked(
+      "removes a clean worktree holding a link git tracks with `--force`, asking nothing about it",
+      async () => {
         const { main, linked } = repoWithWorktree();
         const kept = sentinel();
         trackedLink(linked, kept);
@@ -386,69 +390,73 @@ describe("remove", () => {
         expect(fs.existsSync(linked)).toBe(false);
         expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
         expect(h.errors()).toEqual([]);
-      });
+      }
+    );
 
-      it("asks nothing about losing a link git neither tracks nor ignores when it is all there is, and removes without `--force`", async () => {
-        const { main, linked } = repoWithWorktree();
-        const kept = sentinel();
-        linkFolder(kept, path.join(linked, "shared"));
-        const h = harness(main);
-        h.answer("worktree.remove.action");
+    // On Windows git lists the junction as an untracked folder, `shared/`.
+    it("asks nothing about losing a link git neither tracks nor ignores when it is all there is, and removes without `--force`", async () => {
+      const { main, linked } = repoWithWorktree();
+      const kept = sentinel();
+      linkFolder(kept, path.join(linked, "shared"));
+      const h = harness(main);
+      h.answer("worktree.remove.action");
 
-        const outcome = await h.removal.remove(h.request(linked));
+      const outcome = await h.removal.remove(h.request(linked));
 
-        expect(outcome).toBe("removed");
-        expect(h.questions().map((q) => q.message)).toEqual([`worktree.remove.confirm|${linked}`]);
-        expect(h.events).toEqual(["release", `git worktree remove ${linked}`, "refresh"]);
-        expect(worktreePaths(main)).toEqual([main]);
-        expect(fs.existsSync(linked)).toBe(false);
-        expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
-      });
+      expect(outcome).toBe("removed");
+      expect(h.questions().map((q) => q.message)).toEqual([`worktree.remove.confirm|${linked}`]);
+      expect(h.events).toEqual(["release", `git worktree remove ${linked}`, "refresh"]);
+      expect(worktreePaths(main)).toEqual([main]);
+      expect(fs.existsSync(linked)).toBe(false);
+      expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+    });
 
-      it("still asks when something besides the links is not committed", async () => {
-        const { main, linked } = repoWithWorktree();
-        linkFolder(sentinel(), path.join(linked, "shared"));
-        fs.writeFileSync(path.join(linked, "untracked.txt"), "work");
-        const h = harness(main);
-        h.answer("worktree.remove.action", undefined);
+    it("still asks when something besides the links is not committed", async () => {
+      const { main, linked } = repoWithWorktree();
+      linkFolder(sentinel(), path.join(linked, "shared"));
+      fs.writeFileSync(path.join(linked, "untracked.txt"), "work");
+      const h = harness(main);
+      h.answer("worktree.remove.action", undefined);
 
-        expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+      expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
 
-        expect(h.questions()[1].message).toBe(`worktree.remove.forcePrompt|${linked}`);
-        expect(fs.existsSync(path.join(linked, "untracked.txt"))).toBe(true);
-        expect(worktreePaths(main)).toEqual([main, linked]);
-      });
+      expect(h.questions()[1].message).toBe(`worktree.remove.forcePrompt|${linked}`);
+      expect(fs.existsSync(path.join(linked, "untracked.txt"))).toBe(true);
+      expect(worktreePaths(main)).toEqual([main, linked]);
+    });
 
-      /** Takes each link out, then changes the worktree as a program in it
-       *  might meanwhile: an untracked file. */
-      const unlinkThenDirty = (linked: string): Partial<WorktreeRemovalDisk> => ({
-        unlink: async (link) => {
-          fs.unlinkSync(link);
-          fs.writeFileSync(path.join(linked, "appeared.txt"), "new");
-        }
-      });
+    /** Takes each link out, then changes the worktree as a program in it
+     *  might meanwhile: an untracked file. */
+    const unlinkThenDirty = (linked: string): Partial<WorktreeRemovalDisk> => ({
+      unlink: async (link) => {
+        await nodeWorktreeDisk.unlink(link);
+        fs.writeFileSync(path.join(linked, "appeared.txt"), "new");
+      }
+    });
 
-      it("says git asks to force the removal once the links are out, when the worktree changed meanwhile", async () => {
-        const { main, linked } = repoWithWorktree();
-        const kept = sentinel();
-        const link = path.join(linked, "node_modules");
-        linkFolder(kept, link);
-        ignore(main, "node_modules");
-        const h = harness(main, unlinkThenDirty(linked));
-        h.answer("worktree.remove.action");
+    it("says git asks to force the removal once the links are out, when the worktree changed meanwhile", async () => {
+      const { main, linked } = repoWithWorktree();
+      const kept = sentinel();
+      const link = path.join(linked, "node_modules");
+      linkFolder(kept, link);
+      ignore(main, "node_modules");
+      const h = harness(main, unlinkThenDirty(linked));
+      h.answer("worktree.remove.action");
 
-        expect(await h.removal.remove(h.request(linked))).toBe("failed");
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
 
-        expect(h.errors()).toEqual([
-          [expect.stringMatching(`^worktree.remove.unlinkNeedsForce\\|${linked}(: .+)?$`)]
-        ]);
-        expect(h.events).toEqual(["release", `git worktree remove ${linked}`, "refresh", "reopen"]);
-        expect(worktreePaths(main)).toEqual([main, linked]);
-        expect(fs.readlinkSync(link)).toBe(kept);
-        expect(h.questions()).toHaveLength(1);
-      });
+      expect(h.errors()).toEqual([
+        [expect.stringMatching(`^worktree.remove.unlinkNeedsForce\\|${linked}(: .+)?$`)]
+      ]);
+      expect(h.events).toEqual(["release", `git worktree remove ${linked}`, "refresh", "reopen"]);
+      expect(worktreePaths(main)).toEqual([main, linked]);
+      expect(fs.realpathSync.native(link)).toBe(fs.realpathSync.native(kept));
+      expect(h.questions()).toHaveLength(1);
+    });
 
-      it("does not force a worktree holding a tracked link when more than the links changed once they are out", async () => {
+    itTracked(
+      "does not force a worktree holding a tracked link when more than the links changed once they are out",
+      async () => {
         const { main, linked } = repoWithWorktree();
         const kept = sentinel();
         const link = trackedLink(linked, kept);
@@ -464,9 +472,9 @@ describe("remove", () => {
         expect(fs.readFileSync(path.join(linked, "appeared.txt"), "utf8")).toBe("new");
         expect(fs.readlinkSync(link)).toBe(kept);
         expect(worktreePaths(main)).toEqual([main, linked]);
-      });
-    }
-  );
+      }
+    );
+  });
 
   it("asks whether to lose what is not committed only once git refused, and removes it all the same when told to", async () => {
     const { main, linked } = repoWithWorktree();

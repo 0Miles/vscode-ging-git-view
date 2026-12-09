@@ -361,7 +361,10 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     // Judged as it is before any link is taken out (#617): a link is no loss
     // — what it points to stays — so what lists only links is clean.
     const linkPaths = new Set(links.map((link) => toGitPath(worktree, link.path)));
-    const onlyLinks = (changed: readonly string[]) => changed.every((p) => linkPaths.has(p));
+    // Git for Windows lists an untracked junction as the folder it reaches:
+    // `?? shared/`, with the slash a folder takes.
+    const onlyLinks = (changed: readonly string[]) =>
+      changed.every((p) => linkPaths.has(p.endsWith("/") ? p.slice(0, -1) : p));
     const before = await changes(worktree);
     // Asked before any link is taken out: dismissed, the worktree is as it was.
     let force = false;
