@@ -496,6 +496,46 @@ describe("the desktop side views", () => {
     expect(first.tabIndex).toBe(-1);
   });
 
+  describe("a remote clicked or right-clicked takes the Remotes tree's tab stop (#627)", () => {
+    beforeEach(() => {
+      hear(
+        state([], true, Number.MAX_SAFE_INTEGER, {
+          remotes: [
+            remoteAt("origin", "https://example.com/a.git"),
+            remoteAt("upstream", "https://example.com/b.git"),
+            remoteAt("fork", "https://example.com/c.git")
+          ]
+        })
+      );
+    });
+    /** Which remote holds the tree's tab stop, as `tabindex` says. */
+    const stops = () =>
+      ["origin", "upstream", "fork"].map((name) => remoteRow(name).getAttribute("tabindex"));
+    /** Tab into the Remotes tree: the keyboard lands on its tab stop. */
+    const tabIn = () =>
+      document.querySelector<HTMLElement>('#remotesView .sideViewRow[tabindex="0"]')!.focus();
+
+    it("on a click, and the keys go on from there", () => {
+      expect(stops()).toEqual(["0", "-1", "-1"]);
+      clickElem(remoteRow("upstream"));
+
+      expect(stops()).toEqual(["-1", "0", "-1"]);
+      tabIn();
+      pressKey("ArrowDown");
+      expect(document.activeElement).toBe(remoteRow("fork"));
+    });
+
+    it("on a right-click, and the keys go on from there", () => {
+      rightClick(remoteRow("fork"));
+      hideMenu();
+
+      expect(stops()).toEqual(["-1", "-1", "0"]);
+      tabIn();
+      pressKey("ArrowUp");
+      expect(document.activeElement).toBe(remoteRow("upstream"));
+    });
+  });
+
   // --- The Stash view (#400) ----------------------------------------------
 
   const stashRow = (id: string) => {

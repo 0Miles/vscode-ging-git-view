@@ -32,6 +32,15 @@ export function redrawTree(body: HTMLElement, html: string, focused: string | nu
   });
 }
 
+/** Put `body`'s one tab stop on `row`: the row Tab comes back to, and the
+ *  keys go on from (#627). */
+export function moveTabStop(body: HTMLElement, row: HTMLElement): void {
+  body.querySelectorAll<HTMLElement>('.sideViewRow[tabindex="0"]').forEach((stop) => {
+    if (stop !== row) stop.tabIndex = -1;
+  });
+  row.tabIndex = 0;
+}
+
 /** Keys a browser's tree takes, and what they do here. */
 const TREE_KEYS = new Set([
   "ArrowUp",
@@ -116,10 +125,7 @@ export function treeKeys(
     count: () => all().length,
     focus: (index) => {
       const next = all()[index];
-      body.querySelectorAll<HTMLElement>('.sideViewRow[tabindex="0"]').forEach((row) => {
-        row.tabIndex = -1;
-      });
-      next.tabIndex = 0;
+      moveTabStop(body, next);
       next.focus();
       if (typeof next.scrollIntoView === "function") next.scrollIntoView({ block: "nearest" });
       moved(next);
