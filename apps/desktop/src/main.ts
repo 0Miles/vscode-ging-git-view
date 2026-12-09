@@ -103,6 +103,8 @@ import { createSharedServices, desktopGitPath, type SharedServices } from "./sha
 import { createStatisticsWindow, type StatisticsWindow } from "./statisticsWindow";
 import {
   createTabWindow,
+  isNewTab,
+  isRepoTab,
   layoutTabViews,
   leaveQuestion,
   type TabPageLike,
@@ -174,7 +176,8 @@ type WelcomeTab = {
 };
 
 /** What a Tab's view shows: a graph, a notice in its place, or a new tab's
- *  Welcome page (#501). Its page is built anew at each load of the view. */
+ *  Welcome page (`WelcomePage`, #501). Its page is built anew at each load of
+ *  the view. */
 type TabPage = TabPageLike & {
   page: () => PageContent;
   /** The webview instance answering it, when it is a graph. */
@@ -191,9 +194,11 @@ type TabPage = TabPageLike & {
   pageLoading: () => void;
   /** A prompt of its is waiting for an answer. */
   asking: boolean;
-  /** A new tab's own, `null` on any other Tab. */
-  welcome: WelcomeTab | null;
 };
+
+/** A new tab's page (#501): the Welcome page, with what it runs of its own.
+ *  Only a new tab has one (`isNewTab`). */
+type WelcomePage = TabPage & { instance: null; welcome: WelcomeTab };
 
 /** Report what a launch asked for, and what it asked to open, if anything. */
 function logLaunch(request: LaunchRequest, logger: HostLogger): void {
@@ -340,7 +345,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   let settingsWindow: SettingsWindow | null = null;
   let statisticsWindow: StatisticsWindow | null = null;
   /** The window's Tabs (tabWindow.ts), once the window is there. */
-  let tabWindow: TabWindow<WebContentsView, TabPage> | null = null;
+  let tabWindow: TabWindow<WebContentsView, TabPage, WelcomePage> | null = null;
   /** The window's page has said it listens, since it last started loading. */
   let windowListening = false;
   /** Version Information as the menu runs it on a Tab with a notice, which
@@ -364,13 +369,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     tabList().find((tab) => tab.content.view.webContents === contents) ?? null;
   /** The webview instance of the focused Tab: the menu's commands run there. */
   const focusedInstance = () => focusedTab()?.content.page.instance ?? null;
-  /** The focused Tab's id when it is a new tab with nothing under way in it:
+  /** The focused Tab when it is an empty new tab (`TabWindow.focusedEmptyNewTab`):
    *  what a repository opened from the menu or by a launch takes the place
    *  of (#501). */
-  const emptyFocusedNewTab = (): number | undefined => {
-    const tab = focusedTab();
-    return tab !== null && tab.content.newTab && !tab.content.page.busy() ? tab.id : undefined;
-  };
+  const emptyFocusedNewTab = () => tabWindow?.focusedEmptyNewTab() ?? null;
   /** The window, while it is there to draw in. */
   const liveWindow = () => (win !== null && !win.isDestroyed() ? win : null);
 
@@ -406,12 +408,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       () => {
         if (tabWindow === null || tabWindow.tabs.disposed()) return;
         const { tab, cancelled } = tabWindow.askInEmptyNewTab();
-        const welcome = tab.content.page.welcome;
-        if (welcome) {
-          void run(welcome).then((ran) => {
-            if (!ran) cancelled();
-          });
-        }
+        void run(tab.content.page.welcome).then((ran) => {
+          if (!ran) cancelled();
+        });
       };
     return {
       openSettings: () => settingsWindow?.open(),
@@ -424,7 +423,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       showStatistics: () => {
         const tab = focusedTab();
         const commands = tab?.content.page.instance?.commands;
-        if (!tab || tab.content.newTab || !commands) return;
+        if (!tab || !isRepoTab(tab) || !commands) return;
         const { worktree } = tab.content;
         void commands.statistics().then((figures) => {
           if (figures !== undefined) statisticsWindow?.show(figures, worktree);
@@ -468,7 +467,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     const focused = focusedTab();
     const template = appMenuTemplate(shared.l10n, menuCommands, process.platform, {
       // A new tab's Welcome page, as `null` (#501).
-      focus: menuFocus(focused === null || focused.content.newTab ? null : focused.content.page),
+      focus: menuFocus(focused === null || !isRepoTab(focused) ? null : focused.content.page),
       // Open Recent's entries: the Welcome page's list, as it stands.
       recentRepos: recent?.list().map((entry) => entry.path) ?? [],
       sideViewsShown: shared.sideViewLayout.get().shown,
@@ -519,19 +518,20 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
               // standalone worktree Tab's is its folder's name, and its
               // tooltip names its repository too (#516). A new tab says
               // what it is (#501).
-              ({ content }) =>
-                content.newTab
-                  ? newTab
-                  : (!content.standalone && repos[content.worktree]?.customName) ||
-                    path.basename(content.worktree),
+              (tab) =>
+                isRepoTab(tab)
+                  ? (!tab.content.standalone && repos[tab.content.worktree]?.customName) ||
+                    path.basename(tab.content.worktree)
+                  : newTab,
               (tab) => tab.content.page.asking,
-              ({ content }) =>
-                content.newTab
-                  ? newTab
-                  : content.standalone
-                    ? l10n.t("desktop.tab.worktreeTooltip", content.worktree, content.repository)
-                    : content.worktree,
-              (tab) => tab.content.standalone
+              (tab) => {
+                if (!isRepoTab(tab)) return newTab;
+                const { content } = tab;
+                return content.standalone
+                  ? l10n.t("desktop.tab.worktreeTooltip", content.worktree, content.repository)
+                  : content.worktree;
+              },
+              (tab) => isRepoTab(tab) && tab.content.standalone
             ),
       strings: {
         closeTab: l10n.t("desktop.tab.close"),
@@ -546,7 +546,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
    *  says of each folder is what was last found (`RecentRepos.check`), never
    *  looked at here. */
   const refreshWelcomePages = () => {
-    for (const tab of tabList()) tab.content.page.welcome?.refresh();
+    for (const tab of tabList()) if (isNewTab(tab)) tab.content.page.welcome.refresh();
   };
 
   /** Put the Tabs' views where `layoutTabViews` says, and the keyboard in the
@@ -587,7 +587,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   /** Look at the recent list's folders again, while a new tab in front shows
    *  it: what is found comes back through `refreshWelcomePages`. */
   const checkRecentWhileShown = () => {
-    if (focusedTab()?.content.newTab) recent?.check();
+    const focused = focusedTab();
+    if (focused !== null && isNewTab(focused)) recent?.check();
   };
 
   /** New Tab (#502): the strip's + button, the menu's entry and its
@@ -617,9 +618,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       logger.log(`launch: cannot open ${target.unusable}, not a Git repository`);
       const notice = cannotOpenNotice(host, target.unusable);
       const front = emptyFocusedNewTab();
-      const welcome = tabList().find((tab) => tab.id === front)?.content.page.welcome;
-      if (welcome) {
-        welcome.setNotice(notice);
+      if (front !== null) {
+        front.content.page.welcome.setNotice(notice);
       } else {
         void dialogsFor(owner).showMessageBox({
           type: "error",
@@ -630,7 +630,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       return;
     }
     logger.log(`launch: opening ${tabWindow.resolve(target.repo)}`);
-    openInTab(target.repo, emptyFocusedNewTab());
+    openInTab(target.repo, emptyFocusedNewTab()?.id);
   };
 
   /** Show `repo`, a working tree as git spells it, in the Tab of its
@@ -666,7 +666,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   /** Take `repo` off the recent list — unless a Tab has it open: the Tab's
    *  graph is shown its repository from the known set (graphInstance.ts). */
   const forgetRecent = (repo: string) => {
-    if (tabList().some((tab) => tab.content.repository === repo)) {
+    if (tabList().some((tab) => isRepoTab(tab) && tab.content.repository === repo)) {
       logger.log(`recent: ${repo} is open in a Tab, kept on the list`);
       return;
     }
@@ -931,7 +931,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
 
     // Removing a worktree (#510): one at a time in the window, asked in the
     // Tab that asked, its Tabs letting go of the worktree first.
-    const worktreeRemover = createWorktreeRemover<WebContentsView, TabPage>({
+    const worktreeRemover = createWorktreeRemover<WebContentsView, TabPage, WelcomePage>({
       window: () => tabWindow,
       removal: createWorktreeRemoval({
         l10n: host.l10n,
@@ -946,6 +946,29 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       logger
     });
 
+    /** Open Folder, Open Recent and Initialize Repository, asked with
+     *  `prompts`, each open asked as `ask` asks it: a new tab's own
+     *  (`WelcomeTab.opening`) and the menu's alike. Open Folder on a folder in
+     *  no repository offers to make one there: a failed `git init` is said in
+     *  a box over the window (`Prompts.showError` is a system dialog either
+     *  way). */
+    const repoOpening = (prompts: DesktopPrompts, ask: () => AskedRepoOpen): RepoOpening => {
+      const repoInit = createRepoInitCommand({
+        prompts,
+        l10n: host.l10n,
+        gitClientFor: createRepoGitClients({ gitPath: host.gitPath }).gitClientFor
+      });
+      return createRepoOpening({
+        dialogs: dialogsFor(owner),
+        l10n: host.l10n,
+        logger,
+        check: (folder) => repoToOpen(folder, desktopGitPath()),
+        initRepo: (folder) => repoInit.initRepo(folder),
+        ask,
+        resolve: (repo) => tabWindow?.resolve(repo) ?? repo
+      });
+    };
+
     /** A graph on `repo` in `view`, its Current repository kept in `state`;
      *  a standalone worktree Tab's when `standalone` (#516). */
     const graphPage = (
@@ -956,17 +979,26 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     ): TabPage => {
       /** Switch the Tab whose view this is to `worktree` (#506): after the
        *  request that asked has been answered, since it disposes of this
-       *  page. Settles on whether the Tab switched. */
+       *  page. Settles on whether the Tab switched; why it did not is said
+       *  in the log (`TabSwitch`). */
       const switchWorktree = (worktree: string): Promise<boolean> => {
         const tab = tabOf(view.webContents);
         const window = tabWindow;
         if (tab === null || window === null) return Promise.resolve(false);
         return new Promise<boolean>((resolve) => {
           setTimeout(() => {
-            window.switchWorktree(tab.id, window.resolve(worktree)).then(resolve, (e: unknown) => {
-              logger.logError(`tabs: switching to ${worktree} failed: ${String(e)}`);
-              resolve(false);
-            });
+            window.switchWorktree(tab.id, window.resolve(worktree)).then(
+              (result) => {
+                if (result !== "switched") {
+                  logger.log(`tabs: not switched to ${worktree}: ${result}`);
+                }
+                resolve(result === "switched");
+              },
+              (e: unknown) => {
+                logger.logError(`tabs: switching to ${worktree} failed: ${String(e)}`);
+                resolve(false);
+              }
+            );
           }, 0);
         });
       };
@@ -990,7 +1022,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       const openInNewTab = async (worktree: string): Promise<void> => {
         const tab = tabOf(view.webContents);
         const window = tabWindow;
-        if (tab === null || tab.content.newTab || window === null) return;
+        if (tab === null || !isRepoTab(tab) || window === null) return;
         await window
           .openStandalone(window.resolve(worktree), tab.content.repository)
           .catch((e: unknown) =>
@@ -1000,23 +1032,32 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       /** Whether a Tab other than this view's shows `worktree` (#516). */
       const shownElsewhere = (worktree: string): boolean => {
         const shown = tabWindow?.resolve(worktree) ?? worktree;
-        return tabList().some((tab) => tab.content.view !== view && tab.content.worktree === shown);
+        return tabList().some(
+          (tab) => tab.content.view !== view && isRepoTab(tab) && tab.content.worktree === shown
+        );
       };
       const instance = createGraphInstance(host, {
         repo,
-        switchWorktree,
-        standalone,
-        openInNewTab,
-        shownElsewhere,
-        // Removed from the Tab whose view this is (#510).
-        removeWorktree: async (worktree, main, signal) => {
-          const tab = tabOf(view.webContents);
-          if (tab !== null) await worktreeRemover.remove(tab.id, worktree, main, signal);
-        },
-        worktreeAsking: (worktree) => {
-          const shown = tabWindow?.resolve(worktree) ?? worktree;
-          return tabList().some((tab) => tab.content.worktree === shown && tab.content.page.asking);
-        },
+        // None in a standalone worktree Tab, which shows its own alone (#516).
+        tabWorktrees: standalone
+          ? null
+          : {
+              switchTo: switchWorktree,
+              openInNewTab,
+              shownElsewhere,
+              // Removed from the Tab whose view this is (#510).
+              remove: async (worktree, main, signal) => {
+                const tab = tabOf(view.webContents);
+                if (tab !== null) await worktreeRemover.remove(tab.id, worktree, main, signal);
+              },
+              asking: (worktree) => {
+                const shown = tabWindow?.resolve(worktree) ?? worktree;
+                return tabList().some(
+                  (tab) =>
+                    isRepoTab(tab) && tab.content.worktree === shown && tab.content.page.asking
+                );
+              }
+            },
         channel,
         prompts,
         postSideView: post,
@@ -1081,7 +1122,6 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
           prompts.pageLoading();
         },
         asking: false,
-        welcome: null,
         // A git out on the network, or a prompt of its waiting (#506).
         busy: () => instance.busy() || page.asking,
         dispose: () => {
@@ -1101,7 +1141,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
      *  Clone Repository, whose progress and credentials are asked here
      *  whichever Tab is in front, the strip marking this one asking (#461).
      *  What is opened from it takes this new tab's place. */
-    const welcomePage = (view: WebContentsView): TabPage => {
+    const welcomePage = (view: WebContentsView): WelcomePage => {
       const send = sendTo(view.webContents);
       /** The page has said it listens, since it last started loading. */
       let listening = false;
@@ -1117,28 +1157,12 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
           postWindowState();
         }
       });
-      const gitClients = createRepoGitClients({ gitPath: host.gitPath });
       /** Open `repo` in this new tab's place — or, open in a Tab already,
        *  focus that one and close this (tabWindow.ts). */
       const openHere = (repo: string) => openInTab(repo, tabOf(view.webContents)?.id);
-      /** An open asked from this new tab, before what it opens is known. */
-      const askHere = () => askOpen(tabOf(view.webContents)?.id);
-      // A failed `git init` is said in a box over the window
-      // (`Prompts.showError` is a system dialog either way).
-      const repoInit = createRepoInitCommand({
-        prompts,
-        l10n: host.l10n,
-        gitClientFor: gitClients.gitClientFor
-      });
-      const opening = createRepoOpening({
-        dialogs: dialogsFor(owner),
-        l10n: host.l10n,
-        logger,
-        check: (folder) => repoToOpen(folder, desktopGitPath()),
-        initRepo: (folder) => repoInit.initRepo(folder),
-        ask: askHere,
-        resolve: (repo) => tabWindow?.resolve(repo) ?? repo
-      });
+      /** Its Open Folder, Initialize Repository and recent list: asked from
+       *  this new tab, what they open known later. */
+      const opening = repoOpening(prompts, () => askOpen(tabOf(view.webContents)?.id));
       /** Show what it says now, once it listens. */
       const show = () => {
         const welcome = welcomeContent();
@@ -1203,7 +1227,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
             break;
         }
       };
-      const page: TabPage = {
+      const page: WelcomePage = {
         graph: false,
         page: () => ({ welcome: true }),
         instance: null,
@@ -1242,7 +1266,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       return page;
     };
 
-    tabWindow = createTabWindow<WebContentsView, TabPage>({
+    tabWindow = createTabWindow<WebContentsView, TabPage, WelcomePage>({
       tabStates: host.tabStates,
       repoSource: host.repoSource,
       logger,
@@ -1251,7 +1275,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       // new tab's clone cancelled, and the folder it made deleted.
       confirmLeave: async (tab, worktree) => {
         const clone =
-          worktree === null ? (tab.content.page.welcome?.cloning.cloneRunning() ?? null) : null;
+          worktree === null && isNewTab(tab)
+            ? tab.content.page.welcome.cloning.cloneRunning()
+            : null;
         const { response } = await dialogsFor(owner).showMessageBox({
           type: "warning",
           ...leaveQuestion(host.l10n, worktree, clone),
@@ -1293,7 +1319,6 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
             logger.log(`webview: "${String(message?.command)}" reached a page with no graph`),
           pageLoading: () => {},
           asking: false,
-          welcome: null,
           busy: () => false,
           dispose: () => {}
         };
@@ -1339,25 +1364,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       }
     });
     // The menu's Open Folder and Open Recent: what they open takes the place
-    // of an empty new tab in front (#501). Open Folder on a folder in no
-    // repository offers to make one there: a failed `git init` is said in a
-    // box over the window (`Prompts.showError` is a system dialog either way).
-    const menuInit = createRepoInitCommand({
-      prompts: dialogsOnly(),
-      l10n: host.l10n,
-      gitClientFor: createRepoGitClients({ gitPath: host.gitPath }).gitClientFor
-    });
-    menuOpening = createRepoOpening({
-      dialogs: dialogsFor(owner),
-      l10n: host.l10n,
-      logger,
-      check: (folder) => repoToOpen(folder, desktopGitPath()),
-      initRepo: (folder) => menuInit.initRepo(folder),
-      // The empty new tab in front when the command is clicked, not once its
-      // folder is checked: one the user opens meanwhile is theirs (#502).
-      ask: () => askOpen(emptyFocusedNewTab()),
-      resolve: (repo) => tabWindow?.resolve(repo) ?? repo
-    });
+    // of an empty new tab in front (#501) — the one in front when the command
+    // is clicked, not once its folder is checked: one the user opens
+    // meanwhile is theirs (#502). Asked with no page: in system dialogs.
+    menuOpening = repoOpening(dialogsOnly(), () => askOpen(emptyFocusedNewTab()?.id));
 
     // The window's page starting to load, the first time or again (a reload):
     // until it says it listens, nothing is sent into it.

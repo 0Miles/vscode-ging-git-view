@@ -203,16 +203,18 @@ function setUp() {
     const removed: { worktree: string; main: string; signal: AbortSignal }[] = [];
     const instance = createGraphInstance(shared, {
       repo,
-      switchWorktree: async (target) => {
-        switched.push(target);
-        return switches;
-      },
-      standalone,
-      openInNewTab: async (target) => void openedInNewTab.push(target),
-      shownElsewhere: (target) => elsewhere.has(target),
-      removeWorktree: async (worktree, main, signal) =>
-        void removed.push({ worktree, main, signal }),
-      worktreeAsking: () => false,
+      tabWorktrees: standalone
+        ? null
+        : {
+            switchTo: async (target) => {
+              switched.push(target);
+              return switches;
+            },
+            openInNewTab: async (target) => void openedInNewTab.push(target),
+            shownElsewhere: (target) => elsewhere.has(target),
+            remove: async (worktree, main, signal) => void removed.push({ worktree, main, signal }),
+            asking: () => false
+          },
       channel: page.webview,
       prompts: ports.prompts,
       postSideView: (message) => {

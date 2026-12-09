@@ -21,16 +21,16 @@ import { isRepoTab, type TabContent, type TabPageLike, type TabWindow } from "./
 
 type Prompting = WorktreeRemovalRequest["prompts"];
 
-export type WorktreeRemoverDeps<V, P extends TabPageLike> = {
+export type WorktreeRemoverDeps<V, P extends TabPageLike, W extends TabPageLike = P> = {
   /** The window's Tabs; null once the window is gone. */
-  window(): TabWindow<V, P> | null;
+  window(): TabWindow<V, P, W> | null;
   removal: Pick<WorktreeRemoval, "remove">;
   /** Where `tab` asks now: its page's prompts; null for a page with none. */
-  promptsOf(tab: Tab<TabContent<V, P>>): Prompting | null;
+  promptsOf(tab: Tab<TabContent<V, P, W>>): Prompting | null;
   /** Whether a prompt of `tab`'s waits for an answer. */
-  asking(tab: Tab<TabContent<V, P>>): boolean;
+  asking(tab: Tab<TabContent<V, P, W>>): boolean;
   /** `tab`'s graph and side views read the repository again. */
-  refresh(tab: Tab<TabContent<V, P>>): void;
+  refresh(tab: Tab<TabContent<V, P, W>>): void;
   /** Show `folder` in the system's file manager. */
   reveal(folder: string): void;
   l10n: L10n;
@@ -55,8 +55,8 @@ export type WorktreeRemover = {
   ): Promise<WorktreeRemovalOutcome | null>;
 };
 
-export function createWorktreeRemover<V, P extends TabPageLike>(
-  deps: WorktreeRemoverDeps<V, P>
+export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPageLike = P>(
+  deps: WorktreeRemoverDeps<V, P, W>
 ): WorktreeRemover {
   return {
     async remove(id, listed, main, signal) {
@@ -99,10 +99,7 @@ export function createWorktreeRemover<V, P extends TabPageLike>(
        *  nothing is removed — said in the Tab that asked. */
       const mainHeldElsewhere = () => {
         const shownMain = window.resolve(main);
-        if (
-          !current ||
-          !window.tabs.list().some((t) => t !== tab && t.content.worktree === shownMain)
-        ) {
+        if (!current || !repoTabs().some((t) => t !== tab && t.content.worktree === shownMain)) {
           return false;
         }
         deps.logger.log(`worktree.remove: ${shownMain} is shown in another Tab, ${worktree} kept`);
@@ -121,7 +118,10 @@ export function createWorktreeRemover<V, P extends TabPageLike>(
         release: async () => {
           // Opened there while the user was asked.
           if (mainHeldElsewhere()) return false;
-          if (current && !(await window.switchWorktree(tab.id, window.resolve(main)))) {
+          if (
+            current &&
+            (await window.switchWorktree(tab.id, window.resolve(main))) !== "switched"
+          ) {
             deps.logger.log(
               `worktree.remove: the Tab on ${worktree} stayed there, nothing removed`
             );
