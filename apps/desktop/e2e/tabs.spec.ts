@@ -11,7 +11,7 @@ import { TAB_STRIP_HEIGHT } from "@ging/webview/desktop/window/protocol";
 
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, ELECTRON, launchApp } from "./launch";
-import { answerMessageBoxes, clickMenu, menuEnabled } from "./mainProcess";
+import { answerMessageBoxes, clickMenu, menuEnabled, pressAsKeyboard } from "./mainProcess";
 import {
   expectOnlyNewTab,
   firstGraphDrawn,
@@ -136,6 +136,51 @@ test("two repositories open in two Tabs, and opening the first again focuses its
 
   const logged = await closeAndReadLog();
   expect(logged).not.toContain("ERROR:");
+});
+
+test("Ctrl+Tab and Ctrl+PageDown go to the next Tab, Ctrl+Shift+Tab and Ctrl+PageUp to the previous, a new tab among them, round the ends, from a Tab's page or the strip (ruling 598-1)", async () => {
+  const [first, second] = [fixtureRepo(), fixtureRepo()];
+  const electronApp = await launch("--repo", first.path);
+  await focusedTabPage(electronApp);
+  await launchAgain("--repo", second.path);
+  const window = await windowPage(electronApp);
+  await focusedTabPage(electronApp, 2);
+  await window.getByRole("button", { name: "New Tab" }).click();
+  const fresh = await focusedNewTabPage(electronApp, 3);
+  const [one, two, three] = (await stripTabs(window)).map(({ id }) => id);
+  /** The strip, once the Tab `id` is the one in front. */
+  const inFront = (id: number) =>
+    expect.poll(async () => (await stripTabs(window)).find(({ focused }) => focused)?.id).toBe(id);
+
+  const press = (page: Page, key: string, ...modifiers: ("control" | "shift" | "meta")[]) =>
+    pressAsKeyboard(electronApp, page, key, modifiers);
+
+  // Control on macOS too, as everywhere: on a new tab's page, from the last
+  // Tab round to the first.
+  await press(fresh, "Tab", "control");
+  await inFront(one);
+  // On a graph's page, which takes PageDown for itself.
+  await press(await tabPage(electronApp, one), "PageDown", "control");
+  await inFront(two);
+  // On the strip, back, and from the first round to the last.
+  await press(window, "Tab", "control", "shift");
+  await inFront(one);
+  await press(window, "PageUp", "control");
+  await inFront(three);
+  // Command is not Control, nor is Tab alone.
+  await press(fresh, "Tab", "meta");
+  await press(fresh, "PageDown", "meta");
+  await press(fresh, "Tab");
+  // None of them moved it: the next press is the one that does.
+  await press(fresh, "Tab", "control");
+  await inFront(one);
+
+  // The Window menu's entries, as Ctrl+PageDown and Ctrl+PageUp press them.
+  expect(await clickMenu(electronApp, "ging.nextTab")).toBe(true);
+  await inFront(two);
+  expect(await clickMenu(electronApp, "ging.previousTab")).toBe(true);
+  await inFront(one);
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
 
 test("the Tabs come back after a restart, in order, the focused one in front", async () => {

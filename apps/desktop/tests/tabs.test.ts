@@ -79,6 +79,42 @@ describe("the desktop host's Tabs", () => {
     expect(disposed).toEqual(["/b", "/c"]);
   });
 
+  it("focus the next or the previous Tab in the strip's order, new tabs included, round from one end to the other (#626)", () => {
+    const { tabs, open } = setUp();
+    const a = open("/a").tab;
+    const fresh = tabs.openNew();
+    const b = open("/b").tab;
+    const front = () => tabs.focused()?.id;
+
+    // Forward from the last: round to the first.
+    tabs.focusBeside(1);
+    expect(front()).toBe(a.id);
+    tabs.focusBeside(1);
+    expect(front()).toBe(fresh.id);
+    tabs.focusBeside(1);
+    expect(front()).toBe(b.id);
+    // Back from the first: round to the last.
+    tabs.focus(a.id);
+    tabs.focusBeside(-1);
+    expect(front()).toBe(b.id);
+    tabs.focusBeside(-1);
+    expect(front()).toBe(fresh.id);
+  });
+
+  it("change nothing on the next or previous Tab with one Tab, or none (#626)", () => {
+    const { tabs, open, changes } = setUp();
+    tabs.focusBeside(1);
+    expect(tabs.focused()).toBeNull();
+    const only = open("/a").tab;
+    const before = changes();
+
+    tabs.focusBeside(1);
+    tabs.focusBeside(-1);
+
+    expect(tabs.focused()).toBe(only);
+    expect(changes()).toBe(before);
+  });
+
   it("leave the focus where it is when another Tab closes", () => {
     const { tabs, open } = setUp();
     const a = open("/a").tab;

@@ -31,6 +31,27 @@ export function clickMenu(electronApp: ElectronApplication, id: string): Promise
   }, id);
 }
 
+/** Press `key` — Electron's key code — with `modifiers` in the page `page`,
+ *  as the system's keyboard would: through the main process
+ *  (`WebContents.sendInputEvent`), whose `before-input-event` sees it before
+ *  the page does. Playwright's own presses reach the page over CDP, past it. */
+export function pressAsKeyboard(
+  electronApp: ElectronApplication,
+  page: Page,
+  key: string,
+  modifiers: ("control" | "shift" | "meta" | "alt")[] = []
+): Promise<void> {
+  return electronApp.evaluate(
+    ({ webContents }, [url, keyCode, held]) => {
+      const contents = webContents.getAllWebContents().find((c) => c.getURL() === url);
+      if (contents === undefined) throw new Error(`no page at ${url}`);
+      contents.sendInputEvent({ type: "keyDown", keyCode, modifiers: held });
+      contents.sendInputEvent({ type: "keyUp", keyCode, modifiers: held });
+    },
+    [page.url(), key, modifiers] as const
+  );
+}
+
 /** The folder dialog answered with `folder` from now on, each time it is
  *  asked; what it was asked with is kept, for `folderDialogs` to read. */
 export async function answerFolderDialog(

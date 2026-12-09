@@ -14,7 +14,7 @@ import {
 import { gitClientFactory } from "@ging/core/backend/gitClient";
 import { unmergedFiles } from "@ging/core/backend/queries/unmergedFiles";
 
-import { git, makeRepo, makeTempDir, rmrf } from "@ging/core/tests/helpers";
+import { git, makeMergeConflict, makeTempDir, rmrf } from "@ging/core/tests/helpers";
 
 // `git mergetool` run headless, as the desktop host runs it (#410): real git,
 // and a "tool" that is only a command in the repository's config — never a
@@ -41,21 +41,8 @@ function isolatedEnv(): NodeJS.ProcessEnv {
 /** A repository whose merge of `side` stopped on a conflict in each of
  *  `files`: "main" on one side, "side" on the other. */
 function conflicted(...files: string[]): string {
-  const r = makeRepo();
+  const r = makeMergeConflict(files);
   cleanUp.push(r);
-  const write = (text: string) => {
-    for (const file of files) fs.writeFileSync(path.join(r, file), `${text}\n`);
-  };
-  write("base");
-  git(["add", "."], r);
-  git(["commit", "-qm", "base"], r);
-  git(["checkout", "-q", "-b", "side"], r);
-  write("side");
-  git(["commit", "-qam", "side"], r);
-  git(["checkout", "-q", "main"], r);
-  write("main");
-  git(["commit", "-qam", "main"], r);
-  expect(cp.spawnSync("git", ["merge", "side"], { cwd: r }).status).not.toBe(0);
   return r;
 }
 
