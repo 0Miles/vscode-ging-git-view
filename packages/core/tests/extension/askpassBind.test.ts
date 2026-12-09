@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import type * as http from "node:http";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -142,5 +143,47 @@ describe.skipIf(!unix)("an askpass server whose bind fails", () => {
     expect(logged).toEqual([]);
     expect(manager.getEnv().SSH_ASKPASS).toBe(path.join(helpers, "askpass.sh"));
     expect(manager.getEnv().NEO_GIT_GRAPH_ASKPASS_HANDLE).toBe(handle);
+  });
+});
+
+// `ready` settles once the bind has an outcome, and never rejects: whoever
+// hands `getEnv()` to git waits for it, so the fallback reaches git too (#571).
+describe.skipIf(!unix)("an askpass manager's ready", () => {
+  const fallback = { GIT_ASKPASS: path.join(helpers, "askpass-empty.sh") };
+
+  it("settles with only the no-op helper once another server holds the handle's path", async () => {
+    const dir = runtimeDir(() => {});
+    const handle = path.join(dir, "ging-askpass-pinned.sock");
+    const other = net.createServer();
+    await new Promise<void>((resolve) => other.listen(handle, resolve));
+    onTestFinished(() => new Promise<void>((resolve) => other.close(() => resolve())));
+
+    manager = new AskpassManager(prompts, helpers, { env: { XDG_RUNTIME_DIR: dir } });
+    await expect(manager.ready).resolves.toBeUndefined();
+    expect(manager.getEnv()).toEqual(fallback);
+  });
+
+  it.each([
+    { code: "EADDRINUSE", arrange: (_dir: string, handle: string) => fs.writeFileSync(handle, "") },
+    ...(root ? [] : [{ code: "EACCES", arrange: (dir: string) => fs.chmodSync(dir, 0o500) }])
+  ])("settles with only the no-op helper once $code is known", async ({ code, arrange }) => {
+    const dir = runtimeDir(arrange);
+    const logged: string[] = [];
+    manager = new AskpassManager(prompts, helpers, {
+      env: { XDG_RUNTIME_DIR: dir },
+      logger: { log: (line) => logged.push(line) }
+    });
+    await expect(manager.ready).resolves.toBeUndefined();
+    expect(logged).toEqual([expect.stringContaining(code)]);
+    expect(manager.getEnv()).toEqual(fallback);
+  });
+
+  it("settles with the handle once the bind has succeeded", async () => {
+    const dir = runtimeDir(() => {});
+    manager = new AskpassManager(prompts, helpers, { env: { XDG_RUNTIME_DIR: dir } });
+    await expect(manager.ready).resolves.toBeUndefined();
+    const env = manager.getEnv();
+    expect(env.GIT_ASKPASS).toBe(path.join(helpers, "askpass.sh"));
+    expect(env.NEO_GIT_GRAPH_ASKPASS_HANDLE).toBe(path.join(dir, "ging-askpass-pinned.sock"));
   });
 });

@@ -135,6 +135,12 @@ export class AskpassManager {
   private readonly routes = new Map<string, AskpassPrompts>();
   private readonly logger: Pick<HostLogger, "log"> | undefined;
   private readonly env: NodeJS.ProcessEnv;
+  /** Settles once the bind has an outcome — the server listening, or the
+   *  fallback in place — and never rejects. Whoever fixes `getEnv()` into a
+   *  git client waits for it, or a failed bind's fallback never reaches that
+   *  git (#571). */
+  public readonly ready: Promise<void>;
+  private readonly settle: () => void;
 
   constructor(
     private readonly prompts: AskpassPrompts,
@@ -146,12 +152,16 @@ export class AskpassManager {
     this.env = options.env ?? process.env;
     this.ipcHandlePath = getIPCHandlePath(getNonce(), this.env);
     this.server = http.createServer((req, res) => this.onRequest(req, res));
+    let settle!: () => void;
+    this.ready = new Promise<void>((resolve) => (settle = resolve));
+    this.settle = settle;
     const failed = (err: NodeJS.ErrnoException) => {
       if (this.bound || !this.enabled) return;
       this.enabled = false;
       this.logger?.log(
         `Askpass server could not start (${err.code ?? err.message}): git and ssh ask on their own`
       );
+      settle();
     };
     // A bind that fails (EADDRINUSE, EACCES, …) is not thrown by `listen`: it
     // comes later, as this event (#532).
@@ -159,6 +169,7 @@ export class AskpassManager {
     try {
       this.server.listen(this.ipcHandlePath, () => {
         this.bound = true;
+        settle();
       });
     } catch (err) {
       failed(err as NodeJS.ErrnoException);
@@ -168,6 +179,8 @@ export class AskpassManager {
   }
 
   public dispose() {
+    // A bind closed before its outcome has none to wait for.
+    this.settle();
     // A socket file the server never bound is someone else's. `listening`
     // covers a bind whose callback has not run yet.
     const own = this.bound || this.server.listening;
