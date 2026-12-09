@@ -335,4 +335,9 @@ test("the Tab in front is brought back whole as the strip narrows or a Tab befor
   await hostSays(page, windowState(tabs({ 16: long, 20: long })));
   await twoFrames(page);
   expect(await list.evaluate((el) => el.scrollLeft)).toBe(0);
+  // Nor does a Tab before it growing narrower: the front Tab moves left,
+  // toward where the user wheeled, and is no more cut than it was.
+  await hostSays(page, windowState(tabs({ 16: "b", 20: long })));
+  await twoFrames(page);
+  expect(await list.evaluate((el) => el.scrollLeft)).toBe(0);
 });

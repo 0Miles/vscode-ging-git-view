@@ -145,27 +145,46 @@ function scrollIntoStrip(strip: HTMLElement, entry: HTMLElement): void {
 }
 
 /** Keep the strip's entry in front in view (#500): shown whenever another
- *  comes to the front or it moves along the strip — by a Tab opened or closed
- *  before it, or one before it grown wider — or grows wider itself, and
- *  whenever the strip's width changes, the window narrowed or zoomed (#626).
- *  Not on every drawing nor every resize: the strip comes again whenever a
- *  Tab's title or asking changes, and the user may have wheeled it elsewhere,
- *  where it stays while none of these change. */
+ *  comes to the front or it moves along the strip by a Tab opened or closed
+ *  before it, and whenever it is pushed right — by a Tab before it grown
+ *  wider — or grows or shrinks itself, or the strip's width changes, the
+ *  window narrowed or zoomed (#626). Not on every drawing nor every resize:
+ *  the strip comes again whenever a Tab's title or asking changes, and the
+ *  user may have wheeled it elsewhere, where it stays while none of these
+ *  change — a Tab before it grown narrower, which only moves it left, among
+ *  them. */
 function frontKeeper(strip: HTMLElement): () => void {
-  let shown: { entry: HTMLElement; index: number; place: string } | null = null;
+  let shown: {
+    entry: HTMLElement;
+    index: number;
+    left: number;
+    width: number;
+    stripWidth: number;
+  } | null = null;
   return () => {
     const entry = strip.querySelector<HTMLElement>(".tab.focused");
     if (entry === null) {
       shown = null;
       return;
     }
-    const index = Array.prototype.indexOf.call(strip.children, entry);
     // Offsets do not count the list's scrolling: the user's wheeling moves
     // none of these.
-    const place = `${entry.offsetLeft} ${entry.offsetWidth} ${strip.clientWidth}`;
-    if (entry === shown?.entry && index === shown.index && place === shown.place) return;
-    shown = { entry, index, place };
-    scrollIntoStrip(strip, entry);
+    const now = {
+      entry,
+      index: Array.prototype.indexOf.call(strip.children, entry),
+      left: entry.offsetLeft,
+      width: entry.offsetWidth,
+      stripWidth: strip.clientWidth
+    };
+    const moved =
+      shown === null ||
+      now.entry !== shown.entry ||
+      now.index !== shown.index ||
+      now.left > shown.left ||
+      now.width !== shown.width ||
+      now.stripWidth !== shown.stripWidth;
+    shown = now;
+    if (moved) scrollIntoStrip(strip, entry);
   };
 }
 
