@@ -11,7 +11,7 @@ import { createRunRepoMutation } from "@ging/core/extension/repoMutation";
 import {
   fakePorts,
   git,
-  makeRepo,
+  makeMergeConflict,
   makeTempDir,
   recordingRunRepoMutation,
   rmrf
@@ -30,22 +30,9 @@ afterEach(() => {
 /** A merge of `side` stopped on a conflict in each of `files`, with no
  *  system or global git config: no merge tool but the repository's own. */
 function setUp(...files: string[]) {
-  const repo = makeRepo();
+  const repo = makeMergeConflict(files);
   const home = makeTempDir("ngg-home-");
   cleanUp.push(repo, home);
-  const write = (text: string) => {
-    for (const file of files) fs.writeFileSync(path.join(repo, file), `${text}\n`);
-  };
-  write("base");
-  git(["add", "."], repo);
-  git(["commit", "-qm", "base"], repo);
-  git(["checkout", "-q", "-b", "side"], repo);
-  write("side");
-  git(["commit", "-qam", "side"], repo);
-  git(["checkout", "-q", "main"], repo);
-  write("main");
-  git(["commit", "-qam", "main"], repo);
-  expect(cp.spawnSync("git", ["merge", "side"], { cwd: repo }).status).not.toBe(0);
 
   const gitEnv = {
     GIT_CONFIG_NOSYSTEM: "1",
