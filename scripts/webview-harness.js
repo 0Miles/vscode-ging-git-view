@@ -24,9 +24,13 @@
  * out/webview-harness/desktop-window/, and --page=welcome a new tab's page
  * (#501), the Welcome page, to out/webview-harness/desktop-welcome/.
  *
+ * --out=<folder> writes the page's folder (<entry>/, desktop-<page>/) under
+ * that folder instead of out/webview-harness/, the one the webview E2E builds
+ * and loads; the suites that check the pages build theirs elsewhere (#603).
+ *
  * Usage:
  *   pnpm run compile                                  # for --entry=vscode
- *   node scripts/webview-harness.js [--entry=desktop [--page=settings|window|welcome]]
+ *   node scripts/webview-harness.js [--entry=desktop [--page=settings|window|welcome]] [--out=<folder>]
  *                                                     # writes out/webview-harness/<entry>/
  *   (cd out/webview-harness/vscode && python3 -m http.server 8771)
  *   open http://localhost:8771/                       # or file://, or drive with Playwright
@@ -46,7 +50,19 @@ const ROOT = path.resolve(__dirname, "..");
 const APP = path.join(ROOT, "apps", "vscode");
 const DESKTOP = path.join(ROOT, "apps", "desktop");
 const WEBVIEW = path.join(ROOT, "packages", "webview");
-const OUT = path.join(ROOT, "out", "webview-harness");
+
+const args = process.argv.slice(2);
+
+/** The value of the `--<name>=` flag, or undefined without one. */
+function flagValue(/** @type {string} */ name) {
+  const flag = args.find((a) => a.startsWith(`--${name}=`));
+  return flag === undefined ? undefined : flag.slice(`--${name}=`.length);
+}
+
+/** The folder the pages' folders go in: --out's, or the webview E2E's. */
+const outFlag = flagValue("out");
+const OUT =
+  outFlag === undefined ? path.join(ROOT, "out", "webview-harness") : path.resolve(outFlag);
 
 /** @typedef {"vscode" | "desktop"} HarnessEntry */
 
@@ -479,15 +495,12 @@ function isHarnessEntry(value) {
   return /** @type {readonly string[]} */ (ENTRIES).includes(value);
 }
 
-const args = process.argv.slice(2);
-const flag = args.find((a) => a.startsWith("--entry="));
-const entry = flag === undefined ? "vscode" : flag.slice("--entry=".length);
+const entry = flagValue("entry") ?? "vscode";
 if (!isHarnessEntry(entry)) {
   process.stderr.write(`Unknown --entry "${entry}"; expected one of: ${ENTRIES.join(", ")}.\n`);
   process.exit(1);
 }
-const pageFlag = args.find((a) => a.startsWith("--page="));
-const pageKind = pageFlag === undefined ? "graph" : pageFlag.slice("--page=".length);
+const pageKind = flagValue("page") ?? "graph";
 if (
   pageKind !== "graph" &&
   !(

@@ -1,4 +1,5 @@
-// Evaluate promises in parallel, with at most maxParallel running at any time
+// Evaluate promises in parallel, with at most maxParallel running at any time.
+// Rejects with the reason of the first promise to reject, as it was given.
 export function evalPromises<X, Y>(
   data: X[],
   maxParallel: number,
@@ -8,7 +9,7 @@ export function evalPromises<X, Y>(
     if (data.length === 1) {
       createPromise(data[0])
         .then((v) => resolve([v]))
-        .catch(() => reject());
+        .catch((reason: unknown) => reject(reason));
     } else if (data.length === 0) {
       resolve([]);
     } else {
@@ -28,8 +29,8 @@ export function evalPromises<X, Y>(
               else if (completed === data.length) resolve(results);
             }
           })
-          .catch(() => {
-            reject();
+          .catch((reason: unknown) => {
+            if (!rejected) reject(reason);
             rejected = true;
           });
       }

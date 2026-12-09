@@ -6,5 +6,8 @@ export default defineConfig({
   files: "tests/out/extension/apps/vscode/tests/extension/**/*.test.js",
   // The integration tests open the repo root as their workspace.
   workspaceFolder: "../..",
-  version: "stable"
+  // CI resolves the stable version once and sets it here, so the copy its
+  // cache restored or its download step fetched is the one run, with no
+  // lookup of the latest stable on the way (#603).
+  version: process.env.VSCODE_TEST_VERSION || "stable"
 });
