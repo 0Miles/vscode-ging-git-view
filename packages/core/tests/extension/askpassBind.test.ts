@@ -23,15 +23,15 @@ afterEach(() => {
 });
 
 /** A folder for the server's handle, set up by `arrange` to refuse the bind.
- *  Under /tmp: macOS's temp folder is long enough that the handle's path
- *  would be cut at 104 characters, and the bind made somewhere else. */
+ *  Under /tmp: a folder whose handle path does not fit in `sun_path` is
+ *  passed over for another, and the bind made somewhere else. */
 function runtimeDir(arrange: (dir: string, handle: string) => void): string {
   const dir = fs.mkdtempSync("/tmp/ging-bind-");
   onTestFinished(() => {
     fs.chmodSync(dir, 0o700);
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  arrange(dir, path.join(dir, "ging-git-view-askpass-pinned.sock"));
+  arrange(dir, path.join(dir, "ging-askpass-pinned.sock"));
   return dir;
 }
 
@@ -93,7 +93,7 @@ describe.skipIf(!unix)("an askpass server whose bind fails", () => {
   it("keeps handing out the helper once the bind has succeeded", async () => {
     const dir = runtimeDir(() => {});
     manager = new AskpassManager(prompts, helpers, { env: { XDG_RUNTIME_DIR: dir } });
-    const handle = path.join(dir, "ging-git-view-askpass-pinned.sock");
+    const handle = path.join(dir, "ging-askpass-pinned.sock");
     await expect.poll(() => fs.existsSync(handle)).toBe(true);
     expect(manager.getEnv().SSH_ASKPASS).toBe(path.join(helpers, "askpass.sh"));
     expect(manager.getEnv().NEO_GIT_GRAPH_ASKPASS_HANDLE).toBe(handle);

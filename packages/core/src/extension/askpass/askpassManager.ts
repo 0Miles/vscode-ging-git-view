@@ -293,12 +293,30 @@ async function ask(prompts: AskpassPrompts, data: AskpassRequest): Promise<strin
   return answer || "";
 }
 
-function getIPCHandlePath(nonce: string, env: NodeJS.ProcessEnv): string {
-  if (process.platform === "win32") {
+/** The longest Unix socket path `listen` binds: `sun_path` holds 108 bytes on
+ *  Linux and 104 on macOS and the BSDs, the terminating NUL included. */
+export function maxSocketPathBytes(platform: NodeJS.Platform): number {
+  return platform === "linux" ? 107 : 103;
+}
+
+/** Where the server listens: a named pipe on Windows, otherwise a socket in
+ *  the first of XDG_RUNTIME_DIR, the temp folder and /tmp whose path fits in
+ *  `sun_path`. A path that does not fit fails `listen` with EINVAL, which
+ *  macOS's own temp folder (`/var/folders/…/T/`, ~48 bytes) once caused with
+ *  a longer name (#556). The nonce only keeps two servers apart: 16 of its
+ *  characters are enough. */
+export function getIPCHandlePath(
+  nonce: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  tmpdir: string = os.tmpdir()
+): string {
+  if (platform === "win32") {
     return "\\\\.\\pipe\\ging-git-view-askpass-" + nonce + "-sock";
-  } else if (env["XDG_RUNTIME_DIR"]) {
-    return path.join(env["XDG_RUNTIME_DIR"], "ging-git-view-askpass-" + nonce + ".sock");
-  } else {
-    return path.join(os.tmpdir(), "ging-git-view-askpass-" + nonce + ".sock");
   }
+  const name = "ging-askpass-" + nonce.slice(0, 16) + ".sock";
+  const dirs = [env["XDG_RUNTIME_DIR"], tmpdir, "/tmp"].filter((dir): dir is string => !!dir);
+  const paths = dirs.map((dir) => path.posix.join(dir, name));
+  const max = maxSocketPathBytes(platform);
+  return paths.find((p) => Buffer.byteLength(p) <= max) ?? paths[paths.length - 1];
 }
