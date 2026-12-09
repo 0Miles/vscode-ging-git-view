@@ -11,6 +11,7 @@ import { openDesktopStorage } from "@ging/desktop/ports/storage";
 import {
   createTabWindow,
   layoutTabViews,
+  leaveQuestion,
   type TabRepoIdentity,
   tabStripEntries
 } from "@ging/desktop/tabWindow";
@@ -72,9 +73,13 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
   const folders: string[] = [userData];
   /** Git cannot say which repository any folder is, while set. */
   let gitSilent = false;
-  /** What asking to leave a busy Tab answers, and what was asked. */
+  /** What asking to leave a busy Tab answers, and what was asked: the
+   *  worktree it would switch to, or `null` to close it (#589). */
   let leave = false;
-  const leaveAsked: string[] = [];
+  const leaveAsked: (string | null)[] = [];
+  /** Answers held until the test gives them (`holdLeave`), in order. */
+  let holding = false;
+  const heldAnswers: ((answer: boolean) => void)[] = [];
   onTestFinished(() => folders.forEach(rmrf));
   /** A folder that is there, as a repository's top would be. */
   const folder = () => {
@@ -99,9 +104,10 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
         logError: (line) => logged.push(`ERROR ${line}`)
       },
       identify: (target) => (gitSilent ? Promise.resolve(null) : identify(target)),
-      confirmLeave: async (_tab, target) => {
+      confirmLeave: (_tab, target) => {
         leaveAsked.push(target);
-        return leave;
+        if (holding) return new Promise<boolean>((answer) => heldAnswers.push(answer));
+        return Promise.resolve(leave);
       },
       makeView: () => {
         const view = { loads: [], disposed: false };
@@ -156,6 +162,12 @@ function setUp(identify: (folder: string) => Promise<TabRepoIdentity | null> = f
     answerLeave: (answer: boolean) => {
       leave = answer;
     },
+    /** From now on the user is asked and has not answered, until the test
+     *  answers with `heldAnswers`. */
+    holdLeave: () => {
+      holding = true;
+    },
+    heldAnswers,
     leaveAsked
   };
 }
@@ -297,6 +309,140 @@ describe("the desktop window's Tabs", () => {
 
     expect(page.disposed).toBe(true);
     expect(views[0].disposed).toBe(true);
+  });
+});
+
+// #589: closing a busy Tab asks as switching one away does.
+describe("closing a Tab as the user asks", () => {
+  it("closes a Tab with nothing under way at once, asking nothing", async () => {
+    const { folder, session, leaveAsked } = setUp();
+    const { window, shown } = session();
+    const tab = await window.openRepo(folder());
+    const blank = window.tabs.openNew();
+
+    expect(await window.close(blank.id)).toBe(true);
+    expect(await window.close(tab.id)).toBe(true);
+
+    expect(leaveAsked).toEqual([]);
+    expect(tab.content.page.disposed).toBe(true);
+    expect(shown()).toEqual([{ repo: null, page: "new tab", focused: true }]);
+  });
+
+  it("asks before closing a busy repository's Tab, as before switching it away, and keeps it when the user says no", async () => {
+    const { folder, session, answerLeave, leaveAsked } = setUp();
+    const [a, b] = [folder(), folder()];
+    const { window, shown } = session();
+    const tabA = await window.openRepo(a);
+    await window.openRepo(b);
+    const busy = tabA.content.page;
+    busy.working = true;
+
+    expect(await window.close(tabA.id)).toBe(false);
+    expect(leaveAsked).toEqual([null]);
+    expect(busy.disposed).toBe(false);
+    expect(shown()).toEqual([
+      { repo: a, page: "graph", focused: false },
+      { repo: b, page: "graph", focused: true }
+    ]);
+
+    answerLeave(true);
+    expect(await window.close(tabA.id)).toBe(true);
+    expect(leaveAsked).toEqual([null, null]);
+    expect(busy.disposed).toBe(true);
+    expect(shown()).toEqual([{ repo: b, page: "graph", focused: true }]);
+  });
+
+  it("asks before closing a new tab with a clone under way in it, and keeps it, its clone going on, when the user says no", async () => {
+    const { session, answerLeave, leaveAsked } = setUp();
+    const { window, shown } = session();
+    await window.restore();
+    const [blank] = window.tabs.list();
+    const welcome = blank.content.page;
+    welcome.working = true;
+
+    expect(await window.close(blank.id)).toBe(false);
+    expect(welcome.disposed).toBe(false);
+    expect(window.tabs.list()).toEqual([blank]);
+
+    answerLeave(true);
+    expect(await window.close(blank.id)).toBe(true);
+    expect(leaveAsked).toEqual([null, null]);
+    // Its clone cancelled with it, and a new tab in its place.
+    expect(welcome.disposed).toBe(true);
+    expect(window.tabs.list()).not.toContain(blank);
+    expect(shown()).toEqual([{ repo: null, page: "new tab", focused: true }]);
+  });
+
+  it("asks once for a Tab closed again while the user is asked, and closes nothing once it closed meanwhile", async () => {
+    const { folder, session, holdLeave, heldAnswers, leaveAsked } = setUp();
+    const [a, b] = [folder(), folder()];
+    const { window, shown } = session();
+    const tabA = await window.openRepo(a);
+    await window.openRepo(b);
+    tabA.content.page.working = true;
+    holdLeave();
+
+    const closing = window.close(tabA.id);
+    expect(await window.close(tabA.id)).toBe(false);
+    expect(leaveAsked).toEqual([null]);
+    // Closed meanwhile, by what let go of its worktree (#510).
+    window.tabs.close(tabA.id);
+    heldAnswers[0](true);
+
+    expect(await closing).toBe(false);
+    expect(shown()).toEqual([{ repo: b, page: "graph", focused: true }]);
+  });
+
+  it("closes the repository's Tab a new tab became while the user was asked about it, its clone having ended", async () => {
+    const { folder, session, holdLeave, heldAnswers } = setUp();
+    const repo = folder();
+    const { window, shown } = session();
+    await window.restore();
+    const [blank] = window.tabs.list();
+    blank.content.page.working = true;
+    holdLeave();
+
+    const closing = window.close(blank.id);
+    await expect.poll(() => heldAnswers.length).toBe(1);
+    // The clone ends, and its repository opens where the new tab stands.
+    blank.content.page.working = false;
+    const opened = await window.openRepo(repo, { into: blank.id });
+    expect(opened.id).toBe(blank.id);
+    heldAnswers[0](true);
+
+    // What the user agreed to close is that Tab, idle now.
+    expect(await closing).toBe(true);
+    expect(shown()).toEqual([{ repo: null, page: "new tab", focused: true }]);
+  });
+});
+
+describe("leaveQuestion", () => {
+  const l10n = { t: (key: string, ...args: unknown[]) => [key, ...args].join("|") };
+
+  it("asks about switching a busy Tab to another worktree, as before (#506)", () => {
+    expect(leaveQuestion(l10n, "/repo-linked", null)).toEqual({
+      message: "desktop.worktree.busy",
+      detail: "desktop.worktree.busyDetail|/repo-linked",
+      buttons: ["desktop.worktree.busySwitch", "dialog.cancel"]
+    });
+  });
+
+  it("asks about closing a busy Tab in the same words, closing in place of switching (#589)", () => {
+    expect(leaveQuestion(l10n, null, null)).toEqual({
+      message: "desktop.worktree.busy",
+      detail: "desktop.tab.busyCloseDetail",
+      buttons: ["desktop.tab.close", "dialog.cancel"]
+    });
+  });
+
+  it("asks whether to cancel the clone and delete its folder before closing the new tab it runs in (#589)", () => {
+    expect(
+      leaveQuestion(l10n, null, { url: "https://example.com/app.git", folder: "/work/app" })
+    ).toEqual({
+      message: "desktop.clone.closeMessage",
+      detail: "desktop.clone.closeDetail|https://example.com/app.git|/work/app",
+      buttons: ["desktop.clone.closeConfirm", "desktop.clone.keepCloning"]
+    });
   });
 });
 
@@ -455,6 +601,33 @@ describe("a repository's Tab and its worktrees", () => {
     expect(await window.switchWorktree(tab.id, linked)).toBe(true);
     expect(busy.disposed).toBe(true);
     expect(shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
+  });
+
+  it("keeps the new tab it was asked from once that got busy while the user was asked about leaving the Tab it goes to (#589)", async () => {
+    const { session, repoWithWorktree, answerLeave, holdLeave, heldAnswers, leaveAsked } =
+      setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, shown } = session();
+    const tab = await window.openRepo(main);
+    tab.content.page.working = true;
+    const blank = window.tabs.openNew();
+    const welcome = blank.content.page;
+    holdLeave();
+
+    const opening = window.openRepo(linked, { into: blank.id });
+    await expect.poll(() => heldAnswers.length).toBe(1);
+    // A clone started in the new tab while the user was asked.
+    welcome.working = true;
+    answerLeave(true);
+    heldAnswers[0](true);
+
+    expect(await opening).toBe(tab);
+    expect(leaveAsked).toEqual([linked]);
+    expect(welcome.disposed).toBe(false);
+    expect(shown()).toEqual([
+      { repo: linked, page: "graph", focused: true },
+      { repo: null, page: "new tab", focused: false }
+    ]);
   });
 
   it("keeps the repository it stored when git cannot say at a restore, and goes back to the main worktree later", async () => {

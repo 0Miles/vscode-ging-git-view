@@ -15,7 +15,7 @@
 import { resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
 import type { ExtensionState } from "@ging/core/extensionState";
-import type { HostLogger } from "@ging/core/host/ports";
+import type { HostLogger, L10n } from "@ging/core/host/ports";
 import type { TabStates } from "@ging/core/tabStates";
 import type { DesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import type { TabStripEntry } from "@ging/webview/desktop/window/protocol";
@@ -102,9 +102,10 @@ export type TabWindowDeps<V, P extends TabPageLike> = {
   /** The repository the working tree at `worktree` belongs to; null when git
    *  cannot say. */
   identify(worktree: string): Promise<TabRepoIdentity | null>;
-  /** Whether to switch `tab`, busy (`TabPageLike.busy`), to `worktree`
-   *  all the same: what is under way there stops. */
-  confirmLeave(tab: Tab<TabContent<V, P>>, worktree: string): Promise<boolean>;
+  /** Whether to let `tab`, busy (`TabPageLike.busy`), go all the same —
+   *  switched to `worktree` (#506), or closed (`null`, #589): what is under
+   *  way there stops (`leaveQuestion`). */
+  confirmLeave(tab: Tab<TabContent<V, P>>, worktree: string | null): Promise<boolean>;
   /** A view for a Tab, not yet loaded. */
   makeView(): V;
   /** A graph on `worktree` in `view`, its Current repository kept in
@@ -176,6 +177,12 @@ export type TabWindow<V, P extends TabPageLike> = {
    *  since, when something is under way in it or a repository is asked to
    *  open into it, or when the Tab that was in front has closed. */
   askInEmptyNewTab(): { tab: Tab<NewTabContent<V, P>>; cancelled(): void };
+  /** Close Tab `id` as the user asked — its close button on the strip, or a
+   *  middle click: busy (`TabPageLike.busy`), only once the user says to let
+   *  it go (`confirmLeave`), as switching it away asks (#589). True once it
+   *  is closed; false when it stays — the user kept it, or it was asked
+   *  about already — or it closed otherwise meanwhile. */
+  close(id: number): Promise<boolean>;
   /** Switch Tab `id` to `worktree`, another of its repository's worktrees —
    *  checked by the caller — in the same Tab. Showing it already, or no such
    *  Tab, changes nothing. True once it shows `worktree` on a new page; false
@@ -239,6 +246,38 @@ export function tabStripEntries<C>(
     standalone: standalone(tab),
     newTab: tab.repo === null
   }));
+}
+
+/** What the user is asked before a busy Tab is let go of
+ *  (`TabWindowDeps.confirmLeave`): switched to `worktree` (#506), or closed
+ *  (`null`, #589) — a new tab's `clone` running (`RepoCloning.cloneRunning`)
+ *  cancelled then, and the folder it made deleted. The first button lets it
+ *  go; the second, the default, keeps it. */
+export function leaveQuestion(
+  l10n: Pick<L10n, "t">,
+  worktree: string | null,
+  clone: { url: string; folder: string } | null
+): { message: string; detail: string; buttons: [string, string] } {
+  if (worktree !== null) {
+    return {
+      message: l10n.t("desktop.worktree.busy"),
+      detail: l10n.t("desktop.worktree.busyDetail", worktree),
+      buttons: [l10n.t("desktop.worktree.busySwitch"), l10n.t("dialog.cancel")]
+    };
+  }
+  if (clone !== null) {
+    return {
+      message: l10n.t("desktop.clone.closeMessage"),
+      detail: l10n.t("desktop.clone.closeDetail", clone.url, clone.folder),
+      // Not Cancel: it would read as cancelling the clone.
+      buttons: [l10n.t("desktop.clone.closeConfirm"), l10n.t("desktop.clone.keepCloning")]
+    };
+  }
+  return {
+    message: l10n.t("desktop.worktree.busy"),
+    detail: l10n.t("desktop.tab.busyCloseDetail"),
+    buttons: [l10n.t("desktop.tab.close"), l10n.t("dialog.cancel")]
+  };
 }
 
 /** A standalone worktree Tab's key (#516): apart from every repository's. */
@@ -358,13 +397,18 @@ export function createTabWindow<V, P extends TabPageLike>(
     return { key: identity?.key ?? worktree, repository, identified: identity !== null };
   };
 
+  /** Whether the user lets `tab` go — switched to `worktree`, or closed
+   *  (`null`): one rule for both (#589), asked only while it is busy. */
+  const mayLeave = async (tab: Tab<TabContent<V, P>>, worktree: string | null): Promise<boolean> =>
+    !tab.content.page.busy() || deps.confirmLeave(tab, worktree);
+
   /** Show `worktree` in `tab`, in place of what it shows — unless it shows
    *  that graph already, or it is busy and the user would rather it went
    *  on (`confirmLeave`). */
   const show = async (tab: OpenTab, worktree: string): Promise<boolean> => {
     const { content } = tab;
     if (content.page.graph && content.worktree === worktree) return false;
-    if (content.page.busy() && !(await deps.confirmLeave(tab, worktree))) {
+    if (!(await mayLeave(tab, worktree))) {
       logger.log(`tabs: the Tab on ${content.worktree} is busy, kept there, not ${worktree}`);
       return false;
     }
@@ -516,6 +560,12 @@ export function createTabWindow<V, P extends TabPageLike>(
         if (await show(existing, worktree)) {
           logger.log(`tabs: showing ${worktree} in the Tab of ${key}`);
         }
+        // A clone or a question started in the new tab while the user was
+        // asked about leaving the Tab it goes to (`show`): it stays (#589).
+        const closing = blank !== null && !blank.content.page.busy() ? blank : null;
+        if (blank !== null && closing === null) {
+          logger.log(`tabs: the new tab ${worktree} was asked from got busy, left as it is`);
+        }
         // Saved and told, focused or not: what it shows may have changed.
         // Asked from a new tab, it is not brought forward once the user has
         // gone to another Tab meanwhile (#502), nor asked from a new tab
@@ -525,11 +575,11 @@ export function createTabWindow<V, P extends TabPageLike>(
           if (stayBehind() || tabs.focused() === existing) changed();
           else tabs.focus(existing.id);
           // At most one Tab on a repository: the new tab it was asked from goes.
-          if (blank !== null) {
+          if (closing !== null) {
             logger.log(
               `tabs: ${worktree} has a Tab already, closing the new tab it was asked from`
             );
-            tabs.close(blank.id);
+            tabs.close(closing.id);
           }
         });
         return existing;
@@ -591,6 +641,34 @@ export function createTabWindow<V, P extends TabPageLike>(
       if (opened) tabs.close(tab.id);
     };
     return { tab, cancelled };
+  };
+
+  /** The Tabs the user is being asked whether to close. */
+  const closeAsked = new Set<number>();
+
+  const close = async (id: number): Promise<boolean> => {
+    const tab = tabs.list().find((t) => t.id === id);
+    if (tab === undefined || closeAsked.has(id)) return false;
+    const { page } = tab.content;
+    closeAsked.add(id);
+    let leave: boolean;
+    try {
+      leave = await mayLeave(tab, null);
+    } finally {
+      closeAsked.delete(id);
+    }
+    if (!leave) {
+      logger.log(`tabs: the Tab on ${tab.content.worktree ?? "no repository"} is busy, kept open`);
+      return false;
+    }
+    // Closed while the user was asked.
+    if (!tabs.list().includes(tab)) return false;
+    // It shows another page since — a clone ended and its new tab became the
+    // repository's Tab: what the user said yes to is gone, and that page is
+    // asked about anew if it is busy.
+    if (tab.content.page !== page) return close(id);
+    tabs.close(id);
+    return true;
   };
 
   const switchWorktree = (id: number, worktree: string) =>
@@ -770,6 +848,7 @@ export function createTabWindow<V, P extends TabPageLike>(
     ask,
     emptyNewTab,
     askInEmptyNewTab,
+    close,
     switchWorktree,
     openStandalone,
     restore

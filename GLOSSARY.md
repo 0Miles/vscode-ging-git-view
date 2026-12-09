@@ -47,7 +47,7 @@ _Avoid_: working copy, checkout
 _Avoid_: window, 視窗, panel
 
 **新分頁**:
-還沒開存放庫的 **Tab**,內容是 **Welcome page**。它和存放庫 Tab 一樣在分頁列上可以聚焦、可以關閉，每個新分頁有自己的 view,所以同時開著的兩個新分頁各自獨立。在它裡面以 Open Folder、最近使用清單、Clone 或 Init 開啟一個存放庫:那個存放庫還沒開在別的 Tab,新分頁就原地(同位置、Tab 數不變)變成它的 Tab;已經開在另一個 Tab,就聚焦那個 Tab、關掉這個新分頁。它發起的 clone 屬於它：進度畫在它上面，帳密提示也問在它裡面，切到別的 Tab 時 clone 在背景繼續;關掉它就取消它的 clone。啟動時沒有要開的存放庫、關掉最後一個存放庫 Tab、關掉唯一的新分頁之後，視窗都補一個新分頁並聚焦它。存放庫 Tab 聚焦時從選單 Clone 或 Init,在空的新分頁裡進行(沒有就開一個)。新分頁不跨工作階段保存。分頁列上寫作「新分頁」(英文 New Tab、简体「新标签页」)。桌面 host 專屬([#501](https://github.com/0Miles/vscode-ging-git-view/issues/501),ADR-0036)。
+還沒開存放庫的 **Tab**,內容是 **Welcome page**。它和存放庫 Tab 一樣在分頁列上可以聚焦、可以關閉，每個新分頁有自己的 view,所以同時開著的兩個新分頁各自獨立。在它裡面以 Open Folder、最近使用清單、Clone 或 Init 開啟一個存放庫:那個存放庫還沒開在別的 Tab,新分頁就原地(同位置、Tab 數不變)變成它的 Tab;已經開在另一個 Tab,就聚焦那個 Tab、關掉這個新分頁。它發起的 clone 屬於它：進度畫在它上面，帳密提示也問在它裡面，切到別的 Tab 時 clone 在背景繼續;關掉它之前先問「取消 clone 並刪除資料夾？」,答應了才取消它的 clone —— 關閉任何忙碌的 Tab 都和切換它一樣先詢問([#589](https://github.com/0Miles/vscode-ging-git-view/issues/589))。啟動時沒有要開的存放庫、關掉最後一個存放庫 Tab、關掉唯一的新分頁之後，視窗都補一個新分頁並聚焦它。存放庫 Tab 聚焦時從選單 Clone 或 Init,在空的新分頁裡進行(沒有就開一個)。新分頁不跨工作階段保存。分頁列上寫作「新分頁」(英文 New Tab、简体「新标签页」)。桌面 host 專屬([#501](https://github.com/0Miles/vscode-ging-git-view/issues/501),ADR-0036)。
 _Avoid_: empty tab, blank tab, 空白分頁, Welcome tab
 
 **Welcome page**:

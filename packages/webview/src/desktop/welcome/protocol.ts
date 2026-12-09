@@ -47,11 +47,13 @@ export type ClonePanel = {
   /** Where to. */
   folder: string;
   /** Where it has got to: git's own progress line, or the host's words
-   *  before git has said anything, or while it is being cancelled. */
+   *  before git has said anything, while it is being cancelled, or once it
+   *  has made the repository and is being finished (#589). */
   stage: string;
   /** How far through that stage, 0 to 100; `null` when not known. */
   percent: number | null;
-  /** Cancel was asked for: the button stays, disabled, until it is done. */
+  /** Cancel can stop nothing any more — it was asked for, or the clone is
+   *  being finished (#589): the button stays, disabled, until it is done. */
   cancelling: boolean;
   /** The Cancel button's label. */
   cancel: string;
@@ -62,7 +64,8 @@ export type WelcomeStateMessage = {
   command: "welcomeState";
   notice: WelcomeNotice | null;
   welcome: WelcomeContent;
-  /** The clone this new tab started, running; `null` with none (#395). */
+  /** The clone this new tab started, running or being finished (#589);
+   *  `null` with none (#395). */
   clone: ClonePanel | null;
 };
 

@@ -33,6 +33,15 @@ _取代 ADR-0031 的 #393 補記中「視窗自己的頁面是分頁列加上它
 - **選單的 Clone、Init 在問的那一步取消，回到原本的 Tab。** main 改用 `TabWindow.askInEmptyNewTab`:`RepoCloning.clone` 在 URL、帳密問題或資料夾那一步被取消時回 `false`,`RepoOpening.initRepo` 沒選資料夾時回 `false`,這時 `cancelled()` 把發起時在前面的 Tab 帶回前面，新分頁若是為這次開的就關掉(原本就在的留著)。發起時前面就是那個新分頁、使用者中途換到別的 Tab、新分頁裡有事在進行或有存放庫要開進來、原本的 Tab 已關掉，都不動。clone 已經跑起來才失敗或取消，留在新分頁上(錯誤說在那裡)。
 - **背景新分頁的 clone 完成時不搶焦點。** `ask(into)` 記下 `into` 是不是當時不在前面的新分頁;是的話，開出來的存放庫 Tab(原地變成的、已經存在的、或新分頁忙碌時另開的)都留在後面，除非 git 回答之前使用者自己點回那個新分頁。從前景新分頁發起的開啟照 #502 的規則不變。
 
+## 補記(2026-12-09,#589)
+
+**關閉忙碌的 Tab 先詢問。上面「關掉新分頁就取消它的 clone」從此改成「問過、答應了才取消」,依維護者裁決(#589);其餘仍然成立。**
+
+- **關閉與切換走同一個確認規則。** 分頁列上的 × 與中鍵關閉不再直接呼叫 `Tabs.close`,改走 [tabWindow.ts](../../apps/desktop/src/tabWindow.ts) 的 `TabWindow.close`:Tab 忙碌(`TabPageLike.busy`:git 在網路上、提示框在等回答、新分頁的 clone 在問或在跑或在收尾)時先問 `TabWindowDeps.confirmLeave(tab, null)`,和切換 worktree 時的 `confirmLeave(tab, worktree)` 是同一個判斷(`mayLeave`)。使用者拒絕就留著;問的期間 Tab 已被關掉就什麼都不做;問的期間它換了頁面(clone 完成、新分頁原地變成存放庫 Tab),就對新頁面重新套用同一規則。同一個 Tab 的詢問還開著時，再按一次關閉不會疊第二個對話框。程式內部的關閉(新分頁開到已存在的 Tab 後關掉、移除 worktree 時關掉獨立 worktree 分頁、選單 Clone / Init 取消時關掉為它開的新分頁)照舊直接關：它們只關閒置的分頁，或已經另外問過。
+- **clone 中的新分頁問的是「取消 clone 並刪除資料夾？」。** 問題文字由 `leaveQuestion` 決定：切換用原本的 `desktop.worktree.busy*`;關閉一般忙碌 Tab 用同一句訊息配「關閉它會中止它」;新分頁有 clone 在跑(`RepoCloning.cloneRunning`)時改問 `desktop.clone.closeMessage`,按鈕是「取消複製並關閉分頁」與「繼續複製」—— 不用「取消」,免得讀成取消 clone。預設與 Esc 都是留著。
+- **既有 Tab 路徑的競態。** 從新分頁開啟的存放庫已有 Tab 時,`openAsked` 原本在 `await show(existing)`(可能在等 `confirmLeave`)之前就判定新分頁閒置，之後照樣關掉它;現在關之前再看一次，那段時間裡開始 clone 或提問的新分頁留著。
+- **clone 收尾期間顯示忙碌。** `RepoCloning` 的 `finishing` 改成記著收尾中的 clone(URL 與資料夾),只在 clone 真的做出存放庫後設定，並在一個 `finally` 裡清掉，所以 core 的 `cloneRepo` reject 時 `busy()` 不會永遠為真。收尾期間(移除 remote URL 中的帳密)`panel()` 仍回傳面板，階段是 `desktop.clone.finishing`、進度不定、取消鈕停用(`ClonePanel.cancelling`),Welcome 頁因此照 #528 的要求顯示忙碌，不會顯示成閒置卻靜默忽略 Clone。
+
 ## 為什麼未來的讀者會困惑
 
 - **ADR-0031 與 ADR-0032 的 #461 補記說 clone 時把 Welcome page 帶到前面，這裡卻沒有這回事。** #461 要的是「有 Tab 時也能 clone」,當時 Welcome page 不是 Tab,只能把它疊到所有 Tab 前面;現在 clone 在新分頁裡進行，新分頁本身就是可以聚焦的 Tab,不需要另一套「帶到前面、記住原本的 Tab、再帶回去」的狀態。

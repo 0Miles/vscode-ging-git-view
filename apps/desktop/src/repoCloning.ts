@@ -59,7 +59,12 @@ export type RepoCloning = {
   /** A clone is being asked for or running, or the one that ended has not
    *  yet been handed to `openRepo` (its credentials being taken out). */
   busy(): boolean;
-  /** What the Welcome page shows of the clone running, or `null` with none. */
+  /** The clone running — git still at it, so that cancelling it removes
+   *  what it made — by its URL, without any credentials in it, and the
+   *  folder it goes in; `null` with none, or once it has ended (#589). */
+  cloneRunning(): { url: string; folder: string } | null;
+  /** What the Welcome page shows of the clone running, or of the one that
+   *  ended until it is handed to `openRepo` (#589); `null` with none. */
   panel(): ClonePanel | null;
   /** The window is going: the clone running is cancelled, and opens nothing.
    *  Resolves once it has ended and what it made is removed. */
@@ -84,11 +89,12 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
   /** Asking for the URL or the folder: no second clone meanwhile. */
   let asking = false;
   let running: Running | null = null;
-  /** The clone has ended and what follows it is under way: taking the
-   *  credentials out, until the repository is handed to `openRepo`. Its new
-   *  tab is not empty meanwhile (#501): what took its place would dispose of
-   *  it, and the cloned repository would never open. */
-  let finishing = false;
+  /** The clone that has made its repository, while what follows it is under
+   *  way: taking the credentials out, until the repository is handed to
+   *  `openRepo`. Its new tab is not empty meanwhile (#501): what took its
+   *  place would dispose of it, and the cloned repository would never open.
+   *  Its Welcome page shows it busy (#589): a Clone there would do nothing. */
+  let finishing: { url: string; folder: string } | null = null;
   /** Settles once the clone running has ended, removed what it made included. */
   let ended: Promise<void> = Promise.resolve();
   let disposed = false;
@@ -176,33 +182,43 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
       });
     } finally {
       route.dispose();
-      finishing = true;
+      // Finishing only once a repository is made: a clone that failed — or
+      // whose core's clone rejected, as it is not meant to — is idle again
+      // at once, never busy for good (#589).
+      if (cloned !== undefined) finishing = { url, folder };
       running = null;
       deps.onChange();
     }
+    if (cloned === undefined) {
+      logger.log(abort.signal.aborted ? "clone: cancelled" : "clone: did not clone");
+      return;
+    }
+    /** Handed to `openRepo`, whose page takes the panel's place. */
+    let handedOver = false;
     try {
       // Taken out even from a clone the window is gone before opening: it is
       // on the disk all the same.
-      if (cloned !== undefined && removeCredentials) {
-        await stripRemoteCredentials(cloned.repo, url);
-      }
-    } finally {
+      if (removeCredentials) await stripRemoteCredentials(cloned.repo, url);
       // Idle again as the repository is handed over: its own new tab is the
       // one that becomes its Tab, and `openRepo` asks that the new tab be
       // idle (tabWindow.ts). Its request is in line before any made after.
-      finishing = false;
-    }
-    if (cloned !== undefined && !disposed) {
-      logger.log(`clone: cloned ${cloned.repo}`);
-      deps.openRepo(cloned.repo);
-    } else {
-      logger.log(abort.signal.aborted ? "clone: cancelled" : "clone: did not clone");
+      finishing = null;
+      if (disposed) logger.log(abort.signal.aborted ? "clone: cancelled" : "clone: did not clone");
+      else {
+        logger.log(`clone: cloned ${cloned.repo}`);
+        handedOver = true;
+        deps.openRepo(cloned.repo);
+      }
+    } finally {
+      finishing = null;
+      // Not handed over — taking the credentials out threw — the panel goes.
+      if (!handedOver && !disposed) deps.onChange();
     }
   };
 
   return {
     clone: async () => {
-      if (asking || running !== null || finishing || disposed) {
+      if (asking || running !== null || finishing !== null || disposed) {
         logger.log("clone: one is already being asked for or running");
         return false;
       }
@@ -238,20 +254,36 @@ export function createRepoCloning(deps: RepoCloningDeps): RepoCloning {
       deps.onChange();
     },
 
-    busy: () => asking || running !== null || finishing,
+    busy: () => asking || running !== null || finishing !== null,
+
+    cloneRunning: () =>
+      running === null ? null : { url: command.shownUrl(running.url), folder: running.folder },
 
     panel: () => {
-      if (running === null) return null;
+      const shown = running ?? finishing;
+      if (shown === null) return null;
+      const header = {
+        title: l10n.t("desktop.clone.title", command.shownUrl(shown.url)),
+        folder: l10n.t("desktop.clone.into", shown.folder),
+        cancel: l10n.t("dialog.cancel")
+      };
+      // Made, and being finished: too late to cancel (#589).
+      if (running === null) {
+        return {
+          ...header,
+          stage: l10n.t("desktop.clone.finishing"),
+          percent: null,
+          cancelling: true
+        };
+      }
       const cancelling = running.abort.signal.aborted;
       return {
-        title: l10n.t("desktop.clone.title", command.shownUrl(running.url)),
-        folder: l10n.t("desktop.clone.into", running.folder),
+        ...header,
         stage: cancelling
           ? l10n.t("desktop.clone.cancelling")
           : (running.progress?.text ?? l10n.t("desktop.clone.starting")),
         percent: cancelling ? null : (running.progress?.percent ?? null),
-        cancelling,
-        cancel: l10n.t("dialog.cancel")
+        cancelling
       };
     },
 
