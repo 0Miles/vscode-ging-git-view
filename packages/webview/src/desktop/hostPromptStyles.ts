@@ -96,7 +96,10 @@ export const HOST_PROMPT_STYLES = `
 #hostPrompt .hostPromptItem.active .hostPromptItemDetail {
   color: inherit;
 }
-#hostPrompt .hostPromptItem.separatorAbove {
+/* A row that starts a group, under a row that shows: the first that shows
+   (\`firstShown\`, whatever the filter hid above it) is drawn as the first row
+   is (#628). */
+#hostPrompt .hostPromptItem.separatorAbove:not(.firstShown) {
   margin-top: 4px;
   border-top: 1px solid var(--vscode-widget-border);
   border-top-left-radius: 0;
