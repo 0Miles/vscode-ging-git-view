@@ -86,6 +86,8 @@ function setUp() {
   const leaveAsked: { shows: string | null; to: string | null }[] = [];
   /** Whether the user lets a busy Tab go, in order; yes once none is left. */
   const leaveReplies: boolean[] = [];
+  /** Run as the user is asked about letting a busy Tab go, before answering. */
+  let onLeave: () => void = nothing;
   /** Whether `folder` is `linked` or a folder in it. */
   const inLinked = (folder: string) => folder === linked || folder.startsWith(`${linked}/`);
 
@@ -99,6 +101,7 @@ function setUp() {
     identify: gitIdentity,
     confirmLeave: async (tab, to) => {
       leaveAsked.push({ shows: isRepoTab(tab) ? tab.content.worktree : null, to });
+      onLeave();
       return leaveReplies.shift() ?? true;
     },
     makeView: () => ({ loads: [] }),
@@ -196,6 +199,9 @@ function setUp() {
     answer: (...labels: (string | undefined)[]) => replies.push(...labels),
     /** How the user answers each question about letting a busy Tab go. */
     answerLeave: (...lets: boolean[]) => leaveReplies.push(...lets),
+    onLeave: (run: () => void) => {
+      onLeave = run;
+    },
     onAsk: (run: () => void) => {
       onAsk = run;
     }
@@ -550,6 +556,95 @@ describe("removing a worktree from a repository's Tab", () => {
     expect(shown()).toEqual([
       { shows: main, focused: true, standalone: false },
       { shows: linked, focused: false, standalone: true }
+    ]);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  it("removes nothing when a Tab on a nested repository starts waiting for an answer while the user is asked about closing another, opening that one again", async () => {
+    const { main, linked, window, remover, pages, shown, leaveAsked, answer, onLeave } = setUp();
+    const nested = `${linked}/nested`;
+    fs.mkdirSync(nested);
+    git(["init", "--template=", "-b", "main"], nested);
+    const tab = await window.openRepo(main);
+    await window.openStandalone(linked, main);
+    pages.at(-1)!.working = true;
+    await window.openRepo(nested);
+    const nestedPage = pages.at(-1)!;
+    window.tabs.focus(tab.id);
+    onLeave(() => {
+      nestedPage.asking = true;
+    });
+    answer("worktree.remove.action");
+
+    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+    await window.settled();
+
+    expect(leaveAsked).toEqual([{ shows: linked, to: null }]);
+    expect(nestedPage.disposed).toBe(false);
+    // The standalone Tab closed for it is open again, behind the others.
+    expect(shown()).toEqual([
+      { shows: main, focused: true, standalone: false },
+      { shows: nested, focused: false, standalone: false },
+      { shows: linked, focused: false, standalone: true }
+    ]);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  it("goes back to the main worktree first when the Tab that asks shows a worktree nested in the one removed, nothing left watching it", async () => {
+    const {
+      main,
+      linked,
+      window,
+      remover,
+      pages,
+      asked,
+      shown,
+      watchedWhenGitRan,
+      inLinked,
+      answer
+    } = setUp();
+    const inner = `${linked}/inner`;
+    git(["worktree", "add", inner, "-b", "inner"], main);
+    const tab = await window.openRepo(inner);
+    answer("worktree.remove.action", "worktree.remove.forceAction");
+
+    expect(await remover.remove(tab.id, linked, main, signal())).toBe("removed");
+
+    expect(asked[0]).toMatchObject({
+      page: inner,
+      detail: ["worktree.remove.confirmDetail", "worktree.remove.switchBack"].join("\n")
+    });
+    expect(watchedWhenGitRan.length).toBeGreaterThan(0);
+    expect(watchedWhenGitRan.every((watched) => !watched)).toBe(true);
+    expect(pages.filter((page) => inLinked(page.shows) && page.watching)).toEqual([]);
+    expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
+    expect(fs.existsSync(linked)).toBe(false);
+  });
+
+  it("removes nothing, saying why, when a Tab on the worktree was asked to open while the user was asked and opens only after the opens before it", async () => {
+    const { main, linked, window, remover, asked, shown, answer, onAsk } = setUp();
+    const other = toRepoPath(makeRepo());
+    onTestFinished(() => rmrf(other));
+    const tab = await window.openRepo(main);
+    // Behind an open that waits on git: not open yet when the removal lets go
+    // of the worktree, only once the opens asked before it have settled.
+    onAsk(() => {
+      void window.openRepo(other);
+      void window.openStandalone(linked, main, { background: true });
+    });
+    answer("worktree.remove.action");
+
+    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+    await window.settled();
+
+    expect(asked.map(({ page, kind, message }) => [page, kind, message])).toEqual([
+      [main, "choose", `worktree.remove.confirm|${linked}`],
+      [main, "showError", `desktop.worktree.cannotRemove.openedMeanwhile|${linked}`]
+    ]);
+    expect(shown().map(({ shows, standalone }) => [shows, standalone])).toEqual([
+      [main, false],
+      [other, false],
+      [linked, true]
     ]);
     expect(worktreePaths(main)).toEqual([main, linked]);
   });

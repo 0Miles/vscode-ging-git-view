@@ -78,7 +78,9 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
        *  nested there (#619): what lets go of it before git runs. */
       const onWorktree = () =>
         repoTabs().filter((t) => repoContainingPath(t.content.worktree, [worktree]) !== null);
-      const current = tab.content.worktree === worktree;
+      /** The Tab that asked shows the worktree, or a worktree nested in its
+       *  folder: it goes back to the main worktree before git runs. */
+      const current = repoContainingPath(tab.content.worktree, [worktree]) !== null;
       /** The Tabs the question says let go of it: the ones on it now. */
       const said = onWorktree();
       const waiting = said.find((t) => deps.asking(t));
@@ -187,6 +189,17 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           }
           if (refused()) return false;
           for (const other of onWorktree().filter((t) => t !== tab)) {
+            // Closed meanwhile: nothing to let go of.
+            if (!window.tabs.list().includes(other)) continue;
+            // Waiting for an answer since the user was asked about closing
+            // another: closing it would drop the question.
+            if (deps.asking(other)) {
+              deps.logger.log(
+                `worktree.remove: the Tab on ${other.content.worktree} waits for an answer, ${worktree} kept`
+              );
+              openAgain();
+              return false;
+            }
             const was = {
               worktree: other.content.worktree,
               repository: other.content.repository,
