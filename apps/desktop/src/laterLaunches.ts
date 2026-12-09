@@ -129,7 +129,11 @@ export function handleLaterLaunches({
       (taken) => {
         if (taken) owed.delete(launch);
       },
-      () => owed.delete(launch)
+      (e: unknown) => {
+        // Not owed: it failed of itself, and would fail again once started.
+        logger.log(`launch: opening a later launch failed: ${String(e)}`);
+        owed.delete(launch);
+      }
     );
   });
   // While the app runs, its window is there for macOS to bring forward.

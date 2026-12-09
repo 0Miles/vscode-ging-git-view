@@ -346,7 +346,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   let statisticsWindow: StatisticsWindow | null = null;
   /** The window's Tabs (tabWindow.ts), once the window is there. */
   let tabWindow: TabWindow<WebContentsView, TabPage, WelcomePage> | null = null;
-  /** The window was there and has gone: the app is quitting. */
+  /** The window was there and has gone: the app is quitting, or quits once
+   *  the Settings or Statistics window left open closes. */
   let windowGone = false;
   /** The window's page has said it listens, since it last started loading. */
   let windowListening = false;

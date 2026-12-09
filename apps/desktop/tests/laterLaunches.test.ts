@@ -180,6 +180,14 @@ describe("a later launch that forwarded nothing readable, while quitting", () =>
     expect(t.relaunches).toEqual([{ args: ["--frobnicate"] }]);
   });
 
+  it("is started again without a --repo the quitting process was given with no path", () => {
+    const t = setUp({ thisLaunch: { argv: [EXE, "--repo"], workingDirectory: HERE } });
+    t.launches.quitBegan();
+    t.secondInstance(undefined);
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([{ args: [] }]);
+  });
+
   it("keeps the runtime's switches and the app's path in an unpackaged build", () => {
     const electron = path.resolve("/repo/node_modules/electron/dist/electron");
     const t = setUp({
@@ -231,6 +239,24 @@ describe("a later launch not yet opened when quitting begins", () => {
     t.launches.quitBegan();
     t.launches.quitEnded();
     expect(t.relaunches).toEqual([{ args: ["--repo", OTHER_REPO] }]);
+  });
+
+  it("is not started again when opening it failed of itself, and says so", async () => {
+    const logged: string[] = [];
+    const fake = fakeApp();
+    const launches = handleLaterLaunches({
+      app: fake.app,
+      runtime: PACKAGED,
+      thisLaunch: { argv: [EXE], workingDirectory: HERE },
+      logger: { log: (line) => logged.push(line) },
+      open: () => Promise.reject(new Error("git is not there"))
+    });
+    fake.secondInstance(otherLaunch);
+    await settle();
+    launches.quitBegan();
+    launches.quitEnded();
+    expect(fake.relaunches).toEqual([]);
+    expect(logged).toContain("launch: opening a later launch failed: Error: git is not there");
   });
 
   it("is not started again when it was opened in a Tab before quitting began", async () => {
