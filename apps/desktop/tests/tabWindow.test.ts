@@ -1553,21 +1553,31 @@ describe("a Tab changed all or nothing", () => {
     expect(shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
   });
 
-  it("opens a new tab when bringing the Tabs back fails on the way: the window is never empty", async () => {
+  it("opens a new tab when bringing the Tabs back fails on the way, the stored list kept for the next session", async () => {
     /** Git fails, while set. */
     const failing = { git: false };
     const { folder, session } = setUp((target) =>
       failing.git ? Promise.reject(new Error("git broke")) : folderIdentity(target)
     );
+    const repo = folder();
     const first = session();
-    await first.window.openRepo(folder());
+    await first.window.openRepo(repo);
     await first.storage.flush();
 
     failing.git = true;
     const second = session();
     await expect(second.window.restore()).rejects.toThrow(/git broke/);
 
+    // The window is never empty…
     expect(second.shown()).toEqual([{ repo: null, page: "new tab", focused: true }]);
+    await second.storage.flush();
+    second.window.tabs.disposeAll();
+
+    // …and what it could not bring back is not forgotten.
+    failing.git = false;
+    const third = session();
+    await third.window.restore();
+    expect(third.shown()).toEqual([{ repo, page: "graph", focused: true }]);
   });
 
   it("opens a repository in a Tab of its own when the Tab it would switch closed while the user was asked, never handing back a closed Tab", async () => {

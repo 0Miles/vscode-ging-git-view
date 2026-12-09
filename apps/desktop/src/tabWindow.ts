@@ -327,6 +327,10 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
    *  before #501. */
   let repoFront: OpenTab | null = null;
 
+  /** While set, a change is told to the window but not saved: the list as
+   *  stored stays for the next session (a restore that failed, #590). */
+  let keepStored = false;
+
   /** Save the list — its repositories' Tabs: a new tab is never kept (#501)
    *  — and the one in front, or with a new tab there the repository's Tab
    *  last in front; then tell the window. */
@@ -335,10 +339,12 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     if (focused !== null && isRepoTab(focused)) repoFront = focused;
     const listed = repoTabs();
     const front = repoFront !== null && listed.includes(repoFront) ? repoFront : null;
-    tabStates.save(
-      listed.map((tab) => tab.content.state),
-      front?.content.state ?? null
-    );
+    if (!keepStored) {
+      tabStates.save(
+        listed.map((tab) => tab.content.state),
+        front?.content.state ?? null
+      );
+    }
     deps.onChange();
   };
 
@@ -904,11 +910,22 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
           }
           if (front !== null) tabs.focus(front.id);
         });
-      } finally {
-        // Nothing brought back — none to bring, or the restore failed on the
-        // way: the Welcome page, in a new tab of its own (`Tabs.ensureOne`).
-        byStep(() => tabs.ensureOne());
+      } catch (e: unknown) {
+        // Failed on the way: the window is never empty (`Tabs.ensureOne`), but
+        // the list as stored is not overwritten by the empty one it has —
+        // the next session brings it back. What failed is what is thrown.
+        keepStored = true;
+        try {
+          byStep(() => tabs.ensureOne());
+        } catch (fill: unknown) {
+          logger.logError(`tabs: opening a new tab after a failed restore failed: ${String(fill)}`);
+        } finally {
+          keepStored = false;
+        }
+        throw e;
       }
+      // Nothing to bring back: the Welcome page, in a new tab of its own.
+      byStep(() => tabs.ensureOne());
     });
 
   return {
