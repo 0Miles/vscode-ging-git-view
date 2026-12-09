@@ -15,7 +15,6 @@ import {
 // The host's half is played here, by posting its messages to the page as the
 // desktop preload does.
 
-const harnessUrl = harnessPage("desktop");
 /** WORKING_TREE_WIDTH in packages/webview/src/desktop/workingTree/workingTreePanel.ts. */
 const WIDTH = 320;
 
@@ -89,7 +88,7 @@ let errors: string[];
 
 test.beforeEach(async ({ page }) => {
   errors = pageErrors(page);
-  await page.goto(harnessUrl);
+  await page.goto(harnessPage("desktop"));
   await expect(page.locator("#commitTable tr.commit")).toHaveCount(3);
   await hostSays(page, { command: "workingTreeShow" });
   await hostSays(page, answer("workingTreeLoad"));

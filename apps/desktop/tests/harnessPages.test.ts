@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildDesktopPage, type PageContent } from "@ging/desktop/page";
 import { createL10n } from "@ging/desktop/ports/l10n";
@@ -21,11 +22,14 @@ import { makeViewState } from "@ging/webview/tests/viewStateFixture";
 // before the bundle (#525). The desktop entry's pages are the ones built here:
 // the VS Code entry's needs `pnpm run compile` first, and all are written by
 // the same code. One file, so no other suite rewrites a page while this one
-// reads it.
+// reads it; and the pages go in a folder of the suite's own, not the webview
+// E2E's out/webview-harness, so a run of the E2E alongside never loads a page
+// this suite is halfway through writing (#603).
 
 const ROOT = path.resolve(__dirname, "../../..");
 const HARNESS = path.join(ROOT, "scripts", "webview-harness.js");
-const OUT = path.join(ROOT, "out", "webview-harness");
+const E2E_OUT = path.join(ROOT, "out", "webview-harness");
+const OUT = fs.mkdtempSync(path.join(os.tmpdir(), "ging-harness-pages-"));
 
 /** The bundle as buildDesktopPage loads it, and the harness's host before it. */
 const BUNDLE = '<script src="web.js"></script>';
@@ -58,6 +62,9 @@ const pages: Record<"graph" | "settings" | "window" | "welcome", string> = {
   welcome: ""
 };
 
+/** Where the harness said it wrote each page, off its "Wrote <path>" line. */
+const wrote: string[] = [];
+
 beforeAll(() => {
   const written = {
     graph: "desktop",
@@ -66,14 +73,29 @@ beforeAll(() => {
     welcome: "desktop-welcome"
   };
   for (const page of ["graph", "settings", "window", "welcome"] as const) {
-    execFileSync(process.execPath, [
-      HARNESS,
-      "--entry=desktop",
-      ...(page === "graph" ? [] : [`--page=${page}`])
-    ]);
+    const said = execFileSync(
+      process.execPath,
+      [HARNESS, "--entry=desktop", ...(page === "graph" ? [] : [`--page=${page}`]), `--out=${OUT}`],
+      { encoding: "utf8" }
+    );
+    wrote.push(/^Wrote (.*index\.html)/.exec(said)?.[1] ?? said);
     pages[page] = fs.readFileSync(path.join(OUT, written[page], "index.html"), "utf8");
   }
 }, 180_000);
+
+afterAll(() => fs.rmSync(OUT, { recursive: true, force: true }));
+
+describe("the webview harness's pages for this suite", () => {
+  it("are written to the suite's own folder, none to the webview E2E's (#603)", () => {
+    expect(wrote).toEqual([
+      path.join(OUT, "desktop", "index.html"),
+      path.join(OUT, "desktop-settings", "index.html"),
+      path.join(OUT, "desktop-window", "index.html"),
+      path.join(OUT, "desktop-welcome", "index.html")
+    ]);
+    for (const file of wrote) expect(file.startsWith(E2E_OUT + path.sep)).toBe(false);
+  });
+});
 
 describe("the webview harness's graph page", () => {
   it("is buildDesktopPage's graph page for the harness's view state, in English", () => {
