@@ -184,8 +184,6 @@ describe.skipIf(!unix)("an askpass manager's ready", () => {
     await expect(manager.ready).resolves.toBeUndefined();
     const env = manager.getEnv();
     expect(env.GIT_ASKPASS).toBe(path.join(helpers, "askpass.sh"));
-    expect(env.NEO_GIT_GRAPH_ASKPASS_HANDLE).toBe(
-      path.join(dir, "ging-askpass-pinned.sock")
-    );
+    expect(env.NEO_GIT_GRAPH_ASKPASS_HANDLE).toBe(path.join(dir, "ging-askpass-pinned.sock"));
   });
 });
