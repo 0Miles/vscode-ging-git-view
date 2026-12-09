@@ -18,9 +18,11 @@ export interface AskpassEnvironment {
   [key: string]: string | undefined;
   GIT_ASKPASS: string;
   /** ssh's own prompts (a new host's key, a key's passphrase) go to the same
-   *  helper: ssh reads these, not GIT_ASKPASS. */
+   *  helper, or to the user's own: ssh reads these, not GIT_ASKPASS. */
   SSH_ASKPASS?: string;
-  /** `force`: git runs ssh without a tty, where ssh would otherwise not ask. */
+  /** `force`: git runs ssh without a tty, where ssh would otherwise not ask,
+   *  and a git that still has one — a pull, from a GING started in a
+   *  terminal — must not have ssh ask on it, where nobody sees (#597). */
   SSH_ASKPASS_REQUIRE?: string;
   ELECTRON_RUN_AS_NODE?: string;
   NEO_GIT_GRAPH_ASKPASS_NODE?: string;
@@ -229,11 +231,13 @@ export class AskpassManager {
 
   public getEnv(): AskpassEnvironment {
     const helper = path.join(this.helperDir, "askpass.sh");
+    const own = ownSshAskpass(this.env);
     if (!this.enabled) {
       return {
-        // No SSH_ASKPASS here: forced onto a helper that answers nothing, ssh
-        // would take every prompt it could have asked on a tty as a no.
-        GIT_ASKPASS: path.join(this.helperDir, "askpass-empty.sh")
+        // Not GING's helper for ssh: forced onto one that answers nothing,
+        // ssh would take every prompt it could have asked on a tty as a no.
+        GIT_ASKPASS: path.join(this.helperDir, "askpass-empty.sh"),
+        ...(own === undefined ? {} : { SSH_ASKPASS: own, SSH_ASKPASS_REQUIRE: "force" })
       };
     }
     const env: AskpassEnvironment = {
@@ -245,11 +249,9 @@ export class AskpassManager {
     };
     // The user's own askpass (ksshaskpass and its keyring, …) answers ssh
     // where ssh would call it anyway: SSH_ASKPASS set, and a display to show
-    // it on. Their values reach ssh as they are (#532).
-    if (!hasOwnSshAskpass(this.env)) {
-      env.SSH_ASKPASS = helper;
-      env.SSH_ASKPASS_REQUIRE = "force";
-    }
+    // it on (#532). Forced either way, never ssh's tty (#597).
+    env.SSH_ASKPASS = own ?? helper;
+    env.SSH_ASKPASS_REQUIRE = "force";
     return env;
   }
 }
@@ -275,9 +277,11 @@ export function withoutAskpass(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return rest;
 }
 
-/** The user has an SSH_ASKPASS of their own that ssh would use. */
-function hasOwnSshAskpass(env: NodeJS.ProcessEnv): boolean {
-  return !!env["SSH_ASKPASS"] && (!!env["DISPLAY"] || !!env["WAYLAND_DISPLAY"]);
+/** The user's own SSH_ASKPASS, when ssh would use it: set, and a display to
+ *  show it on. */
+function ownSshAskpass(env: NodeJS.ProcessEnv): string | undefined {
+  const own = env["SSH_ASKPASS"];
+  return own && (env["DISPLAY"] || env["WAYLAND_DISPLAY"]) ? own : undefined;
 }
 
 /** Puts one request to `prompts`; resolves to what goes back to the helper. */
