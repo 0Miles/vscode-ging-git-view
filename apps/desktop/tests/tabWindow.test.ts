@@ -962,6 +962,53 @@ describe("bringing back the Tabs of a repository and its worktrees", () => {
     expect(second.shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
     expect(second.repoTabs()[0].content.standalone).toBe(false);
   });
+
+  it("brings back no standalone Tab on the main worktree under another spelling, focusing its repository's Tab", async () => {
+    const { userData, session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const alias = `${main}-alias`;
+    fs.symlinkSync(main, alias, "junction");
+    // The link alone: never a removal that could follow it into the folder.
+    onTestFinished(() => fs.unlinkSync(alias));
+    writeOpenTabs(
+      userData,
+      [
+        { repo: main, worktree: linked },
+        { repo: main, worktree: alias, standalone: true }
+      ],
+      1
+    );
+    rmrf(linked);
+
+    const { window, shown } = session();
+    await window.restore();
+
+    expect(shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
+  });
+
+  it("focuses the repository's Tab, not the Tab brought back last, when the standalone one in front does not come back", async () => {
+    const { userData, session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const other = repoWithWorktree().main;
+    writeOpenTabs(
+      userData,
+      [
+        { repo: main, worktree: linked },
+        { repo: other, worktree: other },
+        { repo: main, worktree: main, standalone: true }
+      ],
+      2
+    );
+    rmrf(linked);
+
+    const { window, shown } = session();
+    await window.restore();
+
+    expect(shown()).toEqual([
+      { repo: main, page: "graph", focused: true },
+      { repo: other, page: "graph", focused: false }
+    ]);
+  });
 });
 
 // #501: the Welcome page is a new tab's, in a view of its own, and the window
