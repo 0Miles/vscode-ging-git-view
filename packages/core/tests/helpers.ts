@@ -162,6 +162,12 @@ export function toRepoPath(p: string): string {
   return p.replace(/\\/g, "/");
 }
 
+/** `dir` spelled with its Windows 8.3 short names, as `cmd` expands `%~sI`;
+ *  `dir` itself where the volume generates none. Windows only. */
+export function shortPathOf(dir: string): string {
+  return cp.execSync(`for %I in ("${dir}") do @echo %~sI`, { shell: "cmd.exe" }).toString().trim();
+}
+
 /**
  * A fresh temp directory, spelled the way git reports it. `os.tmpdir()` can be
  * an 8.3 short name on Windows (C:/Users/RUNNER~1) and a symlink on macOS

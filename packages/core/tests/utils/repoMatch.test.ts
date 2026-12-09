@@ -1,4 +1,3 @@
-import { execSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -14,7 +13,7 @@ import {
   resolveToKnownRepo
 } from "@ging/core/backend/utils/repoMatch";
 
-import { makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+import { makeTempDir, rmrf, shortPathOf, toRepoPath } from "@ging/core/tests/helpers";
 
 describe("repoContainingPath", () => {
   it("returns the repo whose root contains the file", () => {
@@ -69,11 +68,6 @@ describe("resolveToKnownRepo", () => {
   });
 });
 
-/** `dir` spelled with its Windows 8.3 short names, as `cmd` expands `%~sI`. */
-function shortPathOf(dir: string): string {
-  return execSync(`for %I in ("${dir}") do @echo %~sI`, { shell: "cmd.exe" }).toString().trim();
-}
-
 // The real file system, through the default realpath: the spellings one
 // directory can go by that only the OS can tell are the same (#413).
 describe("resolveToKnownRepo (real file system)", () => {
@@ -124,6 +118,21 @@ describe("resolveToKnownRepo (real file system)", () => {
 
     expect(resolveToKnownRepo(toRepoPath(link), [known])).toBe(known);
     expect(native).toHaveBeenCalled();
+  });
+
+  it("resolves an off-line known repo once per retry time, by default (#622)", () => {
+    // Source Control's mapping and opening the graph at a target both ask.
+    const { parent, repo } = makeLongNamedRepo();
+    const offline = toRepoPath(path.join(parent, "offline"));
+    const original = fs.realpathSync.native;
+    const native = vi
+      .spyOn(fs.realpathSync, "native")
+      .mockImplementation(((p: fs.PathLike) => original(p)) as typeof original);
+
+    expect(resolveToKnownRepo(toRepoPath(repo), [offline])).toBeNull();
+    expect(resolveToKnownRepo(toRepoPath(repo), [offline])).toBeNull();
+
+    expect(native.mock.calls.filter(([p]) => p === offline)).toHaveLength(1);
   });
 
   it("matches nothing for a path that does not exist", () => {
@@ -188,6 +197,9 @@ function recordingRealpath() {
 function realpathFrom(table: Record<string, string>): (p: string) => string | null {
   return (p) => table[p] ?? null;
 }
+
+/** Lets the locator's background resolutions finish. */
+const settled = () => new Promise((resolve) => setImmediate(resolve));
 
 // Every spelling of a file finds the known repository holding it: what inline
 // blame and "open to the repo of the active editor" both look up (#435).
@@ -349,12 +361,21 @@ describe("createRepoLocator", () => {
   });
 });
 
+/** A locator over `realpath`, resolving repositories in the background
+ *  through it too. */
+function locatorOver(realpath: (p: string) => string | null) {
+  return createRepoLocator(realpath, { repoRealpathInBackground: async (p) => realpath(p) });
+}
+
 // A nested worktree or clone the outer repository's spelling reaches, but that
 // is known only by another spelling (git's, say): the file still goes to the
-// innermost repository (#521).
+// innermost repository (#521), once the known repositories' real paths are in
+// from the background (#622).
 describe("createRepoLocator with a nested repo known by another spelling", () => {
-  it("finds the nested repo, not the outer one the path starts with", () => {
-    const locate = createRepoLocator(recordingRealpath().realpath);
+  it("finds the nested repo, not the outer one the path starts with", async () => {
+    const locate = locatorOver(recordingRealpath().realpath);
+    locate("/link/app/wt/src/x.ts", ["/link/app", "/real/app/wt"]);
+    await settled();
 
     expect(locate("/link/app/wt/src/x.ts", ["/link/app", "/real/app/wt"])).toEqual({
       repo: "/real/app/wt",
@@ -362,14 +383,29 @@ describe("createRepoLocator with a nested repo known by another spelling", () =>
     });
   });
 
-  it("has nothing at the nested repo's root itself", () => {
-    const locate = createRepoLocator(recordingRealpath().realpath);
+  it("answers from the strings until the real paths are in, without resolving on the call", () => {
+    const { realpath, calls } = recordingRealpath();
+    const locate = createRepoLocator(realpath, { repoRealpathInBackground: async () => null });
+
+    expect(locate("/link/app/wt/src/x.ts", ["/link/app", "/real/app/wt"])).toEqual({
+      repo: "/link/app",
+      filePath: "wt/src/x.ts"
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("has nothing at the nested repo's root itself", async () => {
+    const locate = locatorOver(recordingRealpath().realpath);
+    locate("/link/app/wt", ["/link/app", "/real/app/wt"]);
+    await settled();
 
     expect(locate("/link/app/wt", ["/link/app", "/real/app/wt"])).toBeNull();
   });
 
-  it("keeps the outer repo for a file outside the nested one", () => {
-    const locate = createRepoLocator(recordingRealpath().realpath);
+  it("keeps the outer repo for a file outside the nested one", async () => {
+    const locate = locatorOver(recordingRealpath().realpath);
+    locate("/link/app/src/a.ts", ["/link/app", "/real/app/wt"]);
+    await settled();
 
     expect(locate("/link/app/src/a.ts", ["/link/app", "/real/app/wt"])).toEqual({
       repo: "/link/app",
@@ -377,9 +413,11 @@ describe("createRepoLocator with a nested repo known by another spelling", () =>
     });
   });
 
-  it("does not resolve the file when no known repo lies inside the outer one on disk", () => {
+  it("does not resolve the file when no known repo lies inside the outer one on disk", async () => {
     const { realpath, calls } = recordingRealpath();
-    const locate = createRepoLocator(realpath);
+    const locate = locatorOver(realpath);
+    locate("/link/app/src/b.ts", ["/link/app", "/work/other"]);
+    await settled();
 
     expect(locate("/link/app/src/a.ts", ["/link/app", "/work/other"])).toEqual({
       repo: "/link/app",
@@ -388,9 +426,11 @@ describe("createRepoLocator with a nested repo known by another spelling", () =>
     expect(calls).not.toContain("/link/app/src/a.ts");
   });
 
-  it("does not resolve the file for a nested repo spelled the same way as the outer one", () => {
+  it("does not resolve the file for a nested repo spelled the same way as the outer one", async () => {
     const { realpath, calls } = recordingRealpath();
-    const locate = createRepoLocator(realpath);
+    const locate = locatorOver(realpath);
+    locate("/work/app/src/b.ts", ["/work/app", "/work/app/sub"]);
+    await settled();
 
     expect(locate("/work/app/src/a.ts", ["/work/app", "/work/app/sub"])).toEqual({
       repo: "/work/app",
@@ -477,6 +517,29 @@ describe("rememberingFailures", () => {
     expect(REALPATH_RETRY_MS).toBe(30_000);
   });
 
+  it("answers a failed path by its last real path while the failure is remembered (#624)", () => {
+    const clock = { now: 0 };
+    const state = { mounted: true };
+    // S1 and S2 are two spellings of R; S1 is on a share that goes off line.
+    const realpath = rememberingFailures(
+      (p) => (p === "/S1" ? (state.mounted ? "/R" : null) : p === "/S2" ? "/R" : null),
+      () => clock.now
+    );
+    expect(reposNotYetKnown(["/S1"], [], realpath)).toEqual(["/S1"]);
+    state.mounted = false;
+    clock.now = 1_000;
+    expect(realpath("/S1")).toBe("/R");
+    clock.now = 20_000;
+
+    expect(reposNotYetKnown(["/S2"], ["/S1"], realpath)).toEqual([]);
+  });
+
+  it("still matches nothing for a known repo that never resolved", () => {
+    const realpath = rememberingFailures((p) => (p === "/S2" ? "/R" : null));
+
+    expect(reposNotYetKnown(["/S2"], ["/S1"], realpath)).toEqual(["/S2"]);
+  });
+
   it("does not remember a path that resolved", () => {
     const calls: string[] = [];
     const realpath = rememberingFailures((p) => {
@@ -543,6 +606,70 @@ describe("createRepoLocator with a known repo off line", () => {
       repo: "//nas/repo",
       filePath: "src/a.ts"
     });
+  });
+
+  it("finds a file again once a repo that failed resolves, with the known repos unchanged (#624)", () => {
+    // //nas/sub is a repo nested in /real/app on disk, its share off line at
+    // first; the file is spelled through a link, so it is resolved on disk.
+    const state = { mounted: false };
+    const clock = { now: 0 };
+    const locate = createRepoLocator(
+      (p) =>
+        ({
+          "/link/app/sub/x.ts": "/real/app/sub/x.ts",
+          "/real/app": "/real/app",
+          "//nas/sub": state.mounted ? "/real/app/sub" : undefined
+        })[p] ?? null,
+      { now: () => clock.now }
+    );
+    const known = ["/real/app", "//nas/sub"];
+
+    expect(locate("/link/app/sub/x.ts", known)).toEqual({
+      repo: "/real/app",
+      filePath: "sub/x.ts"
+    });
+    state.mounted = true;
+    clock.now = REALPATH_RETRY_MS - 1;
+    expect(locate("/link/app/sub/x.ts", known)).toEqual({
+      repo: "/real/app",
+      filePath: "sub/x.ts"
+    });
+    clock.now = REALPATH_RETRY_MS;
+
+    expect(locate("/link/app/sub/x.ts", known)).toEqual({ repo: "//nas/sub", filePath: "x.ts" });
+  });
+
+  it("never resolves an off-line repo on the calling thread for a file its string places in a local one (#622)", async () => {
+    // L is local; O is off line, whether asked directly or in the background.
+    const L = "/work/app";
+    const O = "//nas/repo";
+    const syncCalls: string[] = [];
+    const backgroundCalls: string[] = [];
+    const resolve = (p: string): string | null => (p.startsWith("/work/") ? p : null);
+    const clock = { now: 0 };
+    const locate = createRepoLocator(
+      (p) => {
+        syncCalls.push(p);
+        return resolve(p);
+      },
+      {
+        now: () => clock.now,
+        repoRealpathInBackground: async (p) => {
+          backgroundCalls.push(p);
+          return resolve(p);
+        }
+      }
+    );
+
+    for (let t = 0; t <= 60_000; t += 1_000) {
+      clock.now = t;
+      const file = `${L}/src/f${t % 7_000}.ts`;
+      expect(locate(file, [L, O])).toEqual({ repo: L, filePath: file.slice(L.length + 1) });
+      await settled();
+    }
+
+    expect(syncCalls.filter((p) => p === O)).toEqual([]);
+    expect(backgroundCalls).toContain(O);
   });
 
   it("keeps a miss no failure led to for as long as the known repos stay the same", () => {
