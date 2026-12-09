@@ -51,8 +51,9 @@ const FETCH_FAILED = "error.unableToFetch";
 /** GIT_SSH_COMMAND for a fetch made to ask nobody (#532, #597): runs the ssh
  *  command git would have run — `GING_SSH_COMMAND` (the GIT_SSH_COMMAND of
  *  `net.gitEnv`), else the `core.sshCommand` of the repository whose git runs
- *  ssh, else `ssh` — with the batch flag of its kind, and writes which it
- *  chose as a line of `GING_SSH_AUDIT`. Looked up each time ssh runs, not
+ *  ssh, else `ssh` — with the batch flag of its kind, and writes the kind
+ *  and the flag it chose (not the command, which may hold a secret) as a
+ *  line of `GING_SSH_AUDIT`, when that names a file. Looked up each time ssh runs, not
  *  once: a `fetch --all` that recurses into a submodule runs ssh from the
  *  submodule's git, with the submodule's own `core.sshCommand` (#532 review
  *  1). Git runs ssh in the top of that repository's worktree with GIT_DIR and
@@ -113,7 +114,8 @@ const BATCH_SSH_COMMAND = [
   // Given TortoisePlink's options, git has put `-batch` among them itself.
   '    tortoiseplink) m=-batch; [ "$s" = tortoiseplink ] || b=$m ;;',
   "  esac",
-  '  [ -z "$GING_SSH_AUDIT" ] || printf \'%s\\n\' "$v, ${m:-no batch flag}: $c" >> "$GING_SSH_AUDIT"',
+  // The kind and the flag, never the command: it may hold a secret.
+  '  [ -z "$GING_SSH_AUDIT" ] || printf \'%s\\n\' "$v, ${m:-no batch flag}" >> "$GING_SSH_AUDIT"',
   '  if [ "$s" = ssh ] && [ "$v" != ssh ]; then',
   "    while case $1 in -o|-p) shift 2 ;; -4|-6) shift ;; *) false ;; esac; do :; done",
   '    if [ "$v" = simple ]; then',
@@ -141,7 +143,8 @@ const shPath = (file: string): string =>
  *  fails it, to be told only in the log; the user's own Fetch still asks.
  *  Git's prompts go to no askpass (an empty GIT_ASKPASS is taken over
  *  core.askPass and SSH_ASKPASS) and not to the terminal. ssh runs with the
- *  batch flag of its kind (`BATCH_SSH_COMMAND`), which `audit` records, and
+ *  batch flag of its kind (`BATCH_SSH_COMMAND`), which `audit` records when
+ *  there is one, and
  *  with an empty SSH_ASKPASS: BatchMode stops ssh's questions but not its
  *  notices, which it shows through any SSH_ASKPASS it inherits — the user's
  *  own included — when there is a display, whatever SSH_ASKPASS_REQUIRE says
@@ -150,7 +153,7 @@ const shPath = (file: string): string =>
  *  environment has no GIT_SSH_COMMAND to give (`gitChildEnv` keeps it from
  *  git); one in `net.gitEnv` is what every git of the fetch would run,
  *  submodules' too, and stays so. */
-function quietNetworkGit(net: NetworkGit, audit: string): NetworkGit {
+function quietNetworkGit(net: NetworkGit, audit: string | undefined): NetworkGit {
   const own = net.gitEnv?.["GIT_SSH_COMMAND"];
   return {
     ...net,
@@ -165,7 +168,7 @@ function quietNetworkGit(net: NetworkGit, audit: string): NetworkGit {
       GIT_SSH_COMMAND: BATCH_SSH_COMMAND,
       ...(own ? { GING_SSH_COMMAND: own } : {}),
       GING_GIT: shPath(net.gitPath()),
-      GING_SSH_AUDIT: shPath(audit)
+      GING_SSH_AUDIT: audit === undefined ? "" : shPath(audit)
     }
   };
 }
@@ -213,10 +216,14 @@ export function createFetchService(deps: FetchServiceDeps) {
   const aborted = () => net?.signal?.aborted === true;
   /** A tick's fetch of every remote of `repo`, made to ask nobody, and a
    *  line in the log for each ssh it ran, saying which batch flag it was
-   *  given (#597). */
+   *  given (#597). The lines are best-effort: without a temp folder to
+   *  write them to, the fetch runs all the same, unrecorded, and a folder
+   *  that cannot be removed leaves the fetch's outcome as it was. */
   const quietFetch = async (repo: string, network: NetworkGit): Promise<void> => {
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ging-autofetch-"));
-    const audit = path.join(dir, "ssh");
+    const dir = await fs.promises
+      .mkdtemp(path.join(os.tmpdir(), "ging-autofetch-"))
+      .catch(() => undefined);
+    const audit = dir === undefined ? undefined : path.join(dir, "ssh");
     try {
       await fetchAll(
         stoppableNetworkCommands(
@@ -226,8 +233,10 @@ export function createFetchService(deps: FetchServiceDeps) {
         )
       );
     } finally {
-      for (const line of await linesOf(audit)) deps.logger?.log(`Auto-fetch: ssh ${line}`);
-      await fs.promises.rm(dir, { recursive: true, force: true });
+      if (dir !== undefined && audit !== undefined) {
+        for (const line of await linesOf(audit)) deps.logger?.log(`Auto-fetch: ssh ${line}`);
+        await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+      }
     }
   };
   net?.signal?.addEventListener("abort", stopAutoFetch, { once: true });

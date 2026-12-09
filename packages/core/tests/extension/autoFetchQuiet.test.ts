@@ -195,10 +195,10 @@ function recordingSsh(name: string, { probe = false } = {}) {
   };
 }
 
-/** What a tick logs of an ssh it ran: its kind, the batch flag it was given,
- *  and the command. */
+/** What a tick logs of an ssh it ran: its kind and the batch flag it was
+ *  given, nothing more. */
 const audited = (kind: string, flag: string) =>
-  expect.stringMatching(new RegExp(`^Auto-fetch: ssh ${kind}, ${flag}: `));
+  expect.stringMatching(new RegExp(`^Auto-fetch: ssh ${kind}, ${flag}$`));
 
 /** A fetch service over a repository whose `origin` is `url`, its git run
  *  with GING's askpass, whose prompts are counted and dismissed. */
@@ -426,6 +426,19 @@ describe.skipIf(process.platform === "win32")("the batch flag of a tick's ssh", 
     expect(h.logged[0]).toEqual(audited("plink", "-batch"));
   }, 40_000);
 
+  // Given TortoisePlink's options, git puts `-batch` among them itself.
+  it("is TortoisePlink's -batch, once, for a command ssh.variant says is tortoiseplink", async () => {
+    const client = recordingSsh("my-client");
+    const h = setUp(PORT_URL);
+    git(["config", "core.sshCommand", client.command], h.repo);
+    git(["config", "ssh.variant", "tortoiseplink"], h.repo);
+
+    await h.tick();
+
+    expect(client.runs()).toEqual([["-batch", "-P", "2222", HOST, UPLOAD_PACK]]);
+    expect(h.logged[0]).toEqual(audited("tortoiseplink", "-batch"));
+  }, 40_000);
+
   it("is none for a command ssh.variant says is putty", async () => {
     const client = recordingSsh("my-client");
     const h = setUp(PORT_URL);
@@ -497,6 +510,39 @@ describe.skipIf(process.platform === "win32")("the batch flag of a tick's ssh", 
     expect(runs).toHaveLength(1);
     expect(runs[0].slice(0, 2)).toEqual(["-o", "BatchMode=yes"]);
     expect(runs[0].slice(-4)).toEqual(["-p", "2222", HOST, UPLOAD_PACK]);
+  }, 40_000);
+
+  // The command may hold a secret (`sshpass -p …`, a token in an option):
+  // the log has the kind and the flag only.
+  it("logs which batch flag, not the command it was given to", async () => {
+    const client = recordingSsh("ssh");
+    const h = setUp("ssh://git@example.invalid/repo.git");
+    git(["config", "core.sshCommand", `${client.command} -o SetEnv=TOKEN=hunter2-secret`], h.repo);
+
+    await h.tick();
+
+    expect(client.runs()[0].slice(0, 4)).toEqual([
+      "-o",
+      "SetEnv=TOKEN=hunter2-secret",
+      "-o",
+      "BatchMode=yes"
+    ]);
+    expect(h.logged[0]).toBe("Auto-fetch: ssh ssh, -o BatchMode=yes");
+    expect(h.logged.join("\n")).not.toContain("hunter2-secret");
+  }, 40_000);
+
+  // The log's lines go through a temp folder; the fetch must not need one.
+  it("fetches all the same when there is no temp folder for its log lines", async () => {
+    const remote = makeRepo();
+    onTestFinished(() => rmrf(remote));
+    const h = setUp(remote);
+    git(["commit", "--allow-empty", "-m", "new"], remote);
+    vi.stubEnv("TMPDIR", path.join(remote, "no-such-folder"));
+
+    await h.tick();
+
+    expect(rev(h.repo, "refs/remotes/origin/main")).toBe(rev(remote, "main"));
+    expect(h.logged).toEqual([]);
   }, 40_000);
 
   // ssh shows a notice — a FIDO key's `Confirm user presence` — through the
