@@ -403,6 +403,8 @@ export function createDesktopWatcher(
     // already under way may have begun before the folder now there.
     start(repo) {
       stop();
+      // Settles once it watches `repo`, or has given up on it: the graph's
+      // reload waits on it to watch again (#523).
       const self: NonNullable<typeof starting> = {
         repo,
         done: inTime(looks.fresh(repo)).then((was) => {
@@ -413,6 +415,7 @@ export function createDesktopWatcher(
         })
       };
       starting = self;
+      return self.done;
     },
     // A watch on a folder that went away watches what is gone, though its path
     // names a folder again (#523): a disk mounted again, a clone made anew.
