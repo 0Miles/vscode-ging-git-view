@@ -116,6 +116,19 @@ describe("RepoFileWatcher", () => {
     expect(fsWatcher.disposed).toBe(true);
   });
 
+  it("says since when it watches the repo it was started on, until stopped (#625)", () => {
+    const watcher = new RepoFileWatcher(vi.fn());
+    expect(watcher.watchedSince("/repo")).toBeNull();
+    const before = performance.now();
+    watcher.start("/repo");
+    const since = watcher.watchedSince("/repo")!;
+    expect(since).toBeGreaterThanOrEqual(before);
+    expect(since).toBeLessThanOrEqual(performance.now());
+    expect(watcher.watchedSince("/other")).toBeNull();
+    watcher.stop();
+    expect(watcher.watchedSince("/repo")).toBeNull();
+  });
+
   it("says it watches the repo it was started on, until stopped (#523)", async () => {
     const watcher = new RepoFileWatcher(vi.fn());
     expect(await watcher.isWatching("/repo")).toBe(false);

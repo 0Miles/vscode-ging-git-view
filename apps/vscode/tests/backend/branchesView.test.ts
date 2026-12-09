@@ -65,13 +65,22 @@ vi.mock("vscode", () => {
 });
 
 const made: string[] = [];
+
+/** A read that lands a while after it began. */
+const landLate = () => new Promise<void>((resolve) => setTimeout(resolve, 300));
 afterEach(() => {
   made.splice(0).forEach(rmrf);
 });
 
+/** The graph's watch of the repository: since when (`performance.now()`),
+ *  or none. */
+type Watch = { since: number | null };
+
 /** The Branches view on a real repository with branches `gone` and `kept`,
- *  its tree built; and how many times it read the repository's branches. */
-async function viewOn(watched: () => boolean) {
+ *  its tree built; and how many times it read the repository's branches.
+ *  `onRead` is told of each read as it begins, which waits on what it
+ *  returns. */
+async function viewOn(watch: Watch, onRead: () => Promise<void> | void = () => {}) {
   const repo = toRepoPath(makeRepo());
   made.push(repo);
   git(["branch", "gone"], repo);
@@ -83,8 +92,9 @@ async function viewOn(watched: () => boolean) {
   let reads = 0;
   const filterStore = createBranchFilterStore();
   const branchFacts = createBranchFacts({
-    readSnapshot: (r, showRemote) => {
+    readSnapshot: async (r, showRemote) => {
       reads++;
+      await onRead();
       return read(r, showRemote);
     },
     filterStore,
@@ -103,7 +113,7 @@ async function viewOn(watched: () => boolean) {
     resolveShowMerged: () => true,
     resolveExemptPatterns: () => [],
     worktreeIcon: { light: {} as never, dark: {} as never },
-    isWatched: async (r) => r === repo && watched()
+    watchedSince: async (r) => (r === repo ? watch.since : null)
   });
   const provider = tree.provider!;
   const built = new Promise<void>((resolve) => provider.onDidChangeTreeData(() => resolve()));
@@ -120,7 +130,7 @@ async function viewOn(watched: () => boolean) {
 
 describe("the Branches view's batch targets (#625)", () => {
   it("are planned on the branches as they are now when nothing watches the repository", async () => {
-    const s = await viewOn(() => false);
+    const s = await viewOn({ since: null });
     const selection = [s.leaf("gone"), s.leaf("kept")];
     // Deleted outside GING, with the graph closed or hidden: nothing redrew the
     // tree, which still lists it.
@@ -130,8 +140,40 @@ describe("the Branches view's batch targets (#625)", () => {
     expect(resolved).toEqual({ repo: s.repo, targets: ["kept"], skipped: [] });
   });
 
-  it("read nothing more when the graph's watcher watches the repository", async () => {
-    const s = await viewOn(() => true);
+  it("are planned on a tree built after the batch began, though another reload overtook its read (review F1)", async () => {
+    // The batch's own read is overtaken by another, begun while it reads and
+    // landing after it: the auto-fetch's refresh, or the user's.
+    const race = { armed: false, overtaken: false };
+    const s = await viewOn({ since: null }, () => {
+      if (!race.armed) return;
+      if (race.overtaken) return landLate();
+      race.overtaken = true;
+      s.view.refresh({ hard: true });
+    });
+    const selection = [s.leaf("gone"), s.leaf("kept")];
+    git(["branch", "-D", "gone"], s.repo);
+    race.armed = true;
+
+    const resolved = await s.view.actionTargetsForSelection(selection, "delete");
+    expect(resolved).toEqual({ repo: s.repo, targets: ["kept"], skipped: [] });
+  });
+
+  it("are planned on the branches as they are now once the graph is shown again after a change made while hidden (review F2)", async () => {
+    const watch: Watch = { since: performance.now() };
+    const s = await viewOn(watch);
+    const selection = [s.leaf("gone"), s.leaf("kept")];
+    // Hidden: its watcher stopped. Deleted outside GING meanwhile.
+    watch.since = null;
+    git(["branch", "-D", "gone"], s.repo);
+    // Shown again: watched anew, but the new watch heard nothing of it.
+    watch.since = performance.now();
+
+    const resolved = await s.view.actionTargetsForSelection(selection, "delete");
+    expect(resolved).toEqual({ repo: s.repo, targets: ["kept"], skipped: [] });
+  });
+
+  it("read nothing more when the graph's watcher has watched the repository since before the tree was read", async () => {
+    const s = await viewOn({ since: performance.now() });
     const selection = [s.leaf("gone"), s.leaf("kept")];
     const before = s.reads();
 

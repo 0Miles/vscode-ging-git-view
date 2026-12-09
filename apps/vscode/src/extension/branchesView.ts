@@ -168,10 +168,12 @@ type BranchesProviderDeps = {
   resolveExemptPatterns: () => string[];
   /** The icon of a branch another worktree has checked out (#508). */
   worktreeIcon: WorktreeIconPath;
-  /** Whether the graph's file watcher watches `repo` now. Nothing else redraws
-   *  the tree after a change made outside GING: while nothing watches (the
-   *  graph closed or hidden), a batch re-reads the branches first (#625). */
-  isWatched: (repo: string) => PromiseLike<boolean>;
+  /** Since when (`performance.now()`) the graph's file watcher has watched
+   *  `repo`, or null when it does not. Nothing else redraws the tree after a
+   *  change made outside GING: unless it has watched since before the tree
+   *  was read — the graph closed, or hidden, or shown again since — a batch
+   *  re-reads the branches first (#625). */
+  watchedSince: (repo: string) => PromiseLike<number | null>;
 };
 
 class BranchesProvider implements vscode.TreeDataProvider<BranchItem> {
@@ -185,6 +187,13 @@ class BranchesProvider implements vscode.TreeDataProvider<BranchItem> {
   private defaultBranch: string | null = null;
   // Guards against an in-flight fetch being overwritten by a slower earlier one.
   private fetchId = 0;
+  // The reload begun last, and the fetchId of the one that built the tree: a
+  // reread overtaken by a newer reload waits for that one (#625 review F1).
+  private latest: Promise<void> = Promise.resolve();
+  private builtId = 0;
+  // When (`performance.now()`) the read behind the tree began: what the tree
+  // shows is the repository as it was then, or later.
+  private builtFrom = -Infinity;
   // Bumped by "Show All" to re-key leaf items and so clear the visual selection.
   private selectionGen = 0;
   // Bumped by the Collapse button to re-key folder items: fresh ids fall back
@@ -207,23 +216,54 @@ class BranchesProvider implements vscode.TreeDataProvider<BranchItem> {
     if (repo === this.repo) return;
     this.repo = repo;
     this.roots = [];
-    void this.reload();
+    void this.start(false);
   }
 
   /** Rebuild the tree. `hard` forces a real git read rather than one served
    *  from the shared read's coalescing window — for the user's own Refresh, not
    *  for the reloads that follow a toggle or a setting change. */
   refresh(opts?: { hard?: boolean }): void {
-    void this.reload(opts?.hard === true);
+    void this.start(opts?.hard === true);
   }
 
-  /** Rebuild the tree from a real git read, resolving once it is built. */
-  reread(): Promise<void> {
-    return this.reload(true);
+  /** Rebuild the tree from a real git read, resolving once a read begun no
+   *  earlier than this one has built it: this one, or one that overtook it
+   *  (#625 review F1). */
+  async reread(): Promise<void> {
+    const since = this.fetchId + 1;
+    await this.start(true);
+    while (this.builtId < since) {
+      const waiting = this.latest;
+      // oxlint-disable-next-line no-await-in-loop -- each wait is on the reload that overtook the last
+      await waiting;
+      // No newer reload to wait for: nothing more will build it.
+      if (waiting === this.latest && this.builtId < since) return;
+    }
+  }
+
+  /** When the read behind the tree as it is began (`performance.now()`). */
+  getBuiltFrom(): number {
+    return this.builtFrom;
+  }
+
+  private start(hard: boolean): Promise<void> {
+    const id = this.fetchId + 1;
+    const reload = this.reload(hard);
+    // Unless a newer one began while this one began (its read can call back
+    // synchronously): `latest` is the newest.
+    if (this.fetchId === id) this.latest = reload;
+    return reload;
+  }
+
+  private built(id: number, from: number): void {
+    this.builtId = id;
+    this.builtFrom = from;
+    this._onDidChangeTreeData.fire();
   }
 
   private async reload(hard = false): Promise<void> {
     const id = ++this.fetchId;
+    const begun = performance.now();
     const repo = this.repo;
     const showInactive = repo !== null && this.deps.resolveShowInactive(repo);
     const showMerged = repo !== null && this.deps.resolveShowMerged(repo);
@@ -246,7 +286,7 @@ class BranchesProvider implements vscode.TreeDataProvider<BranchItem> {
     if (repo === null) {
       this.roots = [];
       this.defaultBranch = null;
-      this._onDidChangeTreeData.fire();
+      this.built(id, begun);
       return;
     }
     try {
@@ -267,7 +307,7 @@ class BranchesProvider implements vscode.TreeDataProvider<BranchItem> {
       this.roots = [];
       this.defaultBranch = null;
     }
-    this._onDidChangeTreeData.fire();
+    this.built(id, begun);
   }
 
   getTreeItem(element: BranchItem): vscode.TreeItem {
@@ -564,10 +604,11 @@ export function createBranchesView(deps: BranchesProviderDeps) {
    *  the one, hence the `[item]` fallback at the call sites.
    *
    *  Planned on the tree, which only the graph's watcher keeps current with
-   *  changes made outside GING: while it does not watch the repo (the graph
-   *  closed, or hidden, its watcher stopped), the branches are read
-   *  again first, so a branch deleted meanwhile is no target and one checked
-   *  out elsewhere meanwhile is skipped (#625). */
+   *  changes made outside GING: unless it has watched the repo since before
+   *  the tree was read — not while the graph is closed or hidden, nor for a
+   *  change made before it was shown again (#625 review F2) — the branches
+   *  are read again first, so a branch deleted meanwhile is no target and one
+   *  checked out elsewhere meanwhile is skipped (#625). */
   const actionTargetsForSelection = async (
     items: unknown[],
     action: BatchAction
@@ -577,7 +618,8 @@ export function createBranchesView(deps: BranchesProviderDeps) {
     const selected = selectedBranchRefs(
       items.filter((i): i is BranchItem => i instanceof BranchItem)
     );
-    if (!(await deps.isWatched(repo))) await provider.reread();
+    const since = await deps.watchedSince(repo);
+    if (since === null || since >= provider.getBuiltFrom()) await provider.reread();
     // Moved to another repo meanwhile: the selection was made in this one.
     if (provider.getRepo() !== repo) return null;
     return actionTargetRefs(repo, resolveActionTargets(provider.getRoots(), selected, action));

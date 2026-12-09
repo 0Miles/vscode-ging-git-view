@@ -28,6 +28,8 @@ export class RepoFileWatcher {
   /** Bumped by every start and stop: git's answer for a repo left since it
    *  was asked watches nothing. */
   private generation = 0;
+  /** When (`performance.now()`) it began watching `repo`. */
+  private startedAt = 0;
   private refreshTimeout: NodeJS.Timeout | null = null;
   private muted: boolean = false;
   private resumeAt: number = 0;
@@ -43,6 +45,7 @@ export class RepoFileWatcher {
     }
 
     this.repo = repo;
+    this.startedAt = performance.now();
     const started = ++this.generation;
     this.fsWatcher = vscode.workspace.createFileSystemWatcher(repo + "/**");
     this.fsWatcher.onDidCreate((uri) => this.refresh(uri));
@@ -59,6 +62,12 @@ export class RepoFileWatcher {
       },
       () => {}
     );
+  }
+
+  /** Since when (`performance.now()`) it has watched `repo`, or null when it
+   *  does not: what it heard of only covers changes made since (#625). */
+  public watchedSince(repo: string): number | null {
+    return this.fsWatcher !== null && this.repo === repo ? this.startedAt : null;
   }
 
   public isWatching(repo: string) {

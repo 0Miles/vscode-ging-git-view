@@ -596,8 +596,8 @@ describe("the desktop Watcher when its folder is deleted (#515)", () => {
     await wait(50);
 
     rmrf(worktrees);
-    for (const w of fakeWatches.made.filter((w) => w.folder === worktrees)) {
-      w.send("rename", "other");
+    for (const watch of fakeWatches.made.filter((w) => w.folder === worktrees)) {
+      watch.send("rename", "other");
     }
     await vi.waitFor(() => expect(errors).toHaveLength(1));
     await s.settle();
