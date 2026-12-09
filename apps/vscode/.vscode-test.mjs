@@ -11,6 +11,17 @@ import { download } from "@vscode/test-electron";
 // lookup of the latest stable on the way (#603).
 const version = process.env.VSCODE_TEST_VERSION || "stable";
 
+/** Whether test-cli's command line names a VS Code version: its option
+ *  `code-version`, which its yargs also takes as `codeVersion`, each either
+ *  `--option value` or `--option=value`; nothing after a `--`. */
+function codeVersionGiven() {
+  const own = process.argv.slice(2);
+  const end = own.indexOf("--");
+  return (end === -1 ? own : own.slice(0, end)).some((arg) =>
+    /^--(?:code-version|codeVersion)(?:=|$)/.test(arg)
+  );
+}
+
 /**
  * On macOS, the path of the downloaded VS Code's own executable when
  * @vscode/test-electron would not find it, else undefined (#602).
@@ -22,10 +33,11 @@ const version = process.env.VSCODE_TEST_VERSION || "stable";
  * @vscode/test-electron that reads the name from the app's Info.plist (3.x)
  * needs Node 22, which the extension tests' CI job does not run. So the same
  * download it would make is made here, and the name read the same way.
- * A `--code-version` given on the command line is left to test-cli.
+ * A version given on the command line is left to test-cli: an executable named
+ * here would win over it, and the suite would run on stable instead.
  */
 async function macExecutable() {
-  if (process.platform !== "darwin" || process.argv.includes("--code-version")) return undefined;
+  if (process.platform !== "darwin" || codeVersionGiven()) return undefined;
   const expected = await download({ version });
   if (fs.existsSync(expected)) return undefined;
   const contents = path.dirname(path.dirname(expected));
