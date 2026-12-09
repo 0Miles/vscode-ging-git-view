@@ -76,7 +76,7 @@ import { type AppCommands, createAppCommands } from "./appCommands";
 import { type AppMenuCommands, appMenuTemplate, menuFocus } from "./appMenu";
 import { CHANNELS } from "./channels";
 import { createGraphInstance, type GraphInstance, type InstanceCommands } from "./graphInstance";
-import { handleLaterLaunches } from "./laterLaunches";
+import { handleLaterLaunches, tabTook } from "./laterLaunches";
 import {
   type LaunchCommandLine,
   type LaunchRequest,
@@ -101,6 +101,7 @@ import { tellOfSettingWrites } from "./settingWrites";
 import { createSharedServices, desktopGitPath, type SharedServices } from "./sharedServices";
 import { createStatisticsWindow, type StatisticsWindow } from "./statisticsWindow";
 import {
+  type AskedOpen,
   createTabWindow,
   isNewTab,
   isRepoTab,
@@ -612,9 +613,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
    *  bad path must not take the place of a graph someone is using, nor of a
    *  clone under way, so there it is said in a box over it.
    *
-   *  `false` when it came to nothing because the window has gone — the app is
-   *  quitting (laterLaunches.ts) — and `true` otherwise. */
-  const open = (target: RepoToOpen | null): boolean => {
+   *  Resolves `false` when it came to nothing because the window has gone —
+   *  the app is quitting (laterLaunches.ts) — before its Tab was placed, and
+   *  `true` otherwise. */
+  const open = async (target: RepoToOpen | null): Promise<boolean> => {
     const owner = liveWindow();
     if (windowGone && owner === null) return false;
     if (shared === null || owner === null || tabWindow === null || target === null) return true;
@@ -635,8 +637,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       return true;
     }
     logger.log(`launch: opening ${tabWindow.resolve(target.repo)}`);
-    openInTab(target.repo, emptyFocusedNewTab()?.id);
-    return true;
+    // Placed once git has said which repository it is: the window may go
+    // meanwhile, and then the launch is still owed.
+    return openAsked(tabWindow, tabWindow.ask(emptyFocusedNewTab()?.id), target.repo);
   };
 
   /** Show `repo`, a working tree as git spells it, in the Tab of its
@@ -655,19 +658,27 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     if (window === null) return { open: () => {}, drop: () => {} };
     const asked = window.ask(into);
     return {
-      open: (repo) => {
-        asked.open(window.resolve(repo)).then(
-          (tab) => {
-            recent?.opened(tab.content.repository);
-            // Open Recent's order changed after the Tabs' did, which rebuilt the menu.
-            syncMenu();
-          },
-          (e: unknown) => logger.logError(`tabs: opening ${repo} failed: ${String(e)}`)
-        );
-      },
+      open: (repo) => void openAsked(window, asked, repo),
       drop: () => asked.drop()
     };
   };
+
+  /** Open `repo` as `asked`, as `openInTab` shows it: whether a Tab took it
+   *  (`tabTook`). */
+  const openAsked = (
+    window: TabWindow<WebContentsView, TabPage, WelcomePage>,
+    asked: AskedOpen<WebContentsView, TabPage>,
+    repo: string
+  ): Promise<boolean> =>
+    tabTook(
+      asked.open(window.resolve(repo)).then((tab) => {
+        recent?.opened(tab.content.repository);
+        // Open Recent's order changed after the Tabs' did, which rebuilt the menu.
+        syncMenu();
+      }),
+      window.tabs,
+      (e: unknown) => logger.logError(`tabs: opening ${repo} failed: ${String(e)}`)
+    );
 
   /** Take `repo` off the recent list — unless a Tab has it open: the Tab's
    *  graph is shown its repository from the known set (graphInstance.ts). */
@@ -1381,7 +1392,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     await tabWindow
       .restore()
       .catch((e: unknown) => logger.logError(`tabs: restoring failed: ${String(e)}`));
-    open(await launchTarget);
+    void open(await launchTarget);
   });
 } else {
   // Another GING holds the lock and has been handed `thisLaunch`.

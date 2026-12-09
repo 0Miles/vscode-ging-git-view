@@ -40,10 +40,32 @@ export type LaterLaunchesOptions = {
   thisLaunch: LaunchCommandLine;
   logger: Pick<HostLogger, "log">;
   /** Open what a later launch forwarded, while the app is not quitting:
-   *  resolves `false` when it came to nothing because the window has gone,
-   *  `true` once it is dealt with. */
+   *  resolves `false` when it came to nothing because the window has gone —
+   *  also once a Tab it was asked of could not be placed for it
+   *  (`tabTook`) — and `true` once it is dealt with. */
   open(data: unknown): Promise<boolean>;
 };
+
+/**
+ * What an open asked of the window's Tabs came to, for a launch (#595): `true`
+ * once a Tab has it; `false` when it failed because the Tabs were disposed of
+ * before it was placed — the window went as the app quit, while git was still
+ * asked which repository it is — so the launch is still owed. Any other
+ * failure is said through `failed`, and the launch is done with.
+ */
+export function tabTook(
+  opening: Promise<unknown>,
+  tabs: { disposed(): boolean },
+  failed: (e: unknown) => void
+): Promise<boolean> {
+  return opening.then(
+    () => true,
+    (e: unknown) => {
+      failed(e);
+      return !tabs.disposed();
+    }
+  );
+}
 
 /** A launch the app owes: its command line, or `null` for one naming no
  *  repository — one that forwarded nothing readable, or macOS's `activate`. */

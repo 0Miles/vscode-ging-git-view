@@ -1,9 +1,17 @@
+import * as fs from "node:fs";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
-import { handleLaterLaunches, type LaunchingApp } from "@ging/desktop/laterLaunches";
+import { ExtensionState } from "@ging/core/extensionState";
+import { TabStates } from "@ging/core/tabStates";
+import { handleLaterLaunches, type LaunchingApp, tabTook } from "@ging/desktop/laterLaunches";
 import type { LaunchCommandLine, LaunchRuntime } from "@ging/desktop/launchArgs";
+import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
+import { openDesktopStorage } from "@ging/desktop/ports/storage";
+import { createTabWindow, isRepoTab, type TabRepoIdentity } from "@ging/desktop/tabWindow";
+
+import { makeTempDir, rmrf } from "@ging/core/tests/helpers";
 
 // The launches after this one as the main process takes them (#539, #595),
 // with Electron's `app` faked: its `second-instance` and `activate` events are
@@ -232,6 +240,87 @@ describe("a later launch not yet opened when quitting begins", () => {
     opening.resolve(true);
     await settle();
     t.launches.quitBegan();
+    t.launches.quitEnded();
+    expect(t.relaunches).toEqual([]);
+  });
+});
+
+/** A Tab's page, idle. */
+type Page = { graph: boolean; busy(): boolean; dispose(): void };
+const page = (): Page => ({ graph: true, busy: () => false, dispose: () => {} });
+
+// The open as main.ts asks it of the window's real Tabs (tabWindow.ts): the Tab
+// is placed only once git has said which repository the folder is, and the
+// window may go before that (#595's review). Until a Tab has it, the launch
+// is owed.
+describe("a later launch whose Tab is not yet placed when quitting begins", () => {
+  async function withTabs() {
+    const userData = makeTempDir("ging-later-launches-");
+    const repo = makeTempDir("ging-later-launches-repo-").replace(/\\/g, "/");
+    onTestFinished(() => [userData, repo].forEach(rmrf));
+    /** Git's answer to which repository a folder is, held until given. */
+    let answer!: () => void;
+    const answered = new Promise<void>((r) => {
+      answer = r;
+    });
+    const storage = openDesktopStorage(userData);
+    const window = createTabWindow<object, Page>({
+      tabStates: new TabStates(storage),
+      repoSource: createDesktopRepoSource(new ExtensionState(storage), { gitPath: () => "git" }),
+      logger: { log: () => {}, logError: () => {} },
+      identify: async (folder): Promise<TabRepoIdentity> => {
+        await answered;
+        return { key: fs.realpathSync.native(folder), main: folder };
+      },
+      confirmLeave: () => Promise.resolve(true),
+      makeView: () => ({}),
+      graphPage: page,
+      noticePage: page,
+      welcomePage: page,
+      load: () => {},
+      disposeView: () => {},
+      reveal: () => {},
+      onChange: () => {}
+    });
+    await window.restore();
+    const failures: unknown[] = [];
+    const t = setUp({
+      open: () =>
+        tabTook(window.ask().open(window.resolve(repo)), window.tabs, (e) => failures.push(e))
+    });
+    const launch: LaunchCommandLine = { argv: [EXE, "--repo", repo], workingDirectory: HERE };
+    return { ...t, window, repo, launch, answer, failures };
+  }
+
+  it("is started again with its own command line once quit, when the window went before git answered", async () => {
+    const t = await withTabs();
+    t.secondInstance(t.launch);
+    await settle();
+    // will-quit: quitting begins, the window goes with its Tabs, then git answers.
+    t.launches.quitBegan();
+    t.window.tabs.disposeAll();
+    t.answer();
+    await settle();
+    await settle();
+    t.launches.quitEnded();
+    expect(t.failures).toHaveLength(1);
+    expect(t.relaunches).toEqual([{ args: ["--repo", t.repo] }]);
+  });
+
+  it("is not started again when its Tab was placed before quitting began", async () => {
+    const t = await withTabs();
+    t.secondInstance(t.launch);
+    t.answer();
+    await settle();
+    await settle();
+    expect(
+      t.window.tabs
+        .list()
+        .filter(isRepoTab)
+        .map((tab) => tab.content.worktree)
+    ).toEqual([t.repo]);
+    t.launches.quitBegan();
+    t.window.tabs.disposeAll();
     t.launches.quitEnded();
     expect(t.relaunches).toEqual([]);
   });
