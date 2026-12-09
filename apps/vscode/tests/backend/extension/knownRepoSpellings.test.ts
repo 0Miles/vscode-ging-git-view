@@ -12,7 +12,7 @@ import { createRepoSearch } from "@ging/vscode/extension/workspaceSearch";
 import { createRepoWatcher } from "@ging/vscode/extension/workspaceWatcher";
 import { StatusBarItem } from "@ging/vscode/statusBarItem";
 
-import { makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
 // Every way a repository joins the known set goes through one check, so a
 // second spelling of a repository already known is never added (#521): the
@@ -238,19 +238,66 @@ describe("workspace watcher removing a repo the built-in git has open", () => {
   });
 
   it("does not put back a folder that is no longer a repository", async () => {
-    // As after `rm -rf <repo>/.git`, before built-in git closes it.
+    // As after `rm -rf <repo>/.git`, before built-in git closes it: a `.git`
+    // there when the mirror added it, gone since.
     const managed = makeManager();
     const former = path.join(parent, "former-repo");
-    fs.mkdirSync(former);
+    fs.mkdirSync(path.join(former, ".git"), { recursive: true });
     const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(former)]);
     mirror.mirror();
     expect(managed.known()).toEqual([toRepoPath(former)]);
+    rmrf(path.join(former, ".git"));
     const watched = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
     watched.delete(toRepoPath(former));
     await watched.watcher.flushPending();
     watched.watcher.dispose();
 
     expect(managed.known()).toEqual([]);
+  });
+
+  it("puts back a working tree with no .git of its own, its Git folder elsewhere (core.worktree, #623)", async () => {
+    // A repository whose `core.worktree` names a folder elsewhere: built-in
+    // git has that folder open, with no `.git` in it.
+    const managed = makeManager();
+    const gitHome = makeRepo();
+    const tree = path.join(parent, "tree-elsewhere");
+    fs.mkdirSync(tree);
+    try {
+      git(["config", "core.worktree", toRepoPath(tree)], gitHome);
+      const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(tree)]);
+      mirror.mirror();
+      expect(managed.known()).toEqual([toRepoPath(tree)]);
+      const watched = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
+      watched.delete(toRepoPath(tree));
+      await watched.watcher.flushPending();
+      watched.watcher.dispose();
+
+      expect(managed.known()).toEqual([toRepoPath(tree)]);
+    } finally {
+      rmrf(gitHome);
+    }
+  });
+
+  it("does not put back a working tree with no .git of its own once its folder is gone (#623)", async () => {
+    const managed = makeManager();
+    const gitHome = makeRepo();
+    const tree = path.join(parent, "tree-elsewhere-gone");
+    fs.mkdirSync(tree);
+    try {
+      git(["config", "core.worktree", toRepoPath(tree)], gitHome);
+      const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(tree)]);
+      mirror.mirror();
+      expect(managed.known()).toEqual([toRepoPath(tree)]);
+      rmrf(tree);
+      const watched = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
+      watched.delete(toRepoPath(tree));
+      await watched.watcher.flushPending();
+      watched.watcher.dispose();
+
+      expect(managed.known()).toEqual([]);
+    } finally {
+      rmrf(gitHome);
+    }
   });
 
   it("does not put back one that is gone from the disk", async () => {
