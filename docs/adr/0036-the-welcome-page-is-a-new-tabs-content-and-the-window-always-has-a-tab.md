@@ -42,6 +42,15 @@ _取代 ADR-0031 的 #393 補記中「視窗自己的頁面是分頁列加上它
 - **既有 Tab 路徑的競態。** 從新分頁開啟的存放庫已有 Tab 時,`openAsked` 原本在 `await show(existing)`(可能在等 `confirmLeave`)之前就判定新分頁閒置，之後照樣關掉它;現在關之前再看一次，那段時間裡開始 clone 或提問的新分頁留著。
 - **clone 收尾期間顯示忙碌。** `RepoCloning` 的 `finishing` 改成記著收尾中的 clone(URL 與資料夾),只在 clone 真的做出存放庫後設定，並在一個 `finally` 裡清掉，所以 core 的 `cloneRepo` reject 時 `busy()` 不會永遠為真。收尾期間(移除 remote URL 中的帳密)`panel()` 仍回傳面板，階段是 `desktop.clone.finishing`、進度不定、取消鈕停用(`ClonePanel.cancelling`),Welcome 頁因此照 #528 的要求顯示忙碌，不會顯示成閒置卻靜默忽略 Clone。
 
+## 補記(2026-12-09,#590)
+
+**新分頁與「視窗永遠有 Tab」各只剩一個來源。其餘仍然成立。**
+
+- **是不是新分頁，只看 `Tab.repo`。** [tabWindow.ts](../../apps/desktop/src/tabWindow.ts) 的 `isRepoTab` / `isNewTab` 看 `repo` 是不是 `null`;`TabContent` 不再帶 `newTab` 旗標，新分頁的內容只有 view 與 Welcome 頁(`NewTabContent`)。main 的 Welcome 頁是自己的型別(`WelcomePage`,`TabWindow` 的第三個型別參數),存放庫 Tab 的頁面沒有 `welcome: null`。
+- **「空的新分頁」一條規則。** 沒有事在進行、也沒有存放庫要開進來(#502):`emptyNewTab`、`askInEmptyNewTab` 的 `cancelled()` 與 main 從選單或啟動開啟時找的 `TabWindow.focusedEmptyNewTab` 都用它。main 原本自己的版本不看「有存放庫要開進來」。
+- **視窗永遠有 Tab 只在 [tabs.ts](../../apps/desktop/src/tabs.ts) 維持。** `Tabs.ensureOne` 在一個 Tab 都沒有、視窗還在時開一個新分頁;`close` 與 `TabWindow.restore` 都經過它，restore 中途丟例外也一樣(在 `finally` 裡),不再留下空視窗。
+- **開到一個問的期間被關掉的 Tab。** `openRepo` 要切換的 Tab 在 `confirmLeave` 期間被關掉時，照當下的 Tab 重新決定(通常是另開一個 Tab),不再回傳已關閉的 Tab。
+
 ## 為什麼未來的讀者會困惑
 
 - **ADR-0031 與 ADR-0032 的 #461 補記說 clone 時把 Welcome page 帶到前面，這裡卻沒有這回事。** #461 要的是「有 Tab 時也能 clone」,當時 Welcome page 不是 Tab,只能把它疊到所有 Tab 前面;現在 clone 在新分頁裡進行，新分頁本身就是可以聚焦的 Tab,不需要另一套「帶到前面、記住原本的 Tab、再帶回去」的狀態。
