@@ -143,6 +143,43 @@ test("a pick's rows show their detail under the label, and a rule where a group 
   await expect(page.locator("#hostPrompt")).toBeHidden();
 });
 
+test("a row with a rule above it, first to show once filtered, has no rule nor gap over it (#628)", async ({
+  page
+}) => {
+  await hostSays(
+    page,
+    prompt(8, {
+      kind: "pick",
+      items: [
+        { label: "Add a host..." },
+        { label: "git.example.com", description: "Gitea", separatorAbove: true },
+        { label: "github.com", description: "GitHub" }
+      ],
+      placeholder: "Select a host",
+      matchOnDescription: false
+    })
+  );
+  const rows = page.locator("#hostPrompt .hostPromptItem");
+  const ruled = rows.nth(1);
+  // Under the first row: the rule and the gap of a group's start.
+  expect(await ruleOver(ruled)).toEqual(["1px", "4px"]);
+
+  // The rows above it filtered away: drawn as the first row is.
+  await page.keyboard.type("git");
+  await expect(rows.filter({ visible: true })).toHaveCount(2);
+  await expect(rows.nth(0)).toBeHidden();
+  expect(await ruleOver(ruled)).toEqual(["0px", "0px"]);
+  expect(await ruleOver(ruled)).toEqual(await ruleOver(rows.nth(2)));
+
+  // Back under a row that shows: ruled again.
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("Backspace");
+  await expect(rows.filter({ visible: true })).toHaveCount(3);
+  expect(await ruleOver(ruled)).toEqual(["1px", "4px"]);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#hostPrompt")).toBeHidden();
+});
+
 test("an input asked again after a refusal starts from the text refused, saying why", async ({
   page
 }) => {

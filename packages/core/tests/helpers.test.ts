@@ -156,4 +156,32 @@ describe("makeMergeConflict", () => {
       .map((line) => line.split(/\s+/).slice(2).join(" "));
     expect(stages).toEqual(["1 a.txt", "2 a.txt", "3 a.txt", "1 b.txt", "2 b.txt", "3 b.txt"]);
   });
+
+  it("commits each side's other changes with it, a deletion included, and merges them", () => {
+    repo = makeMergeConflict(["f"], {
+      base: { h: "h", d: "d" },
+      side: { g: "from side", d: null },
+      main: { d: "changed on main" }
+    });
+    expect(rawOut(repo, "show", "main~1:h")).toBe("h");
+    expect(rawOut(repo, "show", "side:g")).toBe("from side");
+    expect(rawOut(repo, "show", "main:d")).toBe("changed on main");
+    expect(rawOut(repo, "status", "--short").trimEnd()).toBe(["UD d", "UU f", "A  g"].join("\n"));
+  });
+
+  it("makes main's commit and the merge where mergeIn says, and nowhere else", () => {
+    let linked = "";
+    repo = makeMergeConflict(["f"], {
+      mergeIn: (r) => {
+        linked = path.join(r, "linked");
+        cp.execFileSync("git", ["worktree", "add", "-q", "-b", "other", linked], { cwd: r });
+        return linked;
+      }
+    });
+    expect(out(linked, "status", "--short", "--", "f")).toBe("UU f");
+    expect(fs.existsSync(path.join(repo, ".git", "worktrees", "linked", "MERGE_HEAD"))).toBe(true);
+    expect(fs.existsSync(path.join(repo, ".git", "MERGE_HEAD"))).toBe(false);
+    expect(out(repo, "branch", "--show-current")).toBe("main");
+    expect(rawOut(repo, "show", "main:f")).toBe("base\n");
+  });
 });
