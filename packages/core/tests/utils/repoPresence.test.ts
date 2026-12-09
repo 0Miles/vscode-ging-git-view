@@ -1,10 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { GitSpawnOptions, GitSpawnResult } from "@ging/core/backend/gitSpawn";
-import { repoPresence } from "@ging/core/backend/utils/repoPresence";
+import {
+  type PresenceDisk,
+  repoPresence,
+  type RepoPresence
+} from "@ging/core/backend/utils/repoPresence";
 
 import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
@@ -70,7 +74,10 @@ describe("repoPresence", () => {
   });
 
   it("is no repository only where git ran and said it is not a git repository", async () => {
-    expect(await repoPresence(folder("ngg-presence-plain-"), "git")).toEqual({ kind: "notRepo" });
+    // Something in it: an empty folder may be a disk not mounted (#623).
+    const plain = folder("ngg-presence-plain-");
+    fs.writeFileSync(path.join(plain, "f"), "x");
+    expect(await repoPresence(plain, "git")).toEqual({ kind: "notRepo" });
   });
 
   it("is no repository on git's exit 128 saying so", async () => {
@@ -220,4 +227,124 @@ describe("repoPresence", () => {
     made.push(`${main}-unmounted`);
     expect(await repoPresence(linked, "git")).toMatchObject({ kind: "unknown" });
   });
+});
+
+/** The disk as it is, but for one look at `at` that never answers — a share
+ *  gone away that holds it (#621) — and the moment that look was asked. */
+function stuckAt(at: string, which: keyof PresenceDisk) {
+  let reached!: () => void;
+  const asked = new Promise<void>((resolve) => (reached = resolve));
+  const disk: PresenceDisk = {
+    stat: (p) => fs.promises.stat(p),
+    readFile: (p, encoding) => fs.promises.readFile(p, encoding),
+    readdir: (p) => fs.promises.readdir(p)
+  };
+  const real = disk[which] as (...args: unknown[]) => Promise<unknown>;
+  (disk as Record<string, unknown>)[which] = (p: string, ...rest: unknown[]) => {
+    if (path.resolve(p) !== path.resolve(at)) return real(p, ...rest);
+    reached();
+    return new Promise(() => {});
+  };
+  return { disk, asked };
+}
+
+describe("repoPresence on a disk that does not answer (#621)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** What `repoPresence` says of `repo` on `disk`, once the look at `at`
+   *  hangs: nothing yet a moment before 15 s, and then that the look did not
+   *  answer in time. */
+  async function answerOnceTimeIsUp(
+    repo: string,
+    gitPath: string,
+    stuck: ReturnType<typeof stuckAt>,
+    at: string
+  ) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let answer: RepoPresence | undefined;
+    void repoPresence(repo, gitPath, stuck.disk).then((a) => (answer = a));
+    await stuck.asked;
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(answer).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(answer).toEqual({
+      kind: "unknown",
+      why: `looking at ${at} for ${repo} did not answer in time`
+    });
+  }
+
+  it("is unknown in time when its folder's stat never answers", async () => {
+    const dir = repo();
+    await answerOnceTimeIsUp(dir, "git", stuckAt(dir, "stat"), dir);
+  });
+
+  it("is unknown in time when the stat of its .git never answers", async () => {
+    const dir = repo();
+    await answerOnceTimeIsUp(dir, "git", stuckAt(`${dir}/.git`, "stat"), `${dir}/.git`);
+  });
+
+  it("is unknown in time when a linked worktree's .git file is never read", async () => {
+    const { linked } = linkedWorktree();
+    const at = `${linked}/.git`;
+    await answerOnceTimeIsUp(linked, "git", stuckAt(at, "readFile"), at);
+  });
+
+  it("is unknown in time when the stat of a linked worktree's Git folder never answers", async () => {
+    const { main, linked } = linkedWorktree();
+    const at = `${main}/.git/worktrees/wt`;
+    await answerOnceTimeIsUp(linked, "git", stuckAt(at, "stat"), at);
+  });
+
+  it("is unknown in time when a linked worktree's commondir is never read", async () => {
+    const { main, linked } = linkedWorktree();
+    const at = `${main}/.git/worktrees/wt/commondir`;
+    await answerOnceTimeIsUp(linked, "git", stuckAt(at, "readFile"), at);
+  });
+
+  it("is unknown in time when the stat of a linked worktree's common dir never answers", async () => {
+    const { main, linked } = linkedWorktree();
+    const at = `${main}/.git`;
+    await answerOnceTimeIsUp(linked, "git", stuckAt(at, "stat"), at);
+  });
+
+  it("is unknown in time when its folder is never listed, git having said it is no repository", async () => {
+    const dir = folder("ngg-presence-stuck-list-");
+    const gitPath = gitEnds(128, "fatal: not a git repository\n");
+    await answerOnceTimeIsUp(dir, gitPath, stuckAt(dir, "readdir"), dir);
+  });
+});
+
+describe("repoPresence where git's not a repository may be the disk's (#623)", () => {
+  it("is unknown for a folder with nothing in it: a mount point with no disk mounted", async () => {
+    const dir = folder("ngg-presence-empty-");
+    expect(await repoPresence(dir, "git")).toEqual({
+      kind: "unknown",
+      why: `${dir}'s folder is empty: a disk not mounted cannot be told from a folder with nothing in it`
+    });
+  });
+
+  it("is still no repository for a folder whose .git is there, readable, and no repository", async () => {
+    const dir = folder("ngg-presence-empty-dotgit-");
+    fs.mkdirSync(path.join(dir, ".git"));
+    expect(await repoPresence(dir, "git")).toEqual({ kind: "notRepo" });
+  });
+
+  // `chmod 000` keeps no one but root out, and Windows has no such mode.
+  const canBeKeptOut =
+    process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0;
+  it.skipIf(!canBeKeptOut)(
+    "is unknown when its .git cannot be read now (EACCES; POSIX, not root)",
+    async () => {
+      const dir = repo();
+      const dotGit = path.join(dir, ".git");
+      fs.chmodSync(dotGit, 0o000);
+      onTestFinished(() => fs.chmodSync(dotGit, 0o755));
+      expect(await repoPresence(dir, "git")).toEqual({
+        kind: "unknown",
+        why: expect.stringMatching(new RegExp(`^${dir}'s \\.git cannot be read now \\(.*EACCES`))
+      });
+    }
+  );
 });
