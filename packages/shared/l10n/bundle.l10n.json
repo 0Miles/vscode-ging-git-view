@@ -704,6 +704,7 @@
   "desktop.worktree.cannotSwitch.notWorkingTree": "Cannot switch to {0}: the folder is no longer the top of a working tree.",
   "desktop.worktree.cannotSwitch.otherRepository": "Cannot switch to {0}: the folder is now another repository's working tree.",
   "desktop.worktree.cannotSwitch.notListed": "Cannot switch to {0}: it is no longer a worktree of this repository.",
+  "desktop.worktree.cannotSwitch.notListable": "Cannot switch to {0}: the worktrees could not be listed. Git said: {1}",
   "desktop.worktree.busy": "A Git command is still running in this Tab, or waiting for your answer.",
   "desktop.worktree.busyDetail": "Switching to {0} stops it.",
   "desktop.worktree.busySwitch": "Switch",
