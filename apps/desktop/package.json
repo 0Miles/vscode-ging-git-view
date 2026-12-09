@@ -9,10 +9,8 @@
     "clean": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\"",
     "compile": "pnpm run clean && node esbuild.js",
     "start": "electron .",
-    "test:e2e": "playwright test"
-  },
-  "dependencies": {
-    "monaco-editor": "^0.57.0"
+    "test:e2e": "playwright test",
+    "package": "pnpm run clean && node esbuild.js --production && electron-builder --publish never"
   },
   "devDependencies": {
     "@ging/core": "workspace:*",
@@ -20,7 +18,9 @@
     "@ging/webview": "workspace:*",
     "@types/node": "catalog:",
     "electron": "^45.3.1",
-    "esbuild": "catalog:"
+    "electron-builder": "^26.18.0",
+    "esbuild": "catalog:",
+    "monaco-editor": "^0.57.0"
   },
   "productName": "GING"
 }

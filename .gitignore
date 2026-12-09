@@ -3,6 +3,8 @@ node_modules/
 **/out/
 # The desktop app's Electron E2E results (apps/desktop/playwright.config.ts)
 /apps/desktop/e2e-results/
+# The desktop installers (apps/desktop/electron-builder.yml)
+/apps/desktop/dist/
 *.vsix
 
 # Copied into the extension at build / package time (esbuild.js, vscode:prepublish)

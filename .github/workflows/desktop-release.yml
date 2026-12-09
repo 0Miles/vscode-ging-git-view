@@ -1,0 +1,90 @@
+name: Desktop Release
+
+# Builds the desktop app's installers (apps/desktop/electron-builder.yml) and
+# attaches them to a GitHub Release: a Windows NSIS installer, macOS DMGs for
+# arm64 and x64, and a Linux .deb. release.yml calls it once release-please
+# has made the release; run it by hand to rebuild a release's installers, for
+# a tag whose tree has apps/desktop/electron-builder.yml. A pull request that
+# changes the packaging builds them too, as a dry run: kept as the run's
+# artifacts, versioned 0.0.0, attached to nothing.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release's tag, e.g. v0.11.0
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag, e.g. v0.11.0
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/desktop-release.yml
+      - apps/desktop/electron-builder.yml
+      - apps/desktop/build-resources/**
+      - apps/desktop/package.json
+      - apps/desktop/esbuild.js
+
+permissions:
+  contents: write
+
+jobs:
+  installers:
+    strategy:
+      # One platform failing still ships the others.
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: --win nsis
+            files: apps/desktop/dist/GING-Setup-*.exe
+          # Apple silicon runner; it builds the x64 DMG as well.
+          - os: macos-latest
+            target: --mac dmg
+            files: apps/desktop/dist/GING-*.dmg
+          - os: ubuntu-latest
+            target: --linux deb
+            files: apps/desktop/dist/ging_*.deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          # electron and its dependencies require Node >=22.12
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The installers carry the release's version; a dry run's keep the
+      # package's own 0.0.0.
+      # No CSC_* secrets: the macOS app is ad-hoc signed (electron-builder.yml)
+      # and the Windows installer unsigned.
+      - name: Build the installers
+        shell: bash
+        run: |
+          version="${TAG#v}"
+          pnpm --filter @ging/desktop run package ${{ matrix.target }} \
+            ${version:+"-c.extraMetadata.version=$version"}
+        env:
+          TAG: ${{ inputs.tag }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: Upload to the GitHub Release
+        if: inputs.tag != ''
+        shell: bash
+        run: gh release upload "$TAG" ${{ matrix.files }} --clobber
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+      - name: Keep the dry run's installers
+        if: inputs.tag == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ runner.os }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error

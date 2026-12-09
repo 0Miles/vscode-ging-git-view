@@ -21,6 +21,16 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
+  # The desktop app's installers, attached to the same release.
+  desktop:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/desktop-release.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
+
   publish:
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
