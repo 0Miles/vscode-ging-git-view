@@ -39,6 +39,10 @@ function locationIn(repo: string, filePath: string): RepoLocation | null {
 /** Resolves a path to its real path, or null if it can't be resolved. */
 export type Realpath = (p: string) => string | null;
 
+/** Resolves a path to its real path off the calling thread, or to null if it
+ *  can't be resolved. */
+export type RealpathInBackground = (p: string) => Promise<string | null>;
+
 /** The current time in milliseconds, injectable for testing. */
 export type Clock = () => number;
 
@@ -70,37 +74,62 @@ function defaultRealpath(p: string): string | null {
   }
 }
 
+/**
+ * `defaultRealpath` off the extension host's thread: Node runs both on its
+ * thread pool, so a repository on an off-line share keeps a pool thread
+ * waiting rather than the extension host (#622). `fs.promises.realpath` is the
+ * OS's, like `realpathSync.native`; `fs.realpath` is Node's own.
+ */
+async function realpathInBackground(p: string): Promise<string | null> {
+  try {
+    return await fs.promises.realpath(p);
+  } catch {
+    return new Promise((resolve) => fs.realpath(p, (err, real) => resolve(err ? null : real)));
+  }
+}
+
 /** How long a repository path that failed to resolve is taken as unresolvable
  *  before it is tried again (#522). */
 export const REALPATH_RETRY_MS = 30_000;
 
 /**
  * `realpath` remembering each path that failed to resolve, for
- * `REALPATH_RETRY_MS`: until then the path is answered as unresolvable without
- * asking the disk again. A path that resolved is not remembered.
+ * `REALPATH_RETRY_MS`: until then the path is not asked of the disk again.
+ * Meanwhile, and in the failing call itself, it is answered by the real path
+ * it last resolved to, so another spelling of a known repository whose share
+ * went off line is still recognized as that repository (#624); a path that
+ * never resolved is answered as unresolvable.
  *
  * Resolving a repository on a network share that is off line blocks the
- * extension host's thread for about 21 seconds (#522), and both the known
- * repositories' spelling checks and the locator resolve every known
- * repository; this keeps an off-line one to one such wait per retry time. It
- * remembers repository paths only, so it holds one entry per repository that
- * ever failed.
+ * extension host's thread for about 21 seconds (#522), and the known
+ * repositories' spelling checks resolve every known repository; this keeps an
+ * off-line one to one such wait per retry time. It is meant for repository
+ * paths, and holds one entry per repository path it ever resolved or failed.
  */
 export function rememberingFailures(realpath: Realpath, now: Clock = Date.now): Realpath {
   const failedAt = new Map<string, number>();
+  const lastReal = new Map<string, string>();
   return (p) => {
     const at = failedAt.get(p);
-    if (at !== undefined && now() - at < REALPATH_RETRY_MS) return null;
+    if (at !== undefined && now() - at < REALPATH_RETRY_MS) return lastReal.get(p) ?? null;
     const real = realpath(p);
-    if (real === null) failedAt.set(p, now());
-    else failedAt.delete(p);
+    if (real === null) {
+      failedAt.set(p, now());
+      return lastReal.get(p) ?? null;
+    }
+    failedAt.delete(p);
+    lastReal.set(p, real);
     return real;
   };
 }
 
-/** The repository resolver the known repositories' spelling checks and the
- *  shared locator share, so an off-line repository found by one is not tried
- *  again by the other within the retry time. */
+/** The repository resolver shared by every caller that resolves known
+ *  repositories on the extension host's thread by default: the spelling
+ *  checks (`reposNotYetKnown`), the mapping of a repository path to a known
+ *  one (`resolveToKnownRepo`), and the shared locator's walk over the known
+ *  repositories for a file no known repository's spelling holds
+ *  (`locateInKnownRepos`). An off-line repository found by one is not tried
+ *  again by another within the retry time. */
 export const knownRepoRealpath: Realpath = rememberingFailures(defaultRealpath);
 
 /**
@@ -108,12 +137,13 @@ export const knownRepoRealpath: Realpath = rememberingFailures(defaultRealpath);
  * which may go through a symbolic link) to the matching already-known repo,
  * comparing real paths so every spelling of the same repository matches: a
  * link to it, and on Windows a short name or another letter case. Returns the
- * known repo path, or null when none corresponds.
+ * known repo path, or null when none corresponds. By default an off-line known
+ * repository is resolved once per retry time (`knownRepoRealpath`, #622).
  */
 export function resolveToKnownRepo(
   repoPath: string,
   knownRepoPaths: string[],
-  realpath: Realpath = defaultRealpath
+  realpath: Realpath = knownRepoRealpath
 ): string | null {
   if (knownRepoPaths.includes(repoPath)) return repoPath; // exact match — no resolution needed
   const target = realpath(repoPath);
@@ -131,8 +161,8 @@ export function resolveToKnownRepo(
  * new unless it is known exactly as spelled.
  */
 export function reposNotYetKnown(
-  repoPaths: string[],
-  knownRepoPaths: string[],
+  repoPaths: readonly string[],
+  knownRepoPaths: readonly string[],
   realpath: Realpath = knownRepoRealpath
 ): string[] {
   const known = new Set(knownRepoPaths);
@@ -204,27 +234,60 @@ type Located = { location: RepoLocation | null; until: number };
  * A file whose path starts with a known repository is answered from the
  * strings alone when no other known repository lies inside that one on disk.
  * When one does (a worktree or clone known only by another spelling, #521),
- * the file is resolved on disk too, so it goes to the innermost repository. A
- * file that matches no repository by its string is resolved on disk.
+ * the file is resolved on disk too, so it goes to the innermost repository.
+ * Whether one does is told from the known repositories' real paths resolved
+ * in the background (`repoRealpathInBackground`) once the known repositories
+ * change, never on the calling thread, so an off-line repository cannot hold
+ * up a file in a local one (#622); until they are in, the file is answered
+ * from the strings. A file that matches no repository by its string is
+ * resolved on disk, on the calling thread.
  *
  * Since the cursor moves within one file far more often than it changes
- * files, an answer is remembered until the known repositories change; the
- * repositories' real paths are remembered for as long as the locator lives.
- * A repository that fails to resolve is tried again only after
- * `REALPATH_RETRY_MS` (see `rememberingFailures`; pass `repoRealpath` to share
- * that memory), and a file found in no repository while some path failed to
- * resolve is looked up again after that time too: the disk may be back (#522).
+ * files, an answer is remembered until the known repositories change, or the
+ * background brings in a real path; the repositories' real paths are
+ * remembered for as long as the locator lives. A repository that fails to
+ * resolve is tried again only after `REALPATH_RETRY_MS` (see
+ * `rememberingFailures`; pass `repoRealpath` to share that memory), and an
+ * answer found while some path failed to resolve is looked up again after
+ * that time too: the disk may be back (#522, #624).
  */
 export function createRepoLocator(
   realpath: Realpath = defaultRealpath,
   {
     now = Date.now,
-    repoRealpath = rememberingFailures(realpath, now)
-  }: { now?: Clock; repoRealpath?: Realpath } = {}
+    repoRealpath = rememberingFailures(realpath, now),
+    repoRealpathInBackground = realpathInBackground
+  }: { now?: Clock; repoRealpath?: Realpath; repoRealpathInBackground?: RealpathInBackground } = {}
 ): RepoLocator {
   const realRepoPaths = new Map<string, string>();
   const located = new Map<string, Located>();
   let locatedFor: string | null = null;
+  const resolving = new Set<string>();
+  const failedInBackground = new Map<string, number>();
+
+  /** Resolve in the background each of `repos` whose real path is not in yet,
+   *  unless it is being resolved or failed within the retry time. */
+  const resolveInBackground = (repos: string[]) => {
+    for (const repo of repos) {
+      if (realRepoPaths.has(repo) || resolving.has(repo)) continue;
+      const at = failedInBackground.get(repo);
+      if (at !== undefined && now() - at < REALPATH_RETRY_MS) continue;
+      resolving.add(repo);
+      void repoRealpathInBackground(repo)
+        .catch(() => null)
+        .then((real) => {
+          resolving.delete(repo);
+          if (real === null) {
+            failedInBackground.set(repo, now());
+            return;
+          }
+          failedInBackground.delete(repo);
+          if (realRepoPaths.has(repo)) return;
+          realRepoPaths.set(repo, slashed(real));
+          located.clear(); // an answer from the strings may now be another
+        });
+    }
+  };
 
   /** Locates one file, noting whether any path failed to resolve meanwhile. */
   const lookup = (filePath: string, knownRepoPaths: string[], spelledRepo: string | null) => {
@@ -272,18 +335,19 @@ export function createRepoLocator(
 
     /** Inside `outer`, which the path starts with: the innermost repository
      *  holding the file on disk, resolving the file only when some known
-     *  repository spelled otherwise lies inside `outer` on disk. */
+     *  repository spelled otherwise lies inside `outer` on disk, as far as
+     *  the real paths in so far tell. */
     const nestedIn = (outer: string): RepoLocation | null => {
       const asSpelled = locationIn(outer, filePath);
-      const outerRoot = realRepoPath(outer);
-      if (outerRoot === null) return asSpelled;
+      const outerRoot = realRepoPaths.get(outer);
+      if (outerRoot === undefined) return asSpelled;
       const outerFolder = outer.replace(/\/$/, "") + "/";
       const nested = new Map<string, string>();
       for (const repo of knownRepoPaths) {
         // One spelled inside `outer` would have matched the path by its string.
         if (repo === outer || repo.startsWith(outerFolder)) continue;
-        const root = realRepoPath(repo);
-        if (root !== null && root.startsWith(outerRoot + "/") && !nested.has(root)) {
+        const root = realRepoPaths.get(repo);
+        if (root !== undefined && root.startsWith(outerRoot + "/") && !nested.has(root)) {
           nested.set(root, repo);
         }
       }
@@ -309,13 +373,14 @@ export function createRepoLocator(
       located.clear();
       locatedFor = knownKey;
     }
+    if (spelledRepo !== null) resolveInBackground(knownRepoPaths);
     const cached = located.get(filePath);
     if (cached !== undefined && now() < cached.until) return cached.location;
     const { location, failed } = lookup(filePath, knownRepoPaths, spelledRepo);
     located.delete(filePath);
     if (located.size >= LOCATED_FILES_KEPT) located.delete(located.keys().next().value as string);
-    // A miss some failure led to holds only until the failure is retried.
-    const until = failed && location === null ? now() + REALPATH_RETRY_MS : Infinity;
+    // An answer some failure led to holds only until the failure is retried.
+    const until = failed ? now() + REALPATH_RETRY_MS : Infinity;
     located.set(filePath, { location, until });
     return location;
   };

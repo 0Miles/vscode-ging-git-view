@@ -39,8 +39,9 @@ export type FetchServiceDeps = CommandKitDeps &
      *  that stops them (#450): once it aborts, a fetch running is sent a kill
      *  aimed at everything it started (best-effort, ADR-0028), none starts
      *  again, and the timer is stopped. The timer's run with its `gitEnv`
-     *  made unable to ask (#532, #597). Without it they run on `gitClientFor`'s
-     *  client, which nothing stops and whose env is the client's own. */
+     *  made unable to ask (#532, #597), and are not handed to its `onRun`
+     *  (#611). Without it they run on `gitClientFor`'s client, which nothing
+     *  stops and whose env is the client's own. */
     networkGit?: NetworkGit;
   };
 
@@ -157,6 +158,10 @@ function quietNetworkGit(net: NetworkGit, audit: string | undefined): NetworkGit
   const own = net.gitEnv?.["GIT_SSH_COMMAND"];
   return {
     ...net,
+    // No one's work to keep (#611): a host that asks before it drops a git
+    // still out on the network (`onRun`) is not to ask for a tick's, which
+    // is stopped unasked and runs again at the next tick.
+    onRun: undefined,
     gitEnv: {
       ...withoutAskpass(net.gitEnv ?? {}),
       GIT_ASKPASS: "",

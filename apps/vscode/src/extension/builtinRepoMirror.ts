@@ -8,22 +8,17 @@ import { RepoManager } from "./repoManager";
  * the Source Control view. It only adds, never removes, to avoid stomping on
  * the manager's own discovery. A repository already known under another
  * spelling (built-in git spells it as git does) is not added again: the
- * manager's `addRepo` checks (#435, #521).
+ * manager's `addRepos` checks, all the open repositories in one pass (#435,
+ * #521, #622).
  */
 export function createBuiltinRepoMirror(
-  repoManager: Pick<RepoManager, "addRepo" | "sendRepos">,
+  repoManager: Pick<RepoManager, "addRepos" | "sendRepos">,
   openRepoPaths: () => readonly string[]
 ) {
-  function addAll(paths: readonly string[]): boolean {
-    let added = false;
-    for (const repo of paths) if (repoManager.addRepo(repo)) added = true;
-    return added;
-  }
-
   return {
     /** Add every open repository not yet known, and broadcast the set if any was. */
     mirror(): void {
-      if (addAll(openRepoPaths())) repoManager.sendRepos();
+      if (repoManager.addRepos(openRepoPaths())) repoManager.sendRepos();
     },
     /**
      * Add back the open repositories that are still repositories on disk, once
@@ -38,7 +33,7 @@ export function createBuiltinRepoMirror(
       const open = openRepoPaths();
       // A `.git` folder, or the gitlink file of a worktree or submodule.
       const present = await Promise.all(open.map((repo) => doesPathExist(repo + "/.git")));
-      return addAll(open.filter((_, i) => present[i]));
+      return repoManager.addRepos(open.filter((_, i) => present[i]));
     }
   };
 }
