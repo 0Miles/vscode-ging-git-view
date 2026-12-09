@@ -198,6 +198,9 @@ function realpathFrom(table: Record<string, string>): (p: string) => string | nu
   return (p) => table[p] ?? null;
 }
 
+/** A realpath under which only /work exists, each path its own real path. */
+const workOnly = (p: string): string | null => (p.startsWith("/work/") ? p : null);
+
 /** Lets the locator's background resolutions finish. */
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -645,18 +648,17 @@ describe("createRepoLocator with a known repo off line", () => {
     const O = "//nas/repo";
     const syncCalls: string[] = [];
     const backgroundCalls: string[] = [];
-    const resolve = (p: string): string | null => (p.startsWith("/work/") ? p : null);
     const clock = { now: 0 };
     const locate = createRepoLocator(
       (p) => {
         syncCalls.push(p);
-        return resolve(p);
+        return workOnly(p);
       },
       {
         now: () => clock.now,
         repoRealpathInBackground: async (p) => {
           backgroundCalls.push(p);
-          return resolve(p);
+          return workOnly(p);
         }
       }
     );
@@ -665,7 +667,7 @@ describe("createRepoLocator with a known repo off line", () => {
       clock.now = t;
       const file = `${L}/src/f${t % 7_000}.ts`;
       expect(locate(file, [L, O])).toEqual({ repo: L, filePath: file.slice(L.length + 1) });
-      await settled();
+      await settled(); // eslint-disable-line no-await-in-loop -- each query after the background caught up, as over time
     }
 
     expect(syncCalls.filter((p) => p === O)).toEqual([]);
