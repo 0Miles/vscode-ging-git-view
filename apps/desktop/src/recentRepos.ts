@@ -21,6 +21,11 @@ const KEY = "desktopRecentRepositories";
 /** Where versions before #506 kept only an order over the known set, which
  *  the list then was: read once, to start `KEY` from. */
 const KEY_BEFORE_506 = "desktopRecentRepos";
+/** Set, beside `KEY`, while the repositories of the list it started from are
+ *  not yet written (#609): `KEY` is written at once, for Open Recent to list
+ *  something while git is asked, so it cannot say whether git has answered. A
+ *  start that finds it set asks again, of the list `KEY` holds. */
+const KEY_REMAPPING = "desktopRecentRepositoriesRemapping";
 
 /**
  * How many the list shows, and how many it keeps an order for: about what
@@ -83,16 +88,20 @@ export function createRecentRepos({
       : null;
   };
   const keep = (order: string[]) => void store.update(KEY, order.slice(0, RECENT_REPOS_SHOWN));
-  /** The list kept. Read before it was ever written, it is what the list of
-   *  versions before #506 showed — its order, then the known repositories it
-   *  had none for, in path order — taken once, before this session's Tabs
-   *  add any worktree to the known set. */
+  /** The list whose linked worktrees are to stand for their repositories:
+   *  none once that is written. Read before the list was ever written, it is
+   *  what the list of versions before #506 showed — its order, then the known
+   *  repositories it had none for, in path order — taken once, before this
+   *  session's Tabs add any worktree to the known set. A session that ended
+   *  before git answered left it in `KEY`, with what it was told was opened. */
   const startedFrom = ((): string[] => {
-    if (read(KEY) !== null) return [];
+    const current = read(KEY);
+    if (current !== null) return store.get<unknown>(KEY_REMAPPING, false) === true ? current : [];
     const known = repoSource.getRepos();
     const ordered = (read(KEY_BEFORE_506) ?? []).filter((p) => Object.hasOwn(known, p));
     const rest = Object.keys(known).filter((p) => !ordered.includes(p));
     const list = [...ordered, ...rest].slice(0, RECENT_REPOS_SHOWN);
+    if (list.length > 0) void store.update(KEY_REMAPPING, true);
     keep(list);
     return list;
   })();
@@ -101,28 +110,51 @@ export function createRecentRepos({
   /** What `opened` was told since the list started, the one opened last
    *  first: ahead of the earlier list, whatever git says of it. */
   let openedSince: string[] = [];
+  /** What `forget` was told while git was asked, and not opened since: not
+   *  to come back as the repository a listed worktree stands for. */
+  const forgotten = new Set<string>();
+  let remapping = startedFrom.length > 0;
+  let disposed = false;
   /** While the earlier list's repositories join the known set: an order
    *  written ahead of them is not an order of repositories it dropped. */
   let joining = false;
   // Each linked worktree the earlier list held stands for its repository:
   // its main worktree takes its place, known from now on, once git has said
-  // so. What was opened meanwhile stays first. The order is written before
+  // so. What was opened meanwhile stays first. Whatever left the known set,
+  // or was forgotten, while git was asked stays out: weighed as the set is
+  // when git answers, not as it was when asked. The order is written before
   // they join the known set, so that whatever hears of the set's change (the
   // main process's Open Recent menu) lists them; and told after, for when
   // every one of them was known already and the set did not change.
-  if (startedFrom.length > 0) {
+  if (remapping) {
     void Promise.all(startedFrom.map((p) => repositoryOf(p).catch(() => null))).then((mains) => {
-      const mapped = startedFrom.map((p, i) => mains[i] ?? p);
-      if (mapped.every((p, i) => p === startedFrom[i])) return;
-      keep([...new Set([...openedSince, ...mapped])]);
-      joining = true;
-      try {
-        for (const main of mapped) repoSource.addRepo(main);
-      } finally {
-        joining = false;
+      if (disposed) return;
+      remapping = false;
+      const known = repoSource.getRepos();
+      const stays = (p: string) => Object.hasOwn(known, p) && !forgotten.has(p);
+      const mapped = startedFrom.flatMap((p, i) => {
+        const main = mains[i] ?? p;
+        return stays(p) && !forgotten.has(main) ? [main] : [];
+      });
+      const order = [...new Set([...openedSince.filter(stays), ...mapped])].slice(
+        0,
+        RECENT_REPOS_SHOWN
+      );
+      const before = kept();
+      if (order.length !== before.length || order.some((p, i) => p !== before[i])) {
+        keep(order);
+        joining = true;
+        try {
+          for (const main of mapped) repoSource.addRepo(main);
+        } finally {
+          joining = false;
+        }
+        onChange();
       }
-      onChange();
+      void store.update(KEY_REMAPPING, undefined);
     });
+  } else if (store.get<unknown>(KEY_REMAPPING, false) !== false) {
+    void store.update(KEY_REMAPPING, undefined);
   }
   /** Folders found not there when last looked at. */
   const missing = new Set<string>();
@@ -149,6 +181,7 @@ export function createRecentRepos({
   return {
     opened: (repo) => {
       openedSince = [repo, ...openedSince.filter((p) => p !== repo)];
+      forgotten.delete(repo);
       const known = repoSource.getRepos();
       keep([repo, ...kept().filter((p) => p !== repo && Object.hasOwn(known, p))]);
     },
@@ -175,9 +208,13 @@ export function createRecentRepos({
     },
     forget: (repo) => {
       openedSince = openedSince.filter((p) => p !== repo);
+      if (remapping) forgotten.add(repo);
       repoSource.dropRepo(repo);
       keep(kept().filter((p) => p !== repo));
     },
-    dispose: () => changed.dispose()
+    dispose: () => {
+      disposed = true;
+      changed.dispose();
+    }
   };
 }
