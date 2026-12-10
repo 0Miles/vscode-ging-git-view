@@ -1,3 +1,5 @@
+import { GitPluginError } from "simple-git";
+
 /** A git run stopped because the signal it was handed aborted: the instance
  *  that started it disposed of, or the app quitting (#450). Nobody is left to
  *  tell, so it is logged, never shown (`isGitAborted`). */
@@ -9,9 +11,15 @@ export class GitAbortedError extends Error {
   }
 }
 
-/** Whether `error` is a git run stopped by its abort signal. */
-export function isGitAborted(error: unknown): error is GitAbortedError {
-  return error instanceof GitAbortedError;
+/** Whether `error` is a git run stopped by its abort signal: ours, or a
+ *  git client's handed one (`gitClientFactory`'s `signal`, simple-git's
+ *  `abort` plugin), which refuses a run once it has aborted and kills one
+ *  under way (#615). */
+export function isGitAborted(error: unknown): error is Error {
+  return (
+    error instanceof GitAbortedError ||
+    (error instanceof GitPluginError && error.plugin === "abort")
+  );
 }
 
 /** Everything git (via simple-git) said about a failure — the text the

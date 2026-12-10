@@ -4,6 +4,7 @@ import { GitConstructError } from "simple-git";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { gitClientFactory } from "@ging/core/backend/gitClient";
+import { isGitAborted } from "@ging/core/backend/utils/gitError";
 
 import { git, makeRepo, rmrf } from "@ging/core/tests/helpers";
 
@@ -143,6 +144,30 @@ describe("gitClientFactory (real git)", () => {
     expect(heard).toHaveLength(1);
     expect(heard[0].args).toContain("nggslowecho");
     expect(heard[0].endedAt! - heard[0].spawnedAt).toBeGreaterThanOrEqual(400);
+  });
+
+  // Its signal (#615): whoever asked has gone, so a git under way is stopped
+  // and none starts after, each rejecting as an aborted run.
+  it("stops a run under way once its signal aborts, and starts none after", async () => {
+    git(["config", "alias.nggslowsleep", "!sleep 30"], repo);
+    const controller = new AbortController();
+    const client = gitClientFactory(repo, "git", undefined, undefined, controller.signal);
+    const started = Date.now();
+    const running = client
+      .getInstance()
+      .raw(["nggslowsleep"])
+      .catch((e: unknown) => e);
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    controller.abort();
+
+    expect(isGitAborted(await running)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const after = await client
+      .getInstance()
+      .raw(["rev-parse", "HEAD"])
+      .catch((e: unknown) => e);
+    expect(isGitAborted(after)).toBe(true);
   });
 
   it("leaves the client usable after setRepo throws", async () => {

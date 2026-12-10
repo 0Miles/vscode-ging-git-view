@@ -10,9 +10,14 @@ export type GitInstance = GitClient["getInstance"];
 
 /** `null` is no repository: simple-git then runs git where the host process
  *  is, for a question that is git's own or the global config's. */
-function gitOptions(repoPath: string | null, gitPath: string): Partial<SimpleGitOptions> {
+function gitOptions(
+  repoPath: string | null,
+  gitPath: string,
+  signal?: AbortSignal
+): Partial<SimpleGitOptions> {
   return {
     ...(repoPath !== null && { baseDir: repoPath }),
+    ...(signal !== undefined && { abort: signal }),
     binary: gitPath,
     maxConcurrentProcesses: 6,
     trimmed: false,
@@ -33,12 +38,18 @@ export function gitClientFactory(
   // Extra environment for spawned git processes — e.g. the GIT_ASKPASS handles
   // for credential prompting. Scoped to this client's git children rather
   // than process.env so it can't leak to other extensions sharing the host.
-  gitEnv?: NodeJS.ProcessEnv
+  gitEnv?: NodeJS.ProcessEnv,
+  // Once it aborts, a run under way is sent a kill (SIGINT, by simple-git's
+  // `abort` plugin) and none starts after; either rejects as `isGitAborted`
+  // tells. For gits whoever asked has gone from (#615): see ADR-0028's #615
+  // note before handing one to a client that runs more than worktree
+  // commands.
+  signal?: AbortSignal
 ) {
   // 明確收下 baseDir 與 binary,而不是讀閉包變數:setter 因此能先建構、確定成功
   // 之後才寫回狀態(見下方)。
   const create = (forRepoPath: string | null, forGitPath: string): SimpleGit => {
-    const instance = simpleGit(gitOptions(forRepoPath, forGitPath));
+    const instance = simpleGit(gitOptions(forRepoPath, forGitPath, signal));
     instance.env(gitChildEnv(gitEnv));
     if (onCommand !== undefined) {
       instance.outputHandler((command, stdout, _stderr, args) =>
