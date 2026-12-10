@@ -142,8 +142,9 @@ export type GraphInstance = {
   /** Show a file read-only in its page, over its graph (#405), as the
    *  `Opener`'s File at Revision does, offered to be blamed (#409). */
   showFile: ShowFile;
-  /** A git it started is still out on the network (a fetch, a push): what
-   *  disposing of it now would stop (#506). */
+  /** A git the user started is still out on the network (a fetch, a push):
+   *  what disposing of it now would stop (#506). Not its auto-fetch's, which
+   *  is stopped unasked (#611). */
   busy(): boolean;
   /** The Tabs, or which is in front, changed — or whether one of them
    *  waits for an answer: its Worktrees view marks the worktrees other Tabs
@@ -466,8 +467,14 @@ export function createGraphInstance(
   /** The worktrees of its repository as last listed. */
   let listedWorktrees: readonly WorktreeEntry[] = [];
   /** Worktrees its page asked for that its Tab refused to switch to: not
-   *  offered to the graph again, which would ask for them again (#506). */
+   *  offered to the graph again, which would ask for them again (#506) —
+   *  until the worktrees are listed anew, one of them repaired by then
+   *  (#611). */
   const refused = new Set<string>();
+  /** Worktrees its page asked for whose switch is still under way: a click
+   *  posts its `selectRepo` twice, and the second would say a refusal, or ask
+   *  a busy Tab, again (#611). */
+  const switching = new Set<string>();
   const switchable = (folder: string) =>
     !refused.has(folder) &&
     listedWorktrees.some((entry) => entry.path === folder && !entry.bare && !entry.prunable);
@@ -538,18 +545,28 @@ export function createGraphInstance(
    *  stop what it was doing — the graph is put back on its own worktree and
    *  offered `folder` again, for when it is free. */
   const switchAsked = async (folder: string): Promise<void> => {
-    const outcome = await sideViews.switchWorktree(folder);
-    if (outcome === "switched") return;
-    if (outcome === "refused") refused.add(folder);
-    postRepos(shared.repoSource.getRepos(), folder);
-    if (outcome === "kept") postRepos(shared.repoSource.getRepos());
+    if (switching.has(folder)) {
+      logger.log(`tabs: the page on ${repo} asked for ${folder} again while switching to it`);
+      return;
+    }
+    switching.add(folder);
+    try {
+      const outcome = await sideViews.switchWorktree(folder);
+      if (outcome === "switched") return;
+      if (outcome === "refused") refused.add(folder);
+      postRepos(shared.repoSource.getRepos(), folder);
+      if (outcome === "kept") postRepos(shared.repoSource.getRepos());
+    } finally {
+      switching.delete(folder);
+    }
   };
-  /** A listing that landed: the graph is told its repository's worktrees
-   *  again when they changed. */
+  /** A listing that landed: the worktrees refused are offered again, and the
+   *  graph is told its repository's worktrees again when they changed. */
   const worktreesListed = (entries: readonly WorktreeEntry[]) => {
     const paths = (list: readonly WorktreeEntry[]) =>
       JSON.stringify(list.filter((e) => switchable(e.path)).map((e) => e.path));
     const before = paths(listedWorktrees);
+    refused.clear();
     listedWorktrees = entries;
     if (paths(entries) !== before) postRepos(shared.repoSource.getRepos());
   };

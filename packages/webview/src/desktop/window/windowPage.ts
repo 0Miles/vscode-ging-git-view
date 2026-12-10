@@ -145,18 +145,59 @@ function scrollIntoStrip(strip: HTMLElement, entry: HTMLElement): void {
 }
 
 /** Keep the strip's entry in front in view (#500): shown whenever another
- *  comes to the front or it moves along the strip, by a Tab opened or closed
- *  before it. Not on every drawing — the strip comes again whenever a Tab's
- *  title or asking changes, and the user may have wheeled it elsewhere. */
+ *  comes to the front or it moves along the strip by a Tab opened or closed
+ *  before it, and whenever it is pushed right — by a Tab before it grown
+ *  wider — or grows or shrinks itself, or the strip's width changes, the
+ *  window narrowed or zoomed (#626). Not on every drawing nor every resize:
+ *  the strip comes again whenever a Tab's title or asking changes, and the
+ *  user may have wheeled it elsewhere, where it stays while none of these
+ *  change — a Tab before it grown narrower, which only moves it left, among
+ *  them. */
 function frontKeeper(strip: HTMLElement): () => void {
-  let shown: { entry: HTMLElement; index: number } | null = null;
+  let shown: {
+    entry: HTMLElement;
+    index: number;
+    left: number;
+    width: number;
+    stripWidth: number;
+  } | null = null;
   return () => {
     const entry = strip.querySelector<HTMLElement>(".tab.focused");
-    const index = entry === null ? -1 : Array.prototype.indexOf.call(strip.children, entry);
-    if (entry === shown?.entry && index === shown.index) return;
-    shown = entry === null ? null : { entry, index };
-    if (entry !== null) scrollIntoStrip(strip, entry);
+    if (entry === null) {
+      shown = null;
+      return;
+    }
+    // Offsets do not count the list's scrolling: the user's wheeling moves
+    // none of these.
+    const now = {
+      entry,
+      index: Array.prototype.indexOf.call(strip.children, entry),
+      left: entry.offsetLeft,
+      width: entry.offsetWidth,
+      stripWidth: strip.clientWidth
+    };
+    const moved =
+      shown === null ||
+      now.entry !== shown.entry ||
+      now.index !== shown.index ||
+      now.left > shown.left ||
+      now.width !== shown.width ||
+      now.stripWidth !== shown.stripWidth;
+    shown = now;
+    if (moved) scrollIntoStrip(strip, entry);
   };
+}
+
+/** How far, in pixels, the wheel's `event` turned along `deltaY` (#626): its
+ *  `deltaMode` says what one of its units is — a pixel, a line of `list`, or
+ *  a page, the width of the Tabs in view (Windows' "One screen at a time"). */
+function wheelPixels(event: WheelEvent, list: HTMLElement): number {
+  if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) return event.deltaY * list.clientWidth;
+  if (event.deltaMode !== WheelEvent.DOM_DELTA_LINE) return event.deltaY;
+  const style = getComputedStyle(list);
+  // "normal" is no length: a line is then about 1.2 of the font's size.
+  const line = parseFloat(style.lineHeight);
+  return event.deltaY * (Number.isFinite(line) ? line : parseFloat(style.fontSize) * 1.2);
 }
 
 /** The Tab whose strip entry `target` is in, by id. */
@@ -226,11 +267,21 @@ export function startWindowPage(strip: HTMLElement): void {
     (event) => {
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
       event.preventDefault();
-      list.scrollLeft += event.deltaY;
+      list.scrollLeft += wheelPixels(event, list);
     },
     { passive: false }
   );
   const keepFrontShown = frontKeeper(list);
+  // The strip narrowed or widened, or a Tab: the window resized or zoomed, a
+  // Tab's name grown (#626). Watched afresh after each drawing, so a Tab
+  // taken out is no longer held.
+  const resizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(keepFrontShown);
+  const watchSizes = () => {
+    if (resizes === null) return;
+    resizes.disconnect();
+    resizes.observe(list);
+    list.querySelectorAll(".tab").forEach((entry) => resizes.observe(entry));
+  };
   // A middle click closes a Tab, as in a browser's tab strip.
   list.addEventListener("auxclick", (event) => {
     const id = tabIdOf(event.target);
@@ -247,6 +298,7 @@ export function startWindowPage(strip: HTMLElement): void {
     if (!isWindowStateMessage(event.data)) return;
     render(parts, event.data);
     keepFrontShown();
+    watchSizes();
   });
   post({ command: "windowReady" });
 }

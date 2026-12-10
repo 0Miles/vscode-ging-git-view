@@ -41,6 +41,8 @@ function setUp(signal: AbortSignal, autoFetch = false) {
   const logged: string[] = [];
   const spawned: string[][] = [];
   const mutations: string[] = [];
+  /** The runs handed to the host as out on the network (#506). */
+  const runs: Promise<void>[] = [];
   const run = createRunRepoMutation({
     watcher: () => undefined,
     afterMutation: () => mutations.push("refresh"),
@@ -66,13 +68,14 @@ function setUp(signal: AbortSignal, autoFetch = false) {
     networkGit: {
       gitPath: () => "git",
       onCommand: (_command, args) => spawned.push(args),
+      onRun: (ended) => runs.push(ended),
       signal
     }
   });
   onTestFinished(() => service.dispose());
   /** What was said to the user, rather than logged. */
   const said = () => calls.filter(([name]) => name === "showError" || name === "showInformation");
-  return { repo, service, logged, spawned, mutations, said };
+  return { repo, service, logged, spawned, mutations, runs, said };
 }
 
 afterEach(() => {
@@ -210,6 +213,23 @@ describe("the auto-fetch timer", () => {
     vi.advanceTimersByTime(5 * 60 * 1000);
 
     expect(h.mutations).toEqual([]);
+  });
+
+  it("hands its host none of a tick's runs, as it does the fetch command's (#611)", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const h = setUp(new AbortController().signal, true);
+    const remote = makeRepo();
+    onTestFinished(() => rmrf(remote));
+    git(["remote", "add", "origin", remote], h.repo);
+    h.service.restartAutoFetch();
+
+    vi.advanceTimersByTime(60 * 1000);
+    await expect.poll(() => h.mutations, { timeout: SETTLE_MS }).toEqual(["run", "refresh"]);
+    expect(h.spawned.some((args) => args.includes("fetch"))).toBe(true);
+    expect(h.runs).toEqual([]);
+
+    await h.service.fetchCommand();
+    expect(h.runs.length).toBeGreaterThan(0);
   });
 
   it("stops the git a tick started, connection and all, and says nothing", async () => {

@@ -80,6 +80,60 @@ function setUp() {
 
 const paths = (list: { path: string }[]) => list.map((entry) => entry.path);
 
+/** A real repository and a linked worktree of it, removed after the test. */
+function linkedWorktree() {
+  const main = toRepoPath(makeRepo());
+  const linked = `${main}-feature`;
+  git(["worktree", "add", linked, "-b", "feature"], main);
+  onTestFinished(() => [linked, main].forEach(rmrf));
+  return { main, linked };
+}
+
+/** What a version before #506 left: `listed` known, and listed in that order. */
+function earlierVersionLeft(userData: string, listed: string[]) {
+  fs.writeFileSync(
+    path.join(userData, "state.json"),
+    JSON.stringify({
+      "workspace:repoStates": Object.fromEntries(listed.map((p) => [p, { columnWidths: null }])),
+      "workspace:desktopRecentRepos": listed
+    })
+  );
+}
+
+/** What the main process asks git: the main worktree of `folder`'s repository. */
+const realRepositoryOf = async (folder: string) =>
+  (await identifyRepository(folder, "git"))?.main ?? null;
+
+/** `realRepositoryOf`, held until `answer`; `done` settles once every
+ *  question asked is answered and whatever the answers lead to has run. */
+function gated() {
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  let asked = 0;
+  let given = 0;
+  return {
+    repositoryOf: async (folder: string) => {
+      asked += 1;
+      await answered;
+      try {
+        return await realRepositoryOf(folder);
+      } finally {
+        given += 1;
+      }
+    },
+    answer,
+    done: async () => {
+      await expect.poll(() => asked > 0 && given === asked).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+}
+
+/** Git never answers: the app quits first. */
+const unanswered = () => new Promise<string | null>(() => {});
+
 describe("the recently opened list", () => {
   it("lists the known repositories, the one opened last first, and keeps the order across a restart", async () => {
     const { folder, session, settled } = setUp();
@@ -237,6 +291,124 @@ describe("the recently opened list", () => {
 
     await expect.poll(() => paths(recent.list())).toEqual([c, a, b]);
     expect(menus.at(-1)).toEqual([c, a, b]);
+  });
+
+  it("still lists the repository of an earlier version's linked worktree after a quit before git answered (#609)", async () => {
+    const { userData, folder, session, settled } = setUp();
+    const { main, linked } = linkedWorktree();
+    const other = folder("other");
+    earlierVersionLeft(userData, [linked, other, main]);
+
+    const first = session({ repositoryOf: unanswered });
+    expect(paths(first.recent.list())).toEqual([linked, other, main]);
+    first.recent.dispose();
+    await settled();
+
+    const { recent } = session({ repositoryOf: realRepositoryOf });
+    await expect.poll(() => paths(recent.list())).toEqual([main, other]);
+  });
+
+  it.each([
+    ["the linked worktree it listed", "linked"],
+    ["the repository git says it stands for", "main"]
+  ] as const)(
+    "keeps %s, forgotten while git was asked, off the list and out of the known set (#609)",
+    async (_, which) => {
+      const { userData, folder, session } = setUp();
+      const fixture = linkedWorktree();
+      const other = folder("other");
+      // The main worktree was never opened by that version: not known.
+      earlierVersionLeft(userData, [fixture.linked, other]);
+      const gate = gated();
+      const { repoSource, recent } = session({ repositoryOf: gate.repositoryOf });
+
+      recent.forget(fixture[which]);
+      gate.answer();
+      await gate.done();
+
+      expect(paths(recent.list())).toEqual([other]);
+      const known = Object.keys(repoSource.getRepos());
+      expect(known).not.toContain(fixture[which]);
+      expect(known).not.toContain(fixture.main);
+    }
+  );
+
+  it(`writes back none dropped from the known set while git was asked, nor pushes the ${RECENT_REPOS_SHOWN}th out for it (#609)`, async () => {
+    const { userData, folder, session } = setUp();
+    const { main, linked } = linkedWorktree();
+    const rest = Array.from({ length: RECENT_REPOS_SHOWN - 1 }, (_, i) => folder(`r${i}`));
+    earlierVersionLeft(userData, [linked, ...rest]);
+    const gate = gated();
+    const { repoSource, recent, open, order } = session({ repositoryOf: gate.repositoryOf });
+
+    // Opened, then dropped from the known set otherwise than by `forget`: as
+    // a Tab's graph drops its own repository once it is none (#454).
+    const dropped = folder("dropped");
+    open(dropped);
+    repoSource.dropRepo(dropped);
+    gate.answer();
+    await gate.done();
+
+    expect(paths(recent.list())).toEqual([main, ...rest]);
+    expect(order()).not.toContain(dropped);
+  });
+
+  it("keeps the repository forgotten before a quit while git was asked off the list and out of the known set (#609)", async () => {
+    const { userData, folder, session, settled } = setUp();
+    const { main, linked } = linkedWorktree();
+    const other = folder("other");
+    earlierVersionLeft(userData, [linked, other, main]);
+
+    const first = session({ repositoryOf: unanswered });
+    first.recent.forget(main);
+    first.recent.dispose();
+    await settled();
+
+    const gate = gated();
+    const { repoSource, recent } = session({ repositoryOf: gate.repositoryOf });
+    gate.answer();
+    await gate.done();
+
+    expect(paths(recent.list())).toEqual([other]);
+    expect(Object.keys(repoSource.getRepos())).not.toContain(main);
+  });
+
+  it("does not bring back the repository a listed worktree stands for once it was opened and dropped while git was asked (#609)", async () => {
+    const { userData, folder, session } = setUp();
+    const { main, linked } = linkedWorktree();
+    const other = folder("other");
+    earlierVersionLeft(userData, [linked, other]);
+    const gate = gated();
+    const { repoSource, recent, open } = session({ repositoryOf: gate.repositoryOf });
+
+    open(main);
+    repoSource.dropRepo(main);
+    gate.answer();
+    await gate.done();
+
+    expect(paths(recent.list())).toEqual([other]);
+    expect(Object.keys(repoSource.getRepos())).not.toContain(main);
+  });
+
+  it(`keeps the ${RECENT_REPOS_SHOWN}th listed when one opened and dropped while git was asked pushed it out before a quit (#609)`, async () => {
+    const { userData, folder, session, settled } = setUp();
+    const { main, linked } = linkedWorktree();
+    const rest = Array.from({ length: RECENT_REPOS_SHOWN - 1 }, (_, i) => folder(`r${i}`));
+    earlierVersionLeft(userData, [linked, ...rest]);
+
+    const first = session({ repositoryOf: unanswered });
+    const dropped = folder("dropped");
+    first.open(dropped);
+    first.repoSource.dropRepo(dropped);
+    first.recent.dispose();
+    await settled();
+
+    const gate = gated();
+    const { recent } = session({ repositoryOf: gate.repositoryOf });
+    gate.answer();
+    await gate.done();
+
+    expect(paths(recent.list())).toEqual([main, ...rest]);
   });
 
   it("keeps a submodule an earlier version listed, which has no main worktree to stand for it", async () => {

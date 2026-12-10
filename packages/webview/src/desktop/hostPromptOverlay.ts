@@ -204,15 +204,15 @@ function listRows(
   return names;
 }
 
-/** Mark the group heading that is the first of `list` to show, if one is:
- *  drawn without the rule above it (#535). Not `:first-child`, which counts
- *  what the filter hid. */
+/** Mark what is the first of `list` to show, if it is a group heading or a
+ *  row with a rule above it: drawn without that rule, as the list's first row
+ *  is (#535, #628). Not `:first-child`, which counts what the filter hid. */
 function markFirstShown(list: HTMLElement): void {
   const first = Array.from(list.children).find(
     (child) => child instanceof HTMLElement && !child.hidden
   );
-  list.querySelectorAll(".hostPromptGroup").forEach((head) => {
-    head.classList.toggle("firstShown", head === first);
+  list.querySelectorAll(".hostPromptGroup, .hostPromptItem.separatorAbove").forEach((ruled) => {
+    ruled.classList.toggle("firstShown", ruled === first);
   });
 }
 
