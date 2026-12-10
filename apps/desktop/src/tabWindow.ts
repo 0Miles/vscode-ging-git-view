@@ -238,9 +238,10 @@ export type TabWindow<V, P extends TabPageLike, W extends TabPageLike = P> = {
   settled(): Promise<void>;
   /** Bring back the Tabs the app was left with, in their order, the one in
    *  front again in front: each on its current worktree, or — that one not
-   *  there now — on its repository's main worktree, if that is. With none to
-   *  bring back, a new tab (#501): the window is never empty, a restore that
-   *  failed included. */
+   *  there now — on its repository's main worktree, if that is. No two on one
+   *  repository or one working tree, and no linked worktree's Tab lost to its
+   *  repository's (#606). With none to bring back, a new tab (#501): the
+   *  window is never empty, a restore that failed included. */
   restore(): Promise<void>;
 };
 
@@ -320,6 +321,10 @@ export function leaveQuestion(
 
 /** A standalone worktree Tab's key (#516): apart from every repository's. */
 const standaloneKey = (worktree: string) => `standalone:${worktree}`;
+
+/** Whether `a` and `b` are one folder, spelled alike or not — a link, a
+ *  short name, another letter case — as `resolve` matches spellings. */
+const sameFolder = (a: string, b: string) => a === b || resolveToKnownRepo(a, [b]) !== null;
 
 export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike = P>(
   deps: TabWindowDeps<V, P, W>
@@ -478,7 +483,14 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     else if (identity.main === null) repository = worktree;
     // The main worktree as the known set spells it, when it is known.
     else repository = resolve(identity.main);
-    return { key: identity?.key ?? worktree, repository, identified: identity !== null };
+    return {
+      key: identity?.key ?? worktree,
+      repository,
+      identified: identity !== null,
+      /** Git says it is a linked worktree: its repository has a main
+       *  worktree, and that is another folder. */
+      linked: identity !== null && identity.main !== null && !sameFolder(identity.main, worktree)
+    };
   };
 
   /** Whether the user lets `tab` go — switched to `worktree`, or closed
@@ -883,45 +895,155 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     return tab as OpenTab;
   };
 
+  /** A stored Tab as `restore` plans to bring it back. */
+  type Restoring = {
+    /** Its state as stored: what tells whether it was in front. */
+    readonly stored: ExtensionState;
+    /** The state it comes back with: the stored one, or a standalone worktree
+     *  Tab's made for it (`arrange`). */
+    state: ExtensionState;
+    readonly persisted: string;
+    /** What it shows now (`restoredWorktree`); null for a notice. */
+    readonly worktree: string | null;
+    identity: { key: string; repository: string; identified: boolean };
+    /** Its repository's Tab, git having said which repository it is now. */
+    readonly told: boolean;
+    /** Stored as its own repository — keyed by its path, git having said
+     *  nothing when it opened, or listed as before #506 — while git says
+     *  now it is a linked worktree of another's. */
+    readonly ownRepositoryLinked: boolean;
+  };
+
+  /** Which of the stored Tabs come back, in their order, and where each of
+   *  the others goes instead (#606): no two Tabs on one repository, and none
+   *  on a working tree another shows, with no linked worktree's Tab lost.
+   *  - One git could not say of this time, stored with a repository another
+   *    is told the Tab of, is keyed as that one is: the same repository's.
+   *  - Of a repository's entries, the first stored as its own repository, not
+   *    a linked worktree's (else the first of them), is its repository's Tab;
+   *    a linked worktree's stored as its own repository comes back as a
+   *    standalone worktree Tab (#516) beside it, any other goes to it: two
+   *    worktrees of a repository merge, the first kept (ADR-0034).
+   *  - Two on one working tree, its folder spelled alike or not: the
+   *    repository's Tab stays, else the first; a standalone one goes. */
+  const arrange = (plans: Restoring[]) => {
+    const standalone = (plan: Restoring) => tabStates.isStandalone(plan.state);
+    for (const plan of plans) {
+      if (plan.told || plan.worktree === null || standalone(plan)) continue;
+      const told = plans.find(
+        (other) =>
+          other.told &&
+          !standalone(other) &&
+          sameFolder(other.identity.repository, plan.identity.repository)
+      );
+      if (told !== undefined) plan.identity = { ...plan.identity, key: told.identity.key };
+    }
+    const byKey = new Map<string, Restoring[]>();
+    for (const plan of plans) {
+      if (standalone(plan)) continue;
+      byKey.set(plan.identity.key, [...(byKey.get(plan.identity.key) ?? []), plan]);
+    }
+    for (const entries of byKey.values()) {
+      const head = entries.find((plan) => !plan.ownRepositoryLinked) ?? entries[0];
+      for (const plan of entries) {
+        if (plan === head || !plan.ownRepositoryLinked || plan.worktree === null) continue;
+        const { repository } = plan.identity;
+        logger.log(`tabs: restoring ${plan.worktree} of ${repository} in a Tab of its own`);
+        plan.state = tabStates.newTab(plan.worktree, repository, { standalone: true });
+        plan.identity = { key: standaloneKey(plan.worktree), repository, identified: true };
+      }
+    }
+    const kept: Restoring[] = [];
+    const goesTo = new Map<Restoring, Restoring>();
+    for (const plan of plans) {
+      const sameKey = kept.find((one) => one.identity.key === plan.identity.key);
+      const { worktree } = plan;
+      const sameTree =
+        sameKey ??
+        (worktree === null
+          ? undefined
+          : kept.find((one) => one.worktree !== null && sameFolder(one.worktree, worktree)));
+      if (sameTree === undefined) {
+        kept.push(plan);
+      } else if (sameKey === undefined && standalone(sameTree) && !standalone(plan)) {
+        logger.log(`tabs: ${worktree} is its repository's Tab's, not restoring a Tab of its own`);
+        kept.splice(kept.indexOf(sameTree), 1);
+        kept.push(plan);
+        goesTo.set(sameTree, plan);
+      } else {
+        if (sameKey === undefined) {
+          logger.log(`tabs: ${worktree} is shown in another Tab, not restoring it twice`);
+        }
+        goesTo.set(plan, sameTree);
+      }
+    }
+    /** Where `plan` comes back: its own Tab, or the one it goes to. */
+    const cameTo = (plan: Restoring): Restoring => {
+      const to = goesTo.get(plan);
+      return to === undefined ? plan : cameTo(to);
+    };
+    return { kept, cameTo };
+  };
+
   const restore = () =>
     inTurn(async () => {
       try {
         const { tabs: states, active } = tabStates.restore();
         // Every Tab asked about at once: git for each, not one after another.
-        const plans = await Promise.all(
-          states.map(async (state) => {
+        const planned = await Promise.all(
+          states.map(async (state): Promise<Restoring | null> => {
             const persisted = state.getPersistedRepoPath() ?? tabStates.repositoryOf(state);
             // A write refused (`setLastActiveRepo`) left nothing to show.
             if (persisted === null) return null;
             const worktree = await restoredWorktree(state);
             const stored = tabStates.repositoryOf(state);
-            // Keyed by its worktree, and its repository as stored: nothing to
-            // ask git (#516).
-            const identity = tabStates.isStandalone(state)
-              ? { key: standaloneKey(persisted), repository: stored ?? persisted, identified: true }
-              : worktree === null
-                ? { key: persisted, repository: stored ?? persisted, identified: false }
-                : await identityOf(worktree, stored);
-            return { state, persisted, worktree, identity };
+            const repository = stored ?? persisted;
+            let identity: Restoring["identity"];
+            let told = false;
+            let ownRepositoryLinked = false;
+            if (tabStates.isStandalone(state)) {
+              // Keyed by its worktree, and its repository as stored: nothing
+              // to ask git (#516).
+              identity = { key: standaloneKey(persisted), repository, identified: true };
+            } else if (worktree === null) {
+              identity = { key: persisted, repository, identified: false };
+            } else {
+              const { linked, ...asked } = await identityOf(worktree, stored);
+              identity = asked;
+              told = asked.identified;
+              ownRepositoryLinked = linked && (stored === null || sameFolder(stored, persisted));
+            }
+            return {
+              stored: state,
+              state,
+              persisted,
+              worktree,
+              identity,
+              told,
+              ownRepositoryLinked
+            };
           })
         );
         // The window went while git was asked: the list stays as it was.
         if (tabs.disposed()) return;
+        const plans = planned.filter((plan) => plan !== null);
+        const { kept, cameTo } = arrange(plans);
         byStep(() => {
-          let front: OpenTab | null = null;
-          for (const plan of plans) {
-            if (plan === null) continue;
+          const shownBy = new Map<Restoring, OpenTab>();
+          for (const plan of kept) {
             const { state, persisted, worktree, identity } = plan;
-            // A second entry for a repository already brought back is the same
-            // Tab — two worktrees of it, as Tabs before #506 could hold them.
+            // A Tab on its repository open already is the same Tab.
             const keyed = tabs.find(identity.key);
-            const shown =
+            shownBy.set(
+              plan,
               keyed !== null && isRepoTab(keyed)
                 ? keyed
-                : bringBack(state, persisted, worktree, identity);
-            if (state === active) front = shown;
+                : bringBack(state, persisted, worktree, identity)
+            );
           }
-          if (front !== null) tabs.focus(front.id);
+          const inFront = plans.find((plan) => plan.stored === active);
+          const front = inFront === undefined ? undefined : shownBy.get(cameTo(inFront));
+          if (front !== undefined) tabs.focus(front.id);
         });
       } catch (e: unknown) {
         // Failed on the way: the window is never empty (`Tabs.ensureOne`), but
