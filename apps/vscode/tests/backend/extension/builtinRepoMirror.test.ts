@@ -22,12 +22,12 @@ it("puts back the open repositories though a look at one built-in git has closed
     addRepo: (repo: string) => !known.has(repo) && Boolean(known.add(repo)),
     sendRepos: () => {}
   };
-  let open = ["/stuck/repo", "/ok/repo"];
+  const open = ["/stuck/repo", "/ok/repo"];
   const mirror = createBuiltinRepoMirror(manager, () => open);
   mirror.mirror();
   // Built-in git closes the repository on the share gone away; the workspace
   // watcher has removed both.
-  open = ["/ok/repo"];
+  open.splice(0, open.length, "/ok/repo");
   known.clear();
 
   expect(await settlesWithin(mirror.restore(), 1000)).toBe(true);
