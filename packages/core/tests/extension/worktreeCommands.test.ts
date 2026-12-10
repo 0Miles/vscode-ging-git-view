@@ -470,6 +470,32 @@ describe("add", () => {
     expect(h.errors()).toEqual(["worktree.add.failed: a branch named 'Feature' already exists"]);
   });
 
+  it("says the new branch was made when git stored it under a ref folder named but for case (#615)", async () => {
+    const r = repo();
+    git(["branch", "Foo/y"], r);
+    // As git on a file system that does not tell case apart makes `foo/x`
+    // beside `Foo/y`: in the folder `refs/heads/Foo` already there, so it is
+    // listed as `Foo/x`. Then the worktree itself cannot be made.
+    const caseBlind: WorktreeCommandsDeps["gitClientFor"] = (dir) => {
+      const client = simpleGit(dir ?? r);
+      const raw = client.raw.bind(client) as (args: string[]) => Promise<string>;
+      client.raw = ((args: string[]) => {
+        if (args[0] === "worktree" && args[1] === "add" && args[3] === "foo/x") {
+          git(["branch", "Foo/x", args[5]], r);
+          return Promise.reject(new Error("fatal: could not create directory"));
+        }
+        return raw(args);
+      }) as typeof client.raw;
+      return client;
+    };
+    const h = harness(r, caseBlind);
+    h.answer("worktree.add.newBranch", "foo/x", "main", path.join(place(), "x"));
+
+    expect(await h.commands.add(r)).toBeNull();
+    const [message] = h.errors();
+    expect(message).toMatch(/^worktree\.add\.failed: worktree\.add\.branchLeft\|foo\/x\n\S/);
+  });
+
   it("offers a submodule's worktree beside the submodule's folder, not in the superproject's .git (#615)", async () => {
     const sub = repo();
     const superproject = repo();

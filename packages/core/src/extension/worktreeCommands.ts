@@ -38,6 +38,11 @@ import { isRefNameInvalid } from "@ging/shared/backend/utils/refName";
 export type WorktreeCommandsDeps = Pick<CommandKitDeps, "l10n" | "gitClientFor" | "logger"> &
   MutationDeps & {
     prompts: Pick<Prompts, "pick" | "input" | "showError" | "choose">;
+    /** The git clients an add runs on (`add`, `addAtCommit`) when not
+     *  `gitClientFor`'s: ones stopped once whoever asked is gone (#615). Lock,
+     *  unlock and prune run on `gitClientFor`'s all the same, so what the
+     *  user confirmed is done to the end. */
+    addGitClientFor?: CommandKitDeps["gitClientFor"];
   };
 
 export type WorktreeCommands = ReturnType<typeof createWorktreeCommands>;
@@ -84,12 +89,22 @@ function realpathOf(folder: string): string | null {
   }
 }
 
-/** Whether the local branch `name` exists now, its case as given: read off
- *  the branches git lists, not through a ref lookup, which on a file system
- *  that does not tell case apart finds a loose ref named but for case (#615). */
-function branchMade(git: SimpleGit, name: string): Promise<boolean> {
+/** Whether a local branch `name` was made since the local branches were
+ *  `before`: one git lists now, named as `name` but for case, that was not
+ *  among them. Read off the branches git lists, not through a ref lookup,
+ *  which on a file system that does not tell case apart finds a loose ref
+ *  named but for case that was there all along; and by name but for case,
+ *  since such a file system keeps a new `foo/x` in a ref folder `Foo` there
+ *  already, which git then lists as `Foo/x` (#615). */
+function branchMade(git: SimpleGit, name: string, before: readonly string[]): Promise<boolean> {
+  const wanted = name.toLowerCase();
   return git.raw(["for-each-ref", "--format=%(refname)", "refs/heads/"]).then(
-    (out) => out.split(/\r?\n/).includes(`refs/heads/${name}`),
+    (out) =>
+      out
+        .split(/\r?\n/)
+        .filter((ref) => ref.startsWith("refs/heads/"))
+        .map((ref) => ref.slice("refs/heads/".length))
+        .some((made) => made.toLowerCase() === wanted && !before.includes(made)),
     () => false
   );
 }
@@ -272,10 +287,12 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
    *  `folder` itself when git cannot list them and said it was added — or
    *  null after saying why not. */
   const run = async (
+    clientFor: WorktreeCommandsDeps["gitClientFor"],
     git: SimpleGit,
     repo: string,
     folder: string,
-    checkout: Checkout
+    checkout: Checkout,
+    localBefore: readonly string[]
   ): Promise<string | null> => {
     // What git listed before: a worktree it had registered at `folder`
     // already — its folder gone, an empty one there now — is no new one.
@@ -288,7 +305,7 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
       "branch" in checkout
         ? ["worktree", "add", folder, checkout.branch]
         : ["worktree", "add", "-b", checkout.newBranch, folder, checkout.startPoint];
-    const failure = await mutate(repo, args);
+    const failure = await mutate(repo, args, clientFor);
     // Judged by the worktrees as they are now, not by what git said: one at
     // `folder` that git refused to add counts only if it is known not to have
     // been there before.
@@ -315,7 +332,7 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     }
     const gitLine = failure === null ? "" : formatGitError(failure);
     let why: string;
-    if ("newBranch" in checkout && (await branchMade(git, checkout.newBranch))) {
+    if ("newBranch" in checkout && (await branchMade(git, checkout.newBranch, localBefore))) {
       // Made by this add — it was checked not to be there — and left behind.
       why = l10n.t("worktree.add.branchLeft", checkout.newBranch) + "\n" + gitLine;
     } else if ("branch" in checkout) {
@@ -337,11 +354,12 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     choose: (branches: Branches) => Promise<Checkout | null>
   ): Promise<string | null> =>
     alone<string | null>(null, async () => {
+      const clientFor = deps.addGitClientFor ?? deps.gitClientFor;
       let git: SimpleGit;
       let branches: Branches;
       try {
         // Its folder deleted under the Tab: no client is made for it (#615).
-        git = deps.gitClientFor(repo);
+        git = clientFor(repo);
         branches = await readBranches(git);
       } catch (e: unknown) {
         sayFailed("worktree.add.failed", e);
@@ -359,7 +377,7 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
       // A host may answer only text `validate` let through; asked again here
       // all the same, since what is there may have changed since.
       if (folder === undefined || pathRefused(folder.trim()) !== undefined) return null;
-      return await run(git, repo, folder.trim(), checkout);
+      return await run(clientFor, git, repo, folder.trim(), checkout, branches.local);
     });
 
   /** What `work` resolves to, run unless a worktree command is under way:
@@ -399,16 +417,22 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     }
   };
 
-  /** Run `git <args>` on `repo` inside the host's `runRepoMutation`; what
+  /** Run `git <args>` on `repo` — on a client `clientFor` makes, the one
+   *  lock, unlock and prune run on unless told — inside the host's
+   *  `runRepoMutation`; what
    *  git threw, or null — or what the hook threw, refusing to start it once
    *  whoever asked is gone (#450). Whether it went through is the caller's
    *  to read. */
-  const mutate = async (repo: string, args: string[]): Promise<unknown> => {
+  const mutate = async (
+    repo: string,
+    args: string[],
+    clientFor: WorktreeCommandsDeps["gitClientFor"] = deps.gitClientFor
+  ): Promise<unknown> => {
     let failure: unknown = null;
     try {
       await deps.runRepoMutation(repo, async () => {
         try {
-          await deps.gitClientFor(repo).raw(args);
+          await clientFor(repo).raw(args);
         } catch (e: unknown) {
           failure = e;
         }

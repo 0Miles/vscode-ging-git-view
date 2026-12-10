@@ -913,6 +913,56 @@ describe("a graph instance", () => {
     expect(logged).toContainEqual(expect.stringMatching(/^worktree\.add\.failed: /));
   }, 60_000);
 
+  // A git that waits, on a prune, until `go` is there: through a script,
+  // which Windows cannot run as a git.
+  it.skipIf(process.platform === "win32")(
+    "runs a prune the user confirmed to its end, though disposed of while git prunes (#615)",
+    async () => {
+      const { shared, repos, open } = setUp();
+      const main = repos[0];
+      const gone = `${main}-gone`;
+      git(["worktree", "add", gone, "-b", "gone"], main);
+      rmrf(gone);
+      const held = makeTempDir("ngg-held-git-");
+      onTestFinished(() => rmrf(held));
+      const started = path.join(held, "started");
+      const go = path.join(held, "go");
+      const heldGit = path.join(held, "git");
+      fs.writeFileSync(
+        heldGit,
+        // Ended by a SIGINT, as git itself is.
+        "#!/bin/sh\ntrap 'exit 130' INT\n" +
+          'for a in "$@"; do\n' +
+          '  if [ "$a" = prune ]; then\n' +
+          `    touch "${started}"\n` +
+          `    i=0; while [ ! -f "${go}" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n` +
+          "  fi\n" +
+          "done\n" +
+          'exec git "$@"\n',
+        { mode: 0o755 }
+      );
+      onTestFinished(() => fs.writeFileSync(go, ""));
+      vi.spyOn(shared, "gitPath").mockReturnValue(heldGit);
+      const page = open(main);
+      await page.instance.sideView({ command: "sideViewReady" });
+      await vi.waitFor(() =>
+        expect(page.sideViews.at(-1)?.worktrees?.some((w) => w.prunable)).toBe(true)
+      );
+      page.answers.replies.push("Prune");
+      const pruning = page.instance.sideView({ command: "sideViewPruneWorktrees" });
+      await expect.poll(() => fs.existsSync(started), { timeout: 15_000 }).toBe(true);
+
+      // Its Tab closed while git prunes.
+      page.instance.dispose();
+      fs.writeFileSync(go, "");
+      await pruning;
+
+      expect(out(main, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+      expect(page.asked.filter(([name]) => name === "showError")).toEqual([]);
+    },
+    60_000
+  );
+
   it("refuses an add asked once it is disposed of, saying nothing in its page (#615)", async () => {
     const { repos, open, logged } = setUp();
     const main = repos[0];

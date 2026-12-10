@@ -79,8 +79,9 @@ status: accepted
 
 ## 補記(2026-12-10,#615)
 
-**重新評估條件 2 第三次被觸發:這次是「替 simple-git 接上 `AbortSignal`」本身。桌面版 graph instance 的 worktree 命令(新增、鎖定、解鎖、prune)的 git client 帶 instance 的 signal(`gitClientFactory` / `createRepoGitClients` 的 `signal`,即 simple-git 的 `abort` plugin);instance 被處置(關 Tab、Tab 切到別的 worktree)時，正在跑的 `git worktree add` 被送 kill,之後的不再啟動。評估後維持這篇的決定。**
+**重新評估條件 2 第三次被觸發:這次是「替 simple-git 接上 `AbortSignal`」本身。桌面版 graph instance 新增 worktree(`add`、`addAtCommit`,core 的 `addGitClientFor`)的 git client 帶 instance 的 signal(`gitClientFactory` / `createRepoGitClients` 的 `signal`,即 simple-git 的 `abort` plugin);instance 被處置(關 Tab、Tab 切到別的 worktree)時，正在跑的 `git worktree add` 被送 kill,之後的不再啟動。評估後維持這篇的決定。**
 
 - **怎麼殺。** simple-git 的 `abort` plugin 只對 git 本身送 `SIGINT`(Windows 上 Node 把它當成終止),不經 `killTree`、沒有 process group。被中止的 run 以 simple-git 的 `GitPluginError`(plugin `abort`)reject,`isGitAborted` 認得它，所以只記 log、不在已處置的頁面說話。
 - **留下什麼。** POSIX 上實測(git 2.x、macOS):kill 落在 post-checkout hook 期間時,checkout 已完成,worktree 留著、已登記;hook 的行程繼續跑完。kill 落在 checkout 完成之前時,git 的 `remove_junk_on_signal` 收回它建的資料夾與 `.git/worktrees/<名稱>`;Windows 上是直接終止,git 沒有機會收回，可能留下半套的 worktree(未量測)。`-b` 建的分支兩種情況都留著。都不說:頁面已經不在;Tab 下一個 instance 照 git 列出的樣子顯示(ADR-0030)。
-- **範圍。** 只有 worktree 命令的 client 帶 signal;stash、remote 等其他 `gitClientFor` 照舊跑完。要擴大到別的命令，先照這篇重新評估。
+- **範圍。** 只有新增 worktree 的 client 帶 signal。使用者確認過的鎖定、解鎖、prune 照舊跑完(prune 中途被殺會留下大半該清的項目,review 實測 3000 項剩 2989);stash、remote 等其他 `gitClientFor` 也照舊。要擴大到別的命令，先照這篇重新評估。
+- **測試。** 中止的測試要讓 git 自己卡住(例如在 stdin 上等的 `hash-object --stdin`),不能用 `!` alias:simple-git 的 SIGINT 只送給 git,git 會等 alias 的子行程跑完(ubuntu CI 上實測逾時)。
