@@ -9,7 +9,9 @@
 // Another worktree's HEAD (".git/worktrees/<name>/HEAD") and the coming and
 // going of its directory are watched too: which branches other worktrees have
 // checked out is a branch fact, and a batch action skips those (#507). The
-// rest of a linked worktree's internals (its index, its logs) is not.
+// rest of a linked worktree's internals (its index, its logs) is not. A
+// repository that is itself a linked worktree keeps all of this outside its
+// folder; what is watched there is core's `watchPathsOutside` (#514, #625).
 export const watchedRepoPathRegex =
   /(^\.git\/(config|index|HEAD|MERGE_HEAD|REVERT_HEAD|CHERRY_PICK_HEAD|REBASE_HEAD|rebase-merge(\/.*)?|rebase-apply(\/.*)?|refs\/stash|refs\/heads\/.*|refs\/remotes\/.*|refs\/tags\/.*|worktrees(\/[^/]+(\/HEAD)?)?)$)|(^(?!\.git).*$)|(^\.git[^/]+$)/;
 
