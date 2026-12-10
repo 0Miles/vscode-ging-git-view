@@ -731,6 +731,7 @@
   "worktree.remove.forceDetail": "仍要移除的话，它们会被删除。",
   "worktree.remove.forceAction": "仍要移除",
   "worktree.remove.failed": "无法移除 worktree {0}",
+  "worktree.remove.unlinkNeedsForce": "无法移除 worktree {0}：GING 删除其中的 symlink 后，Git 要求强制移除，因为这期间其中有其他更改",
   "worktree.remove.notRelinked": "这些链接无法重建：",
   "worktree.remove.folderLeft": "worktree {0} 已移除，但它的文件夹无法删除，可能有程序正在使用它(例如终端)。",
   "worktree.remove.reveal": "在文件资源管理器中显示",
