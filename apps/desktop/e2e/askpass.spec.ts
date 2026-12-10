@@ -7,7 +7,7 @@ import { type ElectronApplication, expect, test } from "@playwright/test";
 
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
-import { focusedTabPage } from "./tabPages";
+import { firstGraphDrawn, focusedTabPage } from "./tabPages";
 import { startUnauthorizedRemote, type UnauthorizedRemote } from "./unauthorizedRemote";
 
 // askpass through Electron, end to end (#392): git, spawned by the main
@@ -78,7 +78,7 @@ test("a 401 asks the page for a username, then a masked password, and git tries 
 
   // The graph is in the Tab the repository opened in (#393), not the window's page.
   const page = await focusedTabPage(await launch("--repo", repo.path));
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+  await firstGraphDrawn(page, repo.commits.length);
 
   // The graph's own Fetch, as a user clicks it: its progress dialog is up
   // while git waits on the credentials.

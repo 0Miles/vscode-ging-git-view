@@ -8,7 +8,7 @@ import { type ElectronApplication, expect, type Page, test } from "@playwright/t
 import { isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
 import { answerMessageBoxes, messageBoxes, openSettings, settingRow } from "./mainProcess";
-import { focusedTabPage } from "./tabPages";
+import { firstGraphDrawn, focusedTabPage } from "./tabPages";
 
 // Manage Pull Request Providers on the desktop host (#398): core's flow, run
 // in the main process from a failed Create Pull Request. Its notices are the
@@ -78,7 +78,7 @@ test("a provider configured from a failed Create Pull Request is asked in the pa
 
   const electronApp = await launch("--repo", repo.path);
   const page = await focusedTabPage(electronApp);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+  await firstGraphDrawn(page, repo.commits.length);
 
   // Every system box answered with its first button — "Configure a
   // Provider...", then "Show Setting" — and kept, to be read below.
@@ -165,7 +165,7 @@ test("a settings window already open shows the provider as soon as it is saved, 
 
   const electronApp = await launch("--repo", repo.path);
   const page = await focusedTabPage(electronApp);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+  await firstGraphDrawn(page, repo.commits.length);
 
   // The settings open first, showing no provider; marked, to tell a reload.
   const settings = await openSettings(electronApp);

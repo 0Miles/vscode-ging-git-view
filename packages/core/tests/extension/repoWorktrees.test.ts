@@ -1,8 +1,14 @@
 import * as fs from "node:fs";
+import * as path from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { simpleGit } from "simple-git";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
-import { identifyRepository, worktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import {
+  identifyRepository,
+  loadWorktrees,
+  worktreeUnusable
+} from "@ging/core/extension/repoWorktrees";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 
 import { bareGit, git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
@@ -30,6 +36,15 @@ beforeAll(() => {
   plain = toRepoPath(makeTempDir("ging-not-a-repo-"));
 });
 
+/** The working tree of a submodule of `repo`'s, in a superproject of its
+ *  own, gone once the test is. */
+function submodule(): string {
+  const superproject = toRepoPath(makeRepo());
+  onTestFinished(() => rmrf(superproject));
+  git(["-c", "protocol.file.allow=always", "submodule", "add", repo, "sub"], superproject);
+  return `${superproject}/sub`;
+}
+
 afterAll(() => {
   fs.unlinkSync(link);
   for (const dir of [linked, repo, bareLinked, bare, plain]) rmrf(dir);
@@ -56,20 +71,62 @@ describe("identifyRepository", () => {
   });
 
   it("has no main worktree for a submodule, whose git dir git lists in its place", async () => {
-    const superproject = toRepoPath(makeRepo());
-    try {
-      git(["-c", "protocol.file.allow=always", "submodule", "add", repo, "sub"], superproject);
-      const identity = await identifyRepository(`${superproject}/sub`, "git");
+    const sub = submodule();
+    const identity = await identifyRepository(sub, "git");
 
-      expect(identity).not.toBeNull();
-      expect(identity!.main).toBeNull();
-    } finally {
-      rmrf(superproject);
-    }
+    expect(identity).not.toBeNull();
+    expect(identity!.main).toBeNull();
   });
+
+  it("lists a submodule's own working tree first, not the git dir git lists in its place (#612)", async () => {
+    const sub = submodule();
+    const identity = await identifyRepository(sub, "git");
+
+    expect(identity!.worktrees.map((w) => w.path)).toEqual([sub]);
+  });
+
+  // A main folder on a disk gone away: git's check of it never answers. The
+  // fake git stands for that, and is the real one for every other run.
+  it.skipIf(process.platform === "win32")(
+    "answers within its deadline when the main folder's check never does, the main kept as listed (#612)",
+    async () => {
+      const dir = toRepoPath(makeTempDir("ging-hanging-git-"));
+      onTestFinished(() => rmrf(dir));
+      const hanging = path.join(dir, "git");
+      fs.writeFileSync(
+        hanging,
+        `#!/bin/sh\ncase "$*" in\n  *--is-inside-work-tree*) exec sleep 600 ;;\nesac\nexec git "$@"\n`,
+        { mode: 0o755 }
+      );
+      const started = Date.now();
+
+      const identity = await identifyRepository(linked, hanging, 2000);
+
+      expect(Date.now() - started).toBeLessThan(4000);
+      expect(identity).not.toBeNull();
+      expect(identity!.main).toBe(repo);
+      expect(identity!.worktrees.map((w) => w.path)).toEqual([repo, linked]);
+    },
+    15_000
+  );
 
   it("answers null for a folder in no repository", async () => {
     expect(await identifyRepository(plain, "git")).toBeNull();
+  });
+});
+
+describe("loadWorktrees", () => {
+  it("lists a submodule's own working tree first, not the git dir git lists in its place (#612)", async () => {
+    const sub = submodule();
+
+    const listed = await loadWorktrees(simpleGit(sub));
+
+    expect(listed.map((w) => w.path)).toEqual([sub]);
+    expect(listed[0]).toMatchObject({ bare: false, branch: "main" });
+  });
+
+  it("lists a repository's worktrees as git does, the main one first", async () => {
+    expect((await loadWorktrees(simpleGit(linked))).map((w) => w.path)).toEqual([repo, linked]);
   });
 });
 

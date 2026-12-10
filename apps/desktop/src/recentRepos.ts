@@ -21,6 +21,21 @@ const KEY = "desktopRecentRepositories";
 /** Where versions before #506 kept only an order over the known set, which
  *  the list then was: read once, to start `KEY` from. */
 const KEY_BEFORE_506 = "desktopRecentRepos";
+/** Set, beside `KEY`, while the repositories of the list it started from are
+ *  not yet written (#609): `KEY` is written at once, for Open Recent to list
+ *  something while git is asked, so it cannot say whether git has answered. A
+ *  `Remapping`; a start that finds it set asks again. */
+const KEY_REMAPPING = "desktopRecentRepositoriesRemapping";
+
+/** What a quit before git answered must not lose. */
+type Remapping = {
+  /** The list it started from. */
+  from: string[];
+  /** What `forget` was told while git was asked, and not opened since. */
+  forgotten: string[];
+  /** What left the known set while git was asked, otherwise or by `forget`. */
+  left: string[];
+};
 
 /**
  * How many the list shows, and how many it keeps an order for: about what
@@ -67,6 +82,13 @@ type RecentReposDeps = {
   onChange?: () => void;
 };
 
+/** The paths `value` lists, each once; null when it is no list. */
+function pathList(value: unknown): string[] | null {
+  return Array.isArray(value)
+    ? [...new Set(value.filter((p): p is string => typeof p === "string"))]
+    : null;
+}
+
 export function createRecentRepos({
   store,
   repoSource,
@@ -76,53 +98,104 @@ export function createRecentRepos({
 }: RecentReposDeps): RecentRepos {
   /** The paths under `key`, each once; null when it holds no list (nothing
    *  written yet, or a later version's). */
-  const read = (key: string): string[] | null => {
-    const value = store.get<unknown>(key, null);
-    return Array.isArray(value)
-      ? [...new Set(value.filter((p): p is string => typeof p === "string"))]
-      : null;
-  };
+  const read = (key: string): string[] | null => pathList(store.get<unknown>(key, null));
   const keep = (order: string[]) => void store.update(KEY, order.slice(0, RECENT_REPOS_SHOWN));
-  /** The list kept. Read before it was ever written, it is what the list of
-   *  versions before #506 showed — its order, then the known repositories it
-   *  had none for, in path order — taken once, before this session's Tabs
-   *  add any worktree to the known set. */
-  const startedFrom = ((): string[] => {
-    if (read(KEY) !== null) return [];
+  /** The `Remapping` a session that ended before git answered left; null
+   *  when there is none (or a later version's). */
+  const leftOver = ((): Remapping | null => {
+    const value = store.get<unknown>(KEY_REMAPPING, null);
+    if (typeof value !== "object" || value === null) return null;
+    const { from, forgotten, left } = value as Record<string, unknown>;
+    const fromList = pathList(from);
+    return fromList === null
+      ? null
+      : { from: fromList, forgotten: pathList(forgotten) ?? [], left: pathList(left) ?? [] };
+  })();
+  /** What the linked worktrees are to stand for their repositories in:
+   *  nothing once that is written. Read before the list was ever written, it
+   *  is what the list of versions before #506 showed — its order, then the
+   *  known repositories it had none for, in path order — taken once, before
+   *  this session's Tabs add any worktree to the known set. After a session
+   *  that ended before git answered, it is the list `KEY` holds — what that
+   *  session was told was opened first — then the rest of the one it started
+   *  from, which an opening may have pushed out of `KEY`. */
+  const started = ((): Remapping => {
+    const current = read(KEY);
+    if (current !== null) {
+      if (leftOver === null) return { from: [], forgotten: [], left: [] };
+      return { ...leftOver, from: [...new Set([...current, ...leftOver.from])] };
+    }
     const known = repoSource.getRepos();
     const ordered = (read(KEY_BEFORE_506) ?? []).filter((p) => Object.hasOwn(known, p));
     const rest = Object.keys(known).filter((p) => !ordered.includes(p));
     const list = [...ordered, ...rest].slice(0, RECENT_REPOS_SHOWN);
     keep(list);
-    return list;
+    return { from: list, forgotten: [], left: [] };
   })();
+  const startedFrom = started.from;
   // What it started from stands in for a write the store has not taken.
   const kept = (): string[] => read(KEY) ?? startedFrom;
   /** What `opened` was told since the list started, the one opened last
    *  first: ahead of the earlier list, whatever git says of it. */
   let openedSince: string[] = [];
+  /** Not to come back as the repository a listed worktree stands for, nor
+   *  as itself: `Remapping`'s. What left the known set may, once back. */
+  const forgotten = new Set(started.forgotten);
+  const left = new Set(started.left);
+  let remapping = startedFrom.length > 0;
+  let disposed = false;
+  /** Write down, while git is asked, what a quit before it answers must not
+   *  lose. */
+  const mark = () => {
+    if (!remapping) return;
+    const remap: Remapping = { from: startedFrom, forgotten: [...forgotten], left: [...left] };
+    void store.update(KEY_REMAPPING, remap);
+  };
+  /** The known set as last heard, to tell what leaves it. */
+  let knownBefore = new Set(Object.keys(repoSource.getRepos()));
   /** While the earlier list's repositories join the known set: an order
    *  written ahead of them is not an order of repositories it dropped. */
   let joining = false;
   // Each linked worktree the earlier list held stands for its repository:
   // its main worktree takes its place, known from now on, once git has said
-  // so. What was opened meanwhile stays first. The order is written before
+  // so. What was opened meanwhile stays first. Whatever left the known set,
+  // or was forgotten, while git was asked — in this session or one that
+  // ended before git answered — stays out: weighed as the set is when git
+  // answers, not as it was when asked. The order is written before
   // they join the known set, so that whatever hears of the set's change (the
   // main process's Open Recent menu) lists them; and told after, for when
   // every one of them was known already and the set did not change.
-  if (startedFrom.length > 0) {
+  if (remapping) {
+    mark();
     void Promise.all(startedFrom.map((p) => repositoryOf(p).catch(() => null))).then((mains) => {
-      const mapped = startedFrom.map((p, i) => mains[i] ?? p);
-      if (mapped.every((p, i) => p === startedFrom[i])) return;
-      keep([...new Set([...openedSince, ...mapped])]);
-      joining = true;
-      try {
-        for (const main of mapped) repoSource.addRepo(main);
-      } finally {
-        joining = false;
+      if (disposed) return;
+      remapping = false;
+      const known = repoSource.getRepos();
+      const stays = (p: string) => Object.hasOwn(known, p) && !forgotten.has(p);
+      const out = (p: string) => forgotten.has(p) || (left.has(p) && !Object.hasOwn(known, p));
+      const mapped = startedFrom.flatMap((p, i) => {
+        const main = mains[i] ?? p;
+        return stays(p) && !out(main) ? [main] : [];
+      });
+      const order = [...new Set([...openedSince.filter(stays), ...mapped])].slice(
+        0,
+        RECENT_REPOS_SHOWN
+      );
+      const before = kept();
+      if (order.length !== before.length || order.some((p, i) => p !== before[i])) {
+        keep(order);
+        joining = true;
+        try {
+          for (const main of mapped) repoSource.addRepo(main);
+        } finally {
+          joining = false;
+        }
+        onChange();
       }
-      onChange();
+      void store.update(KEY_REMAPPING, undefined);
     });
+  } else if (store.get<unknown>(KEY_REMAPPING, undefined) !== undefined) {
+    void store.update(KEY_REMAPPING, undefined);
   }
   /** Folders found not there when last looked at. */
   const missing = new Set<string>();
@@ -139,6 +212,12 @@ export function createRecentRepos({
   // A repository that leaves the set leaves the order, whatever dropped it.
   const changed = repoSource.onDidChangeRepos((repos) => {
     if (joining) return;
+    if (remapping) {
+      const gone = [...knownBefore].filter((p) => !Object.hasOwn(repos, p) && !left.has(p));
+      knownBefore = new Set(Object.keys(repos));
+      for (const p of gone) left.add(p);
+      if (gone.length > 0) mark();
+    }
     const order = kept();
     if (order.some((p) => !Object.hasOwn(repos, p))) {
       keep(order.filter((p) => Object.hasOwn(repos, p)));
@@ -149,6 +228,7 @@ export function createRecentRepos({
   return {
     opened: (repo) => {
       openedSince = [repo, ...openedSince.filter((p) => p !== repo)];
+      if (forgotten.delete(repo)) mark();
       const known = repoSource.getRepos();
       keep([repo, ...kept().filter((p) => p !== repo && Object.hasOwn(known, p))]);
     },
@@ -175,9 +255,16 @@ export function createRecentRepos({
     },
     forget: (repo) => {
       openedSince = openedSince.filter((p) => p !== repo);
+      if (remapping) {
+        forgotten.add(repo);
+        mark();
+      }
       repoSource.dropRepo(repo);
       keep(kept().filter((p) => p !== repo));
     },
-    dispose: () => changed.dispose()
+    dispose: () => {
+      disposed = true;
+      changed.dispose();
+    }
   };
 }
