@@ -527,6 +527,13 @@ test("a worktree's locked and prunable badges stay whole at the column's default
       const body = el.closest(".sideViewBody")!;
       const badgeEl = el.querySelector<HTMLElement>(".sideViewWorktreeBadge")!;
       const description = el.querySelector<HTMLElement>(".sideViewDescription")!;
+      const name = el.querySelector<HTMLElement>(".sideViewLabel")!;
+      /** How wide `span`'s text is drawn whole. */
+      const textWidth = (span: HTMLElement) => {
+        const range = globalThis.document.createRange();
+        range.selectNodeContents(span);
+        return range.getBoundingClientRect().width;
+      };
       const edge = body.getBoundingClientRect().left + body.clientWidth;
       const at = badgeEl.getBoundingClientRect();
       return {
@@ -534,6 +541,9 @@ test("a worktree's locked and prunable badges stay whole at the column's default
         badgeInside: at.left >= el.getBoundingClientRect().left && at.right <= edge,
         badgeWide: at.width > 0,
         descriptionCut: description.scrollWidth > description.clientWidth,
+        // The path gives way first: the folder's name stays whole, measured
+        // to the fraction of a pixel, which is enough for an ellipsis.
+        labelWhole: textWidth(name) <= name.getBoundingClientRect().width,
         bodyScrolls: body.scrollWidth > body.clientWidth
       };
     });
@@ -542,6 +552,7 @@ test("a worktree's locked and prunable badges stay whole at the column's default
       badgeInside: true,
       badgeWide: true,
       descriptionCut: true,
+      labelWhole: true,
       bodyScrolls: false
     });
   }

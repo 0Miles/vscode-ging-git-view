@@ -104,7 +104,11 @@ body.sideViewResizing { cursor: col-resize; user-select: none; }
 .sideViewDescription { margin-left: 6px; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; color: var(--vscode-descriptionForeground); font-size: 12px; }
 .sideViewRow.selected .sideViewDescription { color: inherit; }
 /* A worktree's locked and prunable badges (#627): after its description, not
-   in it, so a long path is what the ellipsis cuts and the badges stay whole. */
+   in it, so a long path is what the ellipsis cuts and the badges stay whole;
+   the path gives way, not the folder's name, which keeps up to half the row.
+   (A shrink of its own, however small, cuts a fraction of a pixel off the
+   name: enough for an ellipsis.) */
+.sideViewRow.worktree .sideViewLabel { flex-shrink: 0; max-width: 50%; }
 .sideViewWorktreeBadge { margin-left: 6px; flex: 0 0 auto; color: var(--vscode-descriptionForeground); font-size: 12px; }
 .sideViewRow.selected .sideViewWorktreeBadge { color: inherit; }
 /* A stash file's change, as VS Code's file decorations colour it; a rename as
