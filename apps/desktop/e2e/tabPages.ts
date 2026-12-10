@@ -23,14 +23,15 @@ function addressOf(url: string): { path: string; tab: number | null } | null {
  *  in no particular order, so the first window may be any of them. */
 async function pageAt(
   app: ElectronApplication,
-  matches: (address: { path: string; tab: number | null }) => boolean
+  matches: (address: { path: string; tab: number | null }) => boolean,
+  timeout?: number
 ): Promise<Page> {
   const find = () =>
     app.windows().find((page) => {
       const address = addressOf(page.url());
       return address !== null && matches(address);
     });
-  await expect.poll(() => find() !== undefined).toBe(true);
+  await expect.poll(() => find() !== undefined, { timeout }).toBe(true);
   return find()!;
 }
 
@@ -62,13 +63,15 @@ export async function stripTabs(
 /** The focused Tab's page, once the strip shows `count` Tabs and the focused
  *  one is a repository's: a repository a launch names takes the place of the
  *  new tab the window starts on (#501), so until it does, that new tab is the
- *  one in front. */
+ *  one in front. Within `FIRST_GRAPH_BUDGET_MS`: the Tab coming, from a launch
+ *  or a clone's end, is the start of its repository's first graph (#633). */
 export async function focusedTabPage(app: ElectronApplication, count = 1): Promise<Page> {
   const window = await windowPage(app);
-  await expect(window.locator("#tabStrip .tab")).toHaveCount(count);
-  await expect(window.locator("#tabStrip .tab.focused")).not.toHaveClass(/newTab/);
+  const budget = { timeout: FIRST_GRAPH_BUDGET_MS };
+  await expect(window.locator("#tabStrip .tab")).toHaveCount(count, budget);
+  await expect(window.locator("#tabStrip .tab.focused")).not.toHaveClass(/newTab/, budget);
   const id = Number(await window.locator("#tabStrip .tab.focused").getAttribute("data-tab-id"));
-  return tabPage(app, id);
+  return pageAt(app, ({ path, tab }) => path === "/tab" && tab === id, FIRST_GRAPH_BUDGET_MS);
 }
 
 /**

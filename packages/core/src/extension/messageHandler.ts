@@ -731,7 +731,7 @@ export function registerMessageHandlers(
           look = (async () => {
             try {
               if (!(await watcher.isWatching(repo)) && repo === currentRepo && !panelHidden) {
-                watcher.start(repo);
+                await watcher.start(repo);
               }
             } finally {
               rewatching.delete(repo);

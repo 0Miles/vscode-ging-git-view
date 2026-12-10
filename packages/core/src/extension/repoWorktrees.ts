@@ -11,7 +11,11 @@ import type { SimpleGit } from "simple-git";
 import { runWithin } from "@ging/core/backend/gitRun";
 import { findGitDirs } from "@ging/core/backend/queries/gitDirs";
 import { listWorktrees, parseWorktreeList } from "@ging/core/backend/queries/listWorktrees";
-import { gitFolderPlaceFor } from "@ging/core/backend/utils/git";
+import {
+  GIT_FOLDER_PLACE_ARGS,
+  gitFolderPlaceFor,
+  gitFolderPlaceFrom
+} from "@ging/core/backend/utils/git";
 import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 
@@ -30,7 +34,8 @@ export type RepoIdentity = {
    *  working tree: a bare repository, or a submodule, whose "main worktree"
    *  git lists as its git dir under the superproject's `.git/modules`. */
   main: string | null;
-  /** Every worktree it has, the main one first, as git listed them. */
+  /** Every worktree it has, the main one first, as git listed them — a
+   *  submodule's own working tree in place of its git dir (#612). */
   worktrees: WorktreeEntry[];
 };
 
@@ -47,34 +52,73 @@ function realpath(dir: string): string {
   }
 }
 
+/** Run git `args` in the folder `folder`: what it printed on a clean exit,
+ *  or null when it failed or did not answer in time. */
+type AskGitIn = (folder: string, args: readonly string[]) => Promise<string | null>;
+
+/** The worktrees git listed, with the main one as a Tab shows it, and the
+ *  folder of the repository's main working tree — null when it has none.
+ *
+ *  A submodule's "main worktree", as git lists it, is its git dir under the
+ *  superproject's `.git/modules`: no working tree to open, so no main one —
+ *  and its working tree, the one that git dir's `core.worktree` points to,
+ *  is listed in its place (#612). A main folder git cannot say anything of
+ *  in time — a disk not mounted now — is still the repository's main
+ *  worktree, as listed. */
+async function withMainWorkingTree(
+  worktrees: WorktreeEntry[],
+  ask: AskGitIn
+): Promise<{ worktrees: WorktreeEntry[]; main: string | null }> {
+  const [first, ...rest] = worktrees;
+  if (first === undefined || first.bare) return { worktrees, main: null };
+  const place = await ask(first.path, GIT_FOLDER_PLACE_ARGS);
+  if (place === null || gitFolderPlaceFrom(place) !== "noWorkTree") {
+    return { worktrees, main: first.path };
+  }
+  // git resolves the git dir's `core.worktree`, relative to the git dir, and
+  // answers its top as it spells every path it lists. None (a git dir made
+  // by `--separate-git-dir`, which has no `core.worktree`) leaves it listed
+  // as it is.
+  const top = (await ask(first.path, ["rev-parse", "--show-toplevel"]))?.trim() ?? "";
+  return { worktrees: top === "" ? worktrees : [{ ...first, path: top }, ...rest], main: null };
+}
+
 /**
  * The repository the working tree at `folder` belongs to; null when git
  * cannot say within its deadline (not a repository, a folder not there, git
- * failing).
+ * failing). `timeoutMs` is that deadline, every git run of it included.
  */
 export async function identifyRepository(
   folder: string,
-  gitPath: string
+  gitPath: string,
+  timeoutMs = IDENTIFY_TIMEOUT_MS
 ): Promise<RepoIdentity | null> {
-  const run = { gitPath, repoPath: folder, deadline: Date.now() + IDENTIFY_TIMEOUT_MS };
+  const run = { gitPath, repoPath: folder, deadline: Date.now() + timeoutMs };
   const dirs = await findGitDirs(run);
   if (dirs === null) return null;
   const listed = await runWithin(run, run.deadline, ["worktree", "list", "--porcelain"]);
   if (listed?.kind !== "ok" || listed.exitCode !== 0) return null;
-  const worktrees = parseWorktreeList(listed.stdout.toString());
-  const first = worktrees[0];
-  let main = first === undefined || first.bare ? null : first.path;
-  // A folder that is there but has no working tree is no main worktree to
-  // open (a submodule's git dir). One not there — a disk not mounted now —
-  // is still the repository's main worktree.
-  if (main !== null && (await gitFolderPlaceFor(main, gitPath)) === "noWorkTree") main = null;
+  const { worktrees, main } = await withMainWorkingTree(
+    parseWorktreeList(listed.stdout.toString()),
+    async (at, args) => {
+      // Past the deadline, or killed at it: no answer, as for a folder not
+      // there (#612).
+      const answer = await runWithin(run, run.deadline, ["-C", at, ...args]);
+      return answer?.kind === "ok" && answer.exitCode === 0 ? answer.stdout.toString() : null;
+    }
+  );
   return { key: realpath(dirs.commonDir), main, worktrees };
 }
 
-/** Every worktree of the repository `git` is bound to, the main one first.
- *  Throws when git cannot list them. */
-export function loadWorktrees(git: SimpleGit): Promise<WorktreeEntry[]> {
-  return listWorktrees(git);
+/** Every worktree of the repository `git` is bound to, the main one first —
+ *  a submodule's own working tree in place of the git dir git lists for it
+ *  (#612). Throws when git cannot list them. */
+export async function loadWorktrees(git: SimpleGit): Promise<WorktreeEntry[]> {
+  const listed = await listWorktrees(git);
+  const { worktrees } = await withMainWorkingTree(listed, (at, args) =>
+    git.raw(["-C", at, ...args]).catch(() => null)
+  );
+  return worktrees;
 }
 
 /** Why a listed worktree is not one to switch to: it has no working tree

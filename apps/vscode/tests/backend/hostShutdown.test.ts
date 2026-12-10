@@ -12,6 +12,7 @@ import type { RequestMessage } from "@ging/shared/types";
 import {
   createHostShutdown,
   createShutDownFetching,
+  DEACTIVATE_WAITS_FOR_GIT_MS,
   startHostShutdown
 } from "@ging/vscode/hostShutdown";
 
@@ -55,17 +56,52 @@ vi.mock("vscode", () => {
  *  are gone: an event or two of its own, never seconds. */
 const SERVER_HEARS_MS = 1_000;
 
-/** The processes out on the network to `url` now: the remote helper that
- *  names it on its command line, and the gits above it. Where there is a
- *  `ps` to ask; on Windows none, and the open connections tell instead. */
-function processesTalkingTo(url: string): number[] {
-  if (process.platform === "win32") return [];
-  const table = cp
+/** How long deactivate may take in all: its own bound on the wait for git,
+ *  and a moment for the abort and the settling around it. */
+const DEACTIVATE_TAKES_MS = DEACTIVATE_WAITS_FOR_GIT_MS + 2_000;
+
+type ProcessRow = { pid: number; ppid: number; command: string };
+
+/** Every process running now, with its parent and its command line: `ps`'s
+ *  table, and on Windows, which has no `ps`, the same read from CIM's
+ *  `Win32_Process` (`wmic` is deprecated). */
+function processTable(): ProcessRow[] {
+  if (process.platform === "win32") {
+    const json = cp.execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
+          "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | " +
+          "Select-Object ProcessId, ParentProcessId, CommandLine)"
+      ],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true }
+    );
+    const rows = JSON.parse(json) as {
+      ProcessId: number;
+      ParentProcessId: number;
+      CommandLine: string | null;
+    }[];
+    return rows.map((row) => ({
+      pid: row.ProcessId,
+      ppid: row.ParentProcessId,
+      command: row.CommandLine ?? ""
+    }));
+  }
+  return cp
     .execFileSync("ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8" })
     .split("\n")
     .map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
     .filter((m): m is RegExpExecArray => m !== null)
     .map(([, pid, ppid, command]) => ({ pid: Number(pid), ppid: Number(ppid), command }));
+}
+
+/** The processes out on the network to `url` now: the remote helper that
+ *  names it on its command line, and the gits above it. */
+function processesTalkingTo(url: string): number[] {
+  const table = processTable();
   const found = new Set<number>();
   for (const helper of table.filter(({ command }) => command.includes(url))) {
     found.add(helper.pid);
@@ -80,9 +116,13 @@ function processesTalkingTo(url: string): number[] {
   return [...found];
 }
 
-/** A command line whose program is git or one of its own (`git-remote-https`). */
+/** A command line whose program is git or one of its own (`git-remote-https`):
+ *  on Windows quoted where its path has a space, with a `\` between folders
+ *  and an `.exe` after the name. */
 function isGit(command: string): boolean {
-  return /^git(-|$)/.test(path.basename(command.split(" ")[0]));
+  const [, quoted, bare] = /^(?:"([^"]*)"|(\S*))/.exec(command)!;
+  const program = path.win32.basename(quoted ?? bare).replace(/\.exe$/i, "");
+  return /^git(-|$)/i.test(program);
 }
 
 /** Whether `pid` is still running. A zombie is not: it has exited, closed
@@ -99,6 +139,9 @@ function alive(pid: number): boolean {
   } catch {
     return false;
   }
+  // Windows has no zombies, nor a `ps` to ask: `kill(pid, 0)` there already
+  // answers for an exited process as gone, its handles held or not.
+  if (process.platform === "win32") return true;
   let state: string;
   try {
     state = cp.execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
@@ -151,9 +194,12 @@ describe("the extension's deactivate", () => {
       const fetching = fetchService.fetchCommand();
       await expect.poll(server.openConnections, { timeout: 15_000 }).toBeGreaterThan(0);
       const processes = processesTalkingTo(server.url);
-      if (process.platform !== "win32") expect(processes.length).toBeGreaterThanOrEqual(2);
+      expect(processes.length).toBeGreaterThanOrEqual(2);
+      const started = Date.now();
 
       await deactivate();
+
+      expect(Date.now() - started).toBeLessThan(DEACTIVATE_TAKES_MS);
 
       // Gone by the time deactivation is done, not just sent a kill: on
       // Windows the extension host exits right after. The server hears of
@@ -242,9 +288,12 @@ describe("the graph panel's git client", () => {
         const running = receive(request);
         await expect.poll(server.openConnections, { timeout: 15_000 }).toBeGreaterThan(0);
         const processes = processesTalkingTo(server.url);
-        if (process.platform !== "win32") expect(processes.length).toBeGreaterThanOrEqual(2);
+        expect(processes.length).toBeGreaterThanOrEqual(2);
+        const started = Date.now();
 
         await deactivate();
+
+        expect(Date.now() - started).toBeLessThan(DEACTIVATE_TAKES_MS);
 
         // Gone by the time deactivation is done: git, and the remote helper
         // whose connection it was.
