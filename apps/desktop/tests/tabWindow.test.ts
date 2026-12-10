@@ -290,6 +290,26 @@ describe("the desktop window's Tabs", () => {
     ]);
   });
 
+  it("open a repository in the background behind the Tab in front, and settle once every open asked before has (#619)", async () => {
+    const { folder, session } = setUp();
+    const [a, b, c] = [folder(), folder(), folder()];
+    const { window, shown } = session();
+    const first = await window.openRepo(a);
+    void window.openRepo(b);
+    void window.openRepo(c, { background: true });
+    // The opens asked before it are in the Tabs once it settles.
+    await window.settled();
+
+    expect(shown().map(({ repo, focused }) => ({ repo, focused }))).toEqual([
+      { repo: a, focused: false },
+      { repo: b, focused: true },
+      { repo: c, focused: false }
+    ]);
+    // Its Tab there already, that one is not brought forward either.
+    expect(await window.openRepo(a, { background: true })).toBe(first);
+    expect(shown().map(({ focused }) => focused)).toEqual([false, true, false]);
+  });
+
   it("open no Tab for a folder asked for just before the window went, leaving it the Tabs it had (#506)", async () => {
     /** What git's answers wait for. */
     const gate = { answered: Promise.resolve() };

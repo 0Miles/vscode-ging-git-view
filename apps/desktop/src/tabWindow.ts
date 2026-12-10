@@ -180,8 +180,12 @@ export type TabWindow<V, P extends TabPageLike, W extends TabPageLike = P> = {
    *  it settles (#588). Settles once it shows, after any open, switch or
    *  restore asked before, in a Tab that is open: one closed while the user
    *  was asked about leaving it (`confirmLeave`) leaves it to open as though
-   *  it had none. */
-  openRepo(worktree: string, options?: { into?: number }): Promise<RepoTab<V, P>>;
+   *  it had none. In the `background` (#619), nothing is brought forward:
+   *  the Tab in front stays, as for an open asked from a new tab behind. */
+  openRepo(
+    worktree: string,
+    options?: { into?: number; background?: boolean }
+  ): Promise<RepoTab<V, P>>;
   /** An open asked for now — from new tab `into`, or with no new tab — whose
    *  repository is known only later: once a folder is chosen in a dialog, or
    *  checked (#502). From now until it is opened and has settled, or dropped,
@@ -229,6 +233,9 @@ export type TabWindow<V, P extends TabPageLike, W extends TabPageLike = P> = {
     repository: string,
     options?: { background?: boolean }
   ): Promise<RepoTab<V, P>>;
+  /** Settles once every open, switch and restore asked before it has
+   *  (#619): the Tabs as they leave them, nothing changed of its own. */
+  settled(): Promise<void>;
   /** Bring back the Tabs the app was left with, in their order, the one in
    *  front again in front: each on its current worktree, or — that one not
    *  there now — on its repository's main worktree, if that is. No two on one
@@ -574,14 +581,15 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     return tab;
   };
 
-  const ask = (into?: number): AskedOpen<V, P> => {
+  const ask = (into?: number, background = false): AskedOpen<V, P> => {
     if (into !== undefined) claim(into);
     /** The Tab in front when it was asked for, as earlier steps in turn left
      *  it: another there once it settles, the user has moved on (#502). A new
-     *  tab behind it asking — a clone finished there — leaves it there (#588). */
+     *  tab behind it asking — a clone finished there — leaves it there (#588),
+     *  as an open asked in the background does (#619). */
     const asked: Asked = {
       inFront: focusedId(),
-      behind: newTabOf(into) !== null && focusedId() !== into
+      behind: background || (newTabOf(into) !== null && focusedId() !== into)
     };
     waitingOpens.add(asked);
     let held = true;
@@ -594,7 +602,7 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     return {
       open: (worktree) => {
         // Dropped, or opened already: asked again, as things stand now.
-        if (!held) return ask(into).open(worktree);
+        if (!held) return ask(into, background).open(worktree);
         // From now on it is the open's to let go, once it settles.
         held = false;
         const opening = openAsked(worktree, into, asked);
@@ -713,7 +721,10 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     return tab as OpenTab;
   };
 
-  const openRepo = (worktree: string, { into }: { into?: number } = {}) => ask(into).open(worktree);
+  const openRepo = (
+    worktree: string,
+    { into, background = false }: { into?: number; background?: boolean } = {}
+  ) => ask(into, background).open(worktree);
 
   const emptyNewTab = (): Blank => {
     const tab =
@@ -835,6 +846,8 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
       deps.load(tab.content.view, tab.id);
       return tab as OpenTab;
     });
+
+  const settled = () => inTurn(async () => {});
 
   /** What a stored Tab shows now: its worktree, or — a repository's Tab —
    *  its repository's main worktree when the worktree's folder is not there
@@ -1054,13 +1067,14 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     tabs,
     resolve,
     openRepo,
-    ask,
+    ask: (into?: number) => ask(into),
     emptyNewTab,
     focusedEmptyNewTab,
     askInEmptyNewTab,
     close,
     switchWorktree,
     openStandalone,
+    settled,
     restore
   };
 }

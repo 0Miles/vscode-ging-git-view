@@ -695,6 +695,13 @@ class GitGraphView {
 
   private loadBranchesCallback: ((changes: boolean, isRepo: boolean) => void) | null = null;
   private loadCommitsCallback: ((changes: boolean) => void) | null = null;
+  /** A redraw a soft branch load owes and has handed to the commit load that
+   *  follows it (#629). Its change — the dimmed branches, the worktree map —
+   *  shows only on the chips, which only {@link render} draws; drawn there and
+   *  then again for the commits, a load that changed both drew the table twice.
+   *  Any {@link render} pays it; the commit load's short-circuit, which draws
+   *  nothing of its own, pays it there. */
+  private chipRedrawPending = false;
   /** Which navigation the panel is on. Stamped onto every branch/commit request
    *  and echoed back on the response, so an answer that belongs to a navigation
    *  the user has left is recognisable on arrival — see
@@ -1696,13 +1703,15 @@ class GitGraphView {
       // on the next load.
       this.cleanupCandidateRefs = new Set(cleanupCandidates.map(displayRef));
       const worktreesUnchanged = recordsEqual(this.checkedOutElsewhere, checkedOutElsewhere);
-      const dimmedUnchanged =
+      // What only the chips show: which branches are dimmed, and which another
+      // worktree holds.
+      const chipsUnchanged =
         arraysEqual(this.dimmedBranches, dimmedBranches, (a, b) => a === b) && worktreesUnchanged;
       const branchesUnchanged =
         arraysEqual(this.gitBranches, branchOptions, (a, b) => a === b) &&
         this.gitBranchHead === branchHead;
       const filterUnchanged = arraysEqual(this.currentBranches ?? [], filter, (a, b) => a === b);
-      if (!hard && branchesUnchanged && filterUnchanged && dimmedUnchanged) return;
+      if (!hard && branchesUnchanged && filterUnchanged && chipsUnchanged) return;
 
       this.gitBranches = branchOptions;
       this.gitBranchHead = branchHead;
@@ -1716,11 +1725,20 @@ class GitGraphView {
       this.saveState();
       changes = true;
       // A worktree added or removed elsewhere changes nothing but the map, and
-      // the soft reload git's watcher starts for it gets the same commits back,
-      // which {@link loadCommits} short-circuits without a redraw: the chips
-      // are redrawn here instead, as {@link loadRemotes} does (#508). A hard
-      // load needs none — its commits always redraw.
-      if (!hard && !worktreesUnchanged && this.commits.length > 0) this.render();
+      // a branch merged or deleted elsewhere may change nothing but the dimmed
+      // set; the soft reload git's watcher starts for either gets the same
+      // commits back, which {@link loadCommits} short-circuits without a
+      // redraw, so the chips are owed one, as {@link loadRemotes} pays its own
+      // (#508, #629). When a commit load follows — the callback is what sends
+      // it — the debt goes with it: it redraws anyway when its commits changed,
+      // and pays the debt from its short-circuit when they did not, so a load
+      // that changed both draws once. An answer no request is waiting on has
+      // no commit load behind it, and redraws here. A hard load needs none —
+      // its commits always redraw.
+      if (!hard && !chipsUnchanged && this.commits.length > 0) {
+        if (this.loadBranchesCallback !== null) this.chipRedrawPending = true;
+        else this.render();
+      }
     } finally {
       // If the body threw and the callback throws too, the callback's
       // exception replaces the original one, and ADR-0016 reports only that
@@ -1798,6 +1816,9 @@ class GitGraphView {
           this.saveState();
           this.renderUncommitedChanges();
         }
+        // The branch load ahead of this one left its redraw here (#629).
+        if (this.chipRedrawPending && this.commits.length > 0) this.render();
+        this.chipRedrawPending = false;
         if (this.findActive) this.requestBranchSearchIndex();
         return;
       }
@@ -2430,6 +2451,8 @@ class GitGraphView {
    *  a throw in there already means the rows have no click or context menu.
    *  A missing column padding is the smallest loss in that pile. */
   private render(focusMayScroll: boolean = false) {
+    // Whatever it was owed for, this redraw draws the chips as they stand.
+    this.chipRedrawPending = false;
     const applyGraphColumnWidth = this.renderTable(focusMayScroll);
     try {
       this.renderGraph();
@@ -2811,10 +2834,16 @@ class GitGraphView {
             // on a chip that had to borrow a tabindex took the loan back from
             // the element it had just focused, and Chromium dropped focus to
             // <body> (#251).
+            // Titled with its own name: a tooltip is the nearest title, and
+            // without one the badge showed its head's — for a head another
+            // worktree holds, a worktree the remote branch has nothing to do
+            // with (#629).
             badges +=
               '<span class="gitRef remote gitRefCombined' +
               (isDimmedRef(r.name) ? " dimmedRef" : "") +
               '" tabindex="-1" data-name="' +
+              escapeHtml(r.name) +
+              '" title="' +
               escapeHtml(r.name) +
               '">' +
               escapeHtml(r.remote) +

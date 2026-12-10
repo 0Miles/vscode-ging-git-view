@@ -210,7 +210,7 @@ test("with another Tab in front, ssh's question marks the clone's new tab on the
   // the clone's progress stays on its page behind.
   await repoEntry.click();
   await expect(repoEntry).toHaveClass(/focused/);
-  await expect(newEntry.locator(".tabAsking")).toHaveCount(1);
+  await expect(newEntry.locator(".tabAsking")).toHaveCount(1, { timeout: GIT_PROMPT_BUDGET_MS });
   await expect(repoEntry.locator(".tabAsking")).toHaveCount(0);
   await expect(welcome.locator("#clonePanel")).toBeVisible();
 

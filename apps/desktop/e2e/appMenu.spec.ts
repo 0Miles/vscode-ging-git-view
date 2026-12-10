@@ -15,7 +15,13 @@ import {
   standInTerminals,
   terminalsStarted
 } from "./mainProcess";
-import { focusedNewTabPage, focusedTabPage, stripTabs, windowPage } from "./tabPages";
+import {
+  firstGraphDrawn,
+  focusedNewTabPage,
+  focusedTabPage,
+  stripTabs,
+  windowPage
+} from "./tabPages";
 
 // The application menu, the desktop host's entry to core's command services
 // (#396). Each entry is triggered as the E2E can — `getMenuItemById(id).click()`
@@ -121,7 +127,7 @@ test("View Reflog runs on the focused Tab and asks in its page, not in the other
   const firstPage = await focusedTabPage(electronApp);
   await launchAgain("--repo", second.path);
   const secondPage = await focusedTabPage(electronApp, 2);
-  await expect(secondPage.locator("#commitTable tr.commit")).toHaveCount(second.commits.length);
+  await firstGraphDrawn(secondPage, second.commits.length);
 
   // Back to the first: the menu's target is the Tab in front when clicked.
   // A click on the strip only asks: the strip marks the Tab focused once the

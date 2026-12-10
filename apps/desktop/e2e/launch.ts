@@ -3,6 +3,8 @@ import { createInterface } from "node:readline";
 
 import { _electron, type ElectronApplication } from "@playwright/test";
 
+import { slowGitEnv } from "./slowGit";
+
 /** The app as `electron .` runs it: package.json's `main`, built into out/. */
 export const APP_DIR = path.resolve(__dirname, "..");
 /** In Node, the `electron` package is the path to its binary. */
@@ -34,7 +36,7 @@ export function preloads(): string[] {
  * (quietWindows.js), so a local run leaves the desktop alone;
  * `GING_E2E_SHOW=1` shows them as the app would, to watch a run. It goes
  * when the run that launched it does, however that run ends
- * (exitWithRunner.js).
+ * (exitWithRunner.js). `GING_E2E_SLOW_GIT_MS` slows its git (slowGit.ts).
  */
 export async function launchApp(
   args: string[],
@@ -43,7 +45,7 @@ export async function launchApp(
   const app = await _electron.launch({
     executablePath: ELECTRON,
     args: [...preloads(), ...args],
-    env: env as Record<string, string>,
+    env: slowGitEnv(env) as Record<string, string>,
     cwd: env.HOME
   });
   showFirstGraphSteps(app);

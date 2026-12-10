@@ -9,7 +9,8 @@ import {
   MENU_IDS,
   type MenuFocus,
   menuFocus,
-  openRecentId
+  openRecentId,
+  tabSwitchStep
 } from "@ging/desktop/appMenu";
 
 // The application menu as data (ADR-0032): what Electron builds it from, read
@@ -26,6 +27,8 @@ function mockCommands(): { [K in keyof AppMenuCommands]-?: Mock<(repo?: string) 
   return {
     openSettings: vi.fn(),
     newTab: vi.fn(),
+    nextTab: vi.fn(),
+    previousTab: vi.fn(),
     fetch: vi.fn(),
     fetchRemote: vi.fn(),
     manageRemotes: vi.fn(),
@@ -133,6 +136,7 @@ function roleAccelerators(role: string, platform: NodeJS.Platform): string[] {
       "togglefullscreen"
     ],
     appMenu: ["hide", "hideOthers", "quit"],
+    // Not used either, since Next Tab and Previous Tab (ruling 598-1).
     windowMenu: ["minimize", ...(mac ? [] : ["close"])]
   };
   return (menus[role] ?? [role]).flatMap((name) => own[name] ?? []);
@@ -181,6 +185,22 @@ const ENTRIES: readonly {
     label: "desktop.menu.newTab",
     command: "newTab",
     accelerator: "CmdOrCtrl+T",
+    enabledIn: FOCUSES
+  },
+  // Ruling 598-1's, whatever is in front: Control on macOS too, not Command.
+  // Ctrl+Tab and Ctrl+Shift+Tab are the pages' (`tabSwitchStep`).
+  {
+    id: MENU_IDS.nextTab,
+    label: "desktop.menu.nextTab",
+    command: "nextTab",
+    accelerator: "Ctrl+PageDown",
+    enabledIn: FOCUSES
+  },
+  {
+    id: MENU_IDS.previousTab,
+    label: "desktop.menu.previousTab",
+    command: "previousTab",
+    accelerator: "Ctrl+PageUp",
     enabledIn: FOCUSES
   },
   { id: MENU_IDS.fetch, label: "desktop.menu.fetch", command: "fetch", enabledIn: ["graph"] },
@@ -349,7 +369,7 @@ describe("the application menu", () => {
     expect(entry(template(commands, { focus: "graph" }), MENU_IDS.openRecent)?.enabled).toBe(false);
   });
 
-  it("keeps Electron's Edit and Window menus, and spells the others out with ids of GING's", () => {
+  it("keeps Electron's Edit menu, and spells the others out with ids of GING's", () => {
     const menus = (platform: NodeJS.Platform) =>
       template(withoutOpening(), { focus: "graph" }, platform).map((item) => item.id ?? item.role);
 
@@ -358,7 +378,7 @@ describe("the application menu", () => {
       "editMenu",
       MENU_IDS.repositoryMenu,
       MENU_IDS.viewMenu,
-      "windowMenu",
+      MENU_IDS.windowMenu,
       MENU_IDS.helpMenu
     ]);
     expect(menus("darwin")).toEqual([
@@ -367,9 +387,83 @@ describe("the application menu", () => {
       "editMenu",
       MENU_IDS.repositoryMenu,
       MENU_IDS.viewMenu,
-      "windowMenu",
+      MENU_IDS.windowMenu,
       MENU_IDS.helpMenu
     ]);
+  });
+
+  it("spells the Window menu out as Electron's role has it, with Next Tab and Previous Tab (ruling 598-1)", () => {
+    const window = (platform: NodeJS.Platform) =>
+      entry(template(withoutOpening(), { focus: "graph" }, platform), MENU_IDS.windowMenu);
+
+    expect(window("win32")?.label).toBe("<desktop.menu.window>");
+    expect(shape(window("win32")?.submenu as MenuItemConstructorOptions[])).toEqual([
+      "minimize",
+      "zoom",
+      "separator",
+      MENU_IDS.nextTab,
+      MENU_IDS.previousTab,
+      "separator",
+      "close"
+    ]);
+    expect(shape(window("darwin")?.submenu as MenuItemConstructorOptions[])).toEqual([
+      "minimize",
+      "zoom",
+      "separator",
+      MENU_IDS.nextTab,
+      MENU_IDS.previousTab,
+      "separator",
+      "front"
+    ]);
+    // The Window menu macOS knows as one, with its list of windows.
+    expect(window("darwin")?.role).toBe("window");
+    expect(window("win32")?.role).toBeUndefined();
+  });
+
+  describe("the keys a page hands on to switch Tabs (ruling 598-1)", () => {
+    const key = (
+      name: string,
+      modifiers: Partial<Record<"control" | "meta" | "alt" | "shift", boolean>> = {}
+    ) =>
+      tabSwitchStep({
+        type: "keyDown",
+        key: name,
+        control: false,
+        meta: false,
+        alt: false,
+        shift: false,
+        ...modifiers
+      });
+
+    it("are Ctrl+Tab and Ctrl+PageDown to the next Tab, Ctrl+Shift+Tab and Ctrl+PageUp to the previous", () => {
+      expect(key("Tab", { control: true })).toBe(1);
+      expect(key("PageDown", { control: true })).toBe(1);
+      expect(key("Tab", { control: true, shift: true })).toBe(-1);
+      expect(key("PageUp", { control: true })).toBe(-1);
+    });
+
+    it("are Control on macOS too: Command, Alt, or no Control at all is not them", () => {
+      expect(key("Tab", { meta: true })).toBeNull();
+      expect(key("Tab", { control: true, meta: true })).toBeNull();
+      expect(key("PageDown", { control: true, alt: true })).toBeNull();
+      expect(key("Tab")).toBeNull();
+      expect(key("PageDown")).toBeNull();
+      expect(key("PageDown", { control: true, shift: true })).toBeNull();
+      expect(key("t", { control: true })).toBeNull();
+    });
+
+    it("switch on the key going down, not on its coming up", () => {
+      expect(
+        tabSwitchStep({
+          type: "keyUp",
+          key: "Tab",
+          control: true,
+          meta: false,
+          alt: false,
+          shift: false
+        })
+      ).toBeNull();
+    });
   });
 
   it("puts Settings… and a Hide of GING's own in the macOS app menu, and Help where macOS looks for it", () => {

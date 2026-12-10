@@ -6,6 +6,7 @@ import { simpleGit } from "simple-git";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
+import { GitAbortedError } from "@ging/core/backend/utils/gitError";
 import {
   createWorktreeCommands,
   defaultWorktreePath,
@@ -49,12 +50,44 @@ function place(): string {
   return dir;
 }
 
-function harness(repoDir: string) {
+/** A git client for `repoDir` whose `git worktree list` reads throw what
+ *  `fails` answers — told how many were read before, this one included, and
+ *  whether a `git worktree` change ran before it — and run otherwise. */
+function listingFails(
+  repoDir: string,
+  fails: (read: number, changed: boolean) => Error | null
+): WorktreeCommandsDeps["gitClientFor"] {
+  let read = 0;
+  let changed = false;
+  return (dir) => {
+    const client = simpleGit(dir ?? repoDir);
+    const raw = client.raw.bind(client) as (args: string[]) => Promise<string>;
+    client.raw = ((args: string[]) => {
+      if (args[0] === "worktree" && args[1] === "list") {
+        read += 1;
+        const error = fails(read, changed);
+        if (error !== null) return Promise.reject(error);
+      } else if (args[0] === "worktree") {
+        changed = true;
+      }
+      return raw(args);
+    }) as typeof client.raw;
+    return client;
+  };
+}
+
+/** What a `git worktree list` that failed throws. */
+const listFailed = () => new Error("fatal: cannot list the worktrees");
+
+/** What a `git worktree list` stopped by its abort signal (#450) throws. */
+const listAborted = () => new GitAbortedError("git worktree list");
+
+function harness(repoDir: string, gitClientFor?: WorktreeCommandsDeps["gitClientFor"]) {
   const { ports, calls, answers } = fakePorts();
   const deps: WorktreeCommandsDeps = {
     prompts: ports.prompts,
     l10n: ports.l10n,
-    gitClientFor: (r) => simpleGit(r ?? repoDir),
+    gitClientFor: gitClientFor ?? ((r) => simpleGit(r ?? repoDir)),
     runRepoMutation: recordingRunRepoMutation(calls),
     logger: ports.logger
   };
@@ -74,6 +107,8 @@ function harness(repoDir: string) {
         .filter(([name]) => name === "pick")
         .map(([, rows]) => rows as { label: string; separatorAbove?: string }[]),
     errors: () => calls.filter(([name]) => name === "showError").map(([, message]) => message),
+    /** The lines logged, in order. */
+    logs: () => calls.filter(([name]) => name === "log").map(([, line]) => line),
     /** Whether anything ran inside the host's mutation hook. */
     mutated: () => calls.some(([name]) => name === "runRepoMutation")
   };
@@ -342,6 +377,26 @@ describe("add", () => {
         expect(message).toMatch(/^worktree\.add\.failed: \S/);
         expect(String(message).split("\n")).toHaveLength(1);
         expect(message).not.toContain("dialog.branchCheckedOutElsewhere");
+      });
+
+      it("takes git's refusal at its word when the worktrees could not be read before it", async () => {
+        const { r, stale } = staleRegistered();
+        git(["branch", "feat"], r);
+        // The branches are read; the worktrees read again before `worktree
+        // add` are not, so the one registered at `stale` is not known to be old.
+        const h = harness(
+          r,
+          listingFails(r, (read, changed) => (read > 1 && !changed ? listFailed() : null))
+        );
+        h.answer(stale);
+
+        expect(await h.commands.add(r, "feat")).toBeNull();
+        const [message] = h.errors();
+        // Git's own line.
+        expect(message).toMatch(/^worktree\.add\.failed: \S/);
+        expect(String(message).split("\n")).toHaveLength(1);
+        expect(message).not.toContain("cannot list the worktrees");
+        expect(worktreePaths(r)).toEqual([toRepoPath(r), toRepoPath(stale)]);
       });
     });
 
@@ -723,5 +778,159 @@ describe("one worktree command at a time", () => {
     await adding;
     // The one question asked was the add's.
     expect(asked(h)).toHaveLength(1);
+  });
+});
+
+// When the worktrees cannot be listed again after git ran (ADR-0030, its #507
+// addendum): what git did is taken at its word, and a read stopped by its
+// abort signal (#450) is logged, never shown.
+
+describe("after git ran, the worktrees not read again", () => {
+  /** A harness for `r` whose worktree reads after a change throw `error`. */
+  const failingAfter = (r: string, error: () => Error) =>
+    harness(
+      r,
+      listingFails(r, (_read, changed) => (changed ? error() : null))
+    );
+
+  it("add answers the folder given when git added it", async () => {
+    const r = repo();
+    git(["branch", "feat"], r);
+    const target = path.join(place(), "feat");
+    const h = failingAfter(r, listFailed);
+    h.answer(target);
+
+    expect(await h.commands.add(r, "feat")).toBe(target);
+    expect(h.errors()).toEqual([]);
+    expect(worktreePaths(r)).toContain(toRepoPath(target));
+  });
+
+  it("add says git's line when git refused", async () => {
+    const r = repo();
+    git(["branch", "held"], r);
+    const other = path.join(place(), "other");
+    git(["worktree", "add", other, "held"], r);
+    const h = failingAfter(r, listFailed);
+    h.answer(path.join(place(), "again"));
+
+    expect(await h.commands.add(r, "held")).toBeNull();
+    const [message] = h.errors();
+    expect(message).toMatch(/^worktree\.add\.failed: \S/);
+    expect(message).not.toContain("cannot list the worktrees");
+  });
+
+  it("lock answers true when git locked it", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    const h = failingAfter(r, listFailed);
+    h.answer("why");
+
+    expect(await h.commands.lock(r, wt)).toBe(true);
+    expect(h.errors()).toEqual([]);
+    expect(attributesOf(r, wt)).toContain("locked why");
+  });
+
+  it("lock says git's line when git refused", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    // Locked by someone else between the question and git: git refuses.
+    const { ports, calls, answers } = fakePorts();
+    const commands = createWorktreeCommands({
+      prompts: ports.prompts,
+      l10n: ports.l10n,
+      gitClientFor: listingFails(r, (_read, changed) => (changed ? listFailed() : null)),
+      runRepoMutation: async (_repo, work) => {
+        git(["worktree", "lock", "--reason", "theirs", wt], r);
+        await work();
+      }
+    });
+    answers.replies.push("mine");
+
+    expect(await commands.lock(r, wt)).toBe(false);
+    const errors = calls.filter(([name]) => name === "showError").map(([, m]) => m);
+    expect(errors).toEqual([expect.stringMatching(/^worktree\.lock\.failed: \S/)]);
+    expect(errors[0]).not.toContain("cannot list the worktrees");
+  });
+
+  it("unlock answers true when git unlocked it", async () => {
+    const r = repo();
+    const wt = linked(r, "feat");
+    git(["worktree", "lock", wt], r);
+    const h = failingAfter(r, listFailed);
+
+    expect(await h.commands.unlock(r, wt)).toBe(true);
+    expect(h.errors()).toEqual([]);
+    expect(attributesOf(r, wt).some((line) => line.startsWith("locked"))).toBe(false);
+  });
+
+  it("prune answers true when git pruned, saying nothing is still listed", async () => {
+    const r = repo();
+    const gone = linked(r, "gone");
+    rmrf(gone);
+    const h = failingAfter(r, listFailed);
+    h.answer("worktree.prune.confirmYes");
+
+    expect(await h.commands.prune(r)).toBe(true);
+    expect(h.errors()).toEqual([]);
+    expect(worktreePaths(r)).toEqual([toRepoPath(r)]);
+  });
+
+  describe("the read stopped by its abort signal (#450)", () => {
+    it.each([
+      [
+        "add",
+        (r: string) => {
+          git(["branch", "feat"], r);
+          return {
+            answers: [path.join(place(), "feat")],
+            run: (c: ReturnType<typeof createWorktreeCommands>) => c.add(r, "feat"),
+            idle: null
+          };
+        }
+      ],
+      [
+        "lock",
+        (r: string) => {
+          const wt = linked(r, "feat");
+          return {
+            answers: ["why"],
+            run: (c: ReturnType<typeof createWorktreeCommands>) => c.lock(r, wt),
+            idle: false
+          };
+        }
+      ],
+      [
+        "unlock",
+        (r: string) => {
+          const wt = linked(r, "feat");
+          git(["worktree", "lock", wt], r);
+          return {
+            answers: [],
+            run: (c: ReturnType<typeof createWorktreeCommands>) => c.unlock(r, wt),
+            idle: false
+          };
+        }
+      ],
+      [
+        "prune",
+        (r: string) => {
+          rmrf(linked(r, "gone"));
+          return {
+            answers: ["worktree.prune.confirmYes"],
+            run: (c: ReturnType<typeof createWorktreeCommands>) => c.prune(r),
+            idle: false
+          };
+        }
+      ]
+    ])("%s shows nothing and logs one line", async (_command, scene) => {
+      const r = repo();
+      const { answers, run, idle } = scene(r);
+      const h = failingAfter(r, listAborted);
+      h.answer(...answers);
+
+      expect(await run(h.commands)).toBe(idle);
+      expect(h.errors()).toEqual([]);
+      expect(h.logs()).toEqual([expect.stringContaining("git worktree list: aborted")]);
+    });
   });
 });
