@@ -27,6 +27,7 @@ import type { SimpleGit } from "simple-git";
 
 import { worktreeHolding } from "@ging/core/backend/actions/branch";
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
+import { gitFolderPlace } from "@ging/core/backend/utils/git";
 import { formatGitError, isGitAborted } from "@ging/core/backend/utils/gitError";
 import type { CommandKitDeps, MutationDeps } from "@ging/core/extension/commandKit";
 import type { PickItem, Prompts } from "@ging/core/host/ports";
@@ -37,6 +38,11 @@ import { isRefNameInvalid } from "@ging/shared/backend/utils/refName";
 export type WorktreeCommandsDeps = Pick<CommandKitDeps, "l10n" | "gitClientFor" | "logger"> &
   MutationDeps & {
     prompts: Pick<Prompts, "pick" | "input" | "showError" | "choose">;
+    /** The git clients an add runs on (`add`, `addAtCommit`) when not
+     *  `gitClientFor`'s: ones stopped once whoever asked is gone (#615). Lock,
+     *  unlock and prune run on `gitClientFor`'s all the same, so what the
+     *  user confirmed is done to the end. */
+    addGitClientFor?: CommandKitDeps["gitClientFor"];
   };
 
 export type WorktreeCommands = ReturnType<typeof createWorktreeCommands>;
@@ -83,12 +89,40 @@ function realpathOf(folder: string): string | null {
   }
 }
 
-/** Whether the local branch `name` exists now. */
-function branchMade(git: SimpleGit, name: string): Promise<boolean> {
-  return git.raw(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]).then(
-    (out) => out.trim() !== "",
+/** Whether a local branch `name` was made since the local branches were
+ *  `before`: one git lists now, named as `name` but for case, that was not
+ *  among them. Read off the branches git lists, not through a ref lookup,
+ *  which on a file system that does not tell case apart finds a loose ref
+ *  named but for case that was there all along; and by name but for case,
+ *  since such a file system keeps a new `foo/x` in a ref folder `Foo` there
+ *  already, which git then lists as `Foo/x` (#615). */
+function branchMade(git: SimpleGit, name: string, before: readonly string[]): Promise<boolean> {
+  const wanted = name.toLowerCase();
+  return git.raw(["for-each-ref", "--format=%(refname)", "refs/heads/"]).then(
+    (out) =>
+      out
+        .split(/\r?\n/)
+        .filter((ref) => ref.startsWith("refs/heads/"))
+        .map((ref) => ref.slice("refs/heads/".length))
+        .some((made) => made.toLowerCase() === wanted && !before.includes(made)),
     () => false
   );
+}
+
+/** The folder a new worktree of the repository at `repo` is offered beside:
+ *  its main worktree as `listed` first — a bare repository's folder too —
+ *  but `repo` itself when that is a git dir with no working tree, as a
+ *  submodule's is, kept in the superproject's `.git/modules` (#615). One git
+ *  cannot say anything of is taken as listed. */
+async function offeredBeside(
+  git: SimpleGit,
+  listed: readonly WorktreeEntry[],
+  repo: string
+): Promise<string> {
+  const first = listed[0];
+  if (first === undefined) return repo;
+  if (first.bare) return first.path;
+  return (await gitFolderPlace(git, first.path)) === "noWorkTree" ? repo : first.path;
 }
 
 /** The worktrees git lists after a change, read to judge it (ADR-0030):
@@ -252,8 +286,14 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
    *  repository whether it went through: the new worktree as git lists it —
    *  `folder` itself when git cannot list them and said it was added — or
    *  null after saying why not. */
-  const run = async (repo: string, folder: string, checkout: Checkout): Promise<string | null> => {
-    const git = deps.gitClientFor(repo);
+  const run = async (
+    clientFor: WorktreeCommandsDeps["gitClientFor"],
+    git: SimpleGit,
+    repo: string,
+    folder: string,
+    checkout: Checkout,
+    localBefore: readonly string[]
+  ): Promise<string | null> => {
     // What git listed before: a worktree it had registered at `folder`
     // already — its folder gone, an empty one there now — is no new one.
     // Null when git could not list them: which were there is not known.
@@ -265,14 +305,7 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
       "branch" in checkout
         ? ["worktree", "add", folder, checkout.branch]
         : ["worktree", "add", "-b", checkout.newBranch, folder, checkout.startPoint];
-    let failure: unknown = null;
-    await deps.runRepoMutation(repo, async () => {
-      try {
-        await deps.gitClientFor(repo).raw(args);
-      } catch (e: unknown) {
-        failure = e;
-      }
-    });
+    const failure = await mutate(repo, args, clientFor);
     // Judged by the worktrees as they are now, not by what git said: one at
     // `folder` that git refused to add counts only if it is known not to have
     // been there before.
@@ -299,7 +332,7 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     }
     const gitLine = failure === null ? "" : formatGitError(failure);
     let why: string;
-    if ("newBranch" in checkout && (await branchMade(git, checkout.newBranch))) {
+    if ("newBranch" in checkout && (await branchMade(git, checkout.newBranch, localBefore))) {
       // Made by this add — it was checked not to be there — and left behind.
       why = l10n.t("worktree.add.branchLeft", checkout.newBranch) + "\n" + gitLine;
     } else if ("branch" in checkout) {
@@ -321,17 +354,20 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     choose: (branches: Branches) => Promise<Checkout | null>
   ): Promise<string | null> =>
     alone<string | null>(null, async () => {
-      const git = deps.gitClientFor(repo);
+      const clientFor = deps.addGitClientFor ?? deps.gitClientFor;
+      let git: SimpleGit;
       let branches: Branches;
       try {
+        // Its folder deleted under the Tab: no client is made for it (#615).
+        git = clientFor(repo);
         branches = await readBranches(git);
       } catch (e: unknown) {
-        void prompts.showError(l10n.t("worktree.add.failed") + ": " + formatGitError(e));
+        sayFailed("worktree.add.failed", e);
         return null;
       }
       const checkout = await choose(branches);
       if (checkout === null) return null;
-      const main = branches.worktrees[0]?.path ?? repo;
+      const main = await offeredBeside(git, branches.worktrees, repo);
       const named = "branch" in checkout ? checkout.branch : checkout.newBranch;
       const folder = await prompts.input({
         prompt: l10n.t("worktree.add.pathPrompt", named),
@@ -341,7 +377,7 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
       // A host may answer only text `validate` let through; asked again here
       // all the same, since what is there may have changed since.
       if (folder === undefined || pathRefused(folder.trim()) !== undefined) return null;
-      return await run(repo, folder.trim(), checkout);
+      return await run(clientFor, git, repo, folder.trim(), checkout, branches.local);
     });
 
   /** What `work` resolves to, run unless a worktree command is under way:
@@ -381,17 +417,29 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     }
   };
 
-  /** Run `git <args>` on `repo` inside the host's `runRepoMutation`; what
-   *  git threw, or null. Whether it went through is the caller's to read. */
-  const mutate = async (repo: string, args: string[]): Promise<unknown> => {
+  /** Run `git <args>` on `repo` — on a client `clientFor` makes, the one
+   *  lock, unlock and prune run on unless told — inside the host's
+   *  `runRepoMutation`; what
+   *  git threw, or null — or what the hook threw, refusing to start it once
+   *  whoever asked is gone (#450). Whether it went through is the caller's
+   *  to read. */
+  const mutate = async (
+    repo: string,
+    args: string[],
+    clientFor: WorktreeCommandsDeps["gitClientFor"] = deps.gitClientFor
+  ): Promise<unknown> => {
     let failure: unknown = null;
-    await deps.runRepoMutation(repo, async () => {
-      try {
-        await deps.gitClientFor(repo).raw(args);
-      } catch (e: unknown) {
-        failure = e;
-      }
-    });
+    try {
+      await deps.runRepoMutation(repo, async () => {
+        try {
+          await clientFor(repo).raw(args);
+        } catch (e: unknown) {
+          failure = e;
+        }
+      });
+    } catch (e: unknown) {
+      failure = e;
+    }
     return failure;
   };
 

@@ -76,6 +76,11 @@ function listingFails(
   };
 }
 
+/** A ref argument as a file system that does not tell case apart opens it,
+ *  holding the loose ref `refs/heads/feature`. */
+const asOnDisk = (arg: string) =>
+  arg.toLowerCase() === "refs/heads/feature" ? "refs/heads/feature" : arg;
+
 /** What a `git worktree list` that failed throws. */
 const listFailed = () => new Error("fatal: cannot list the worktrees");
 
@@ -414,6 +419,97 @@ describe("add", () => {
         `worktree.add.failed: dialog.branchCheckedOutElsewhere|${toRepoPath(other)}`
       ]);
       expect(worktreePaths(r)).not.toContain(toRepoPath(target));
+    });
+  });
+
+  describe("on a Tab whose repository folder is not there now (#615)", () => {
+    it.each([
+      ["add", (c: ReturnType<typeof createWorktreeCommands>, r: string) => c.add(r)],
+      [
+        "addAtCommit",
+        (c: ReturnType<typeof createWorktreeCommands>, r: string) =>
+          c.addAtCommit(r, "0".repeat(40))
+      ]
+    ])("%s says why and answers none, asking nothing", async (_command, run) => {
+      const r = repo();
+      // Deleted under the Tab: no git client can be made for it.
+      rmrf(r);
+      const h = harness(r);
+
+      expect(await run(h.commands, r)).toBeNull();
+      // Said once, with why.
+      expect(h.errors()).toEqual([expect.stringMatching(/^worktree\.add\.failed: \S/)]);
+      expect(h.inputs()).toEqual([]);
+      expect(h.commands.busy()).toBe(false);
+    });
+  });
+
+  it("says git's own line, not that the branch was made, for a new branch whose name another has but for case (#615)", async () => {
+    const r = repo();
+    git(["branch", "feature"], r);
+    // As git on a file system that does not tell case apart answers: the
+    // loose ref `feature` is what `refs/heads/Feature` opens, so a ref read
+    // through the file system finds it, and `worktree add -b Feature` is
+    // refused as a branch there already.
+    const caseBlind: WorktreeCommandsDeps["gitClientFor"] = (dir) => {
+      const client = simpleGit(dir ?? r);
+      const raw = client.raw.bind(client) as (args: string[]) => Promise<string>;
+      client.raw = ((args: string[]) => {
+        if (args[0] === "worktree" && args[1] === "add" && args[3] === "Feature") {
+          return Promise.reject(new Error("fatal: a branch named 'Feature' already exists"));
+        }
+        return raw(args[0] === "rev-parse" ? args.map(asOnDisk) : args);
+      }) as typeof client.raw;
+      return client;
+    };
+    const target = path.join(place(), "Feature");
+    const h = harness(r, caseBlind);
+    h.answer("worktree.add.newBranch", "Feature", "main", target);
+
+    expect(await h.commands.add(r)).toBeNull();
+    expect(h.errors()).toEqual(["worktree.add.failed: a branch named 'Feature' already exists"]);
+  });
+
+  it("says the new branch was made when git stored it under a ref folder named but for case (#615)", async () => {
+    const r = repo();
+    git(["branch", "Foo/y"], r);
+    // As git on a file system that does not tell case apart makes `foo/x`
+    // beside `Foo/y`: in the folder `refs/heads/Foo` already there, so it is
+    // listed as `Foo/x`. Then the worktree itself cannot be made.
+    const caseBlind: WorktreeCommandsDeps["gitClientFor"] = (dir) => {
+      const client = simpleGit(dir ?? r);
+      const raw = client.raw.bind(client) as (args: string[]) => Promise<string>;
+      client.raw = ((args: string[]) => {
+        if (args[0] === "worktree" && args[1] === "add" && args[3] === "foo/x") {
+          git(["branch", "Foo/x", args[5]], r);
+          return Promise.reject(new Error("fatal: could not create directory"));
+        }
+        return raw(args);
+      }) as typeof client.raw;
+      return client;
+    };
+    const h = harness(r, caseBlind);
+    h.answer("worktree.add.newBranch", "foo/x", "main", path.join(place(), "x"));
+
+    expect(await h.commands.add(r)).toBeNull();
+    const [message] = h.errors();
+    expect(message).toMatch(/^worktree\.add\.failed: worktree\.add\.branchLeft\|foo\/x\n\S/);
+  });
+
+  it("offers a submodule's worktree beside the submodule's folder, not in the superproject's .git (#615)", async () => {
+    const sub = repo();
+    const superproject = repo();
+    git(["-c", "protocol.file.allow=always", "submodule", "add", sub, "inner"], superproject);
+    const inner = toRepoPath(path.join(superproject, "inner"));
+    git(["branch", "feat"], inner);
+    const h = harness(inner);
+    // Dismissed once the folder is offered.
+    h.answer(undefined);
+
+    expect(await h.commands.add(inner, "feat")).toBeNull();
+    expect(h.inputs()[0]).toMatchObject({
+      prompt: "worktree.add.pathPrompt|feat",
+      value: `${toRepoPath(superproject)}/inner-feat`
     });
   });
 

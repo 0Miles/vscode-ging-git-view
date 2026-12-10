@@ -64,7 +64,10 @@ export type DesktopPrompts = Prompts & {
    *  on one waiting for a credential. */
   pageLoading(): void;
   /** The instance is gone: what is still asked is answered as dismissed, and
-   *  so is whatever is asked from now on. */
+   *  so is whatever is asked from now on. Its page is shown nothing more — the
+   *  view may show another page by now, or none (#630): what would have been
+   *  is said in the log alone. The main process disposes of it with the
+   *  instance whose prompts these are. */
   dispose(): void;
 };
 
@@ -92,19 +95,24 @@ export function createDesktopPrompts({
   let disposed = false;
 
   /** Ask `prompt` in the page, now or once it listens; resolves to the
-   *  page's answer, `null` when dismissed. */
+   *  page's answer, `null` when dismissed. Once disposed, `null` at once, the
+   *  page shown nothing and the log told its kind alone — a credential's
+   *  prompt names the account it is for. */
   const ask = (prompt: HostPrompt): Promise<HostPromptAnswer> =>
     new Promise((settle) => {
-      if (disposed) {
-        settle(null);
-        return;
-      }
       const message: HostPromptMessage = {
         command: "hostPrompt",
         id: ++nextId,
         prompt,
         labels: { ok: l10n.t("desktop.prompt.ok"), cancel: l10n.t("dialog.cancel") }
       };
+      if (disposed) {
+        logger.log(
+          `prompts: prompt ${message.id} (${prompt.kind}) not shown: its instance is gone`
+        );
+        settle(null);
+        return;
+      }
       pending.set(message.id, { message, settle });
       if (pending.size === 1) onAsking(true);
       if (listening) page.post(message);
@@ -213,6 +221,10 @@ export function createDesktopPrompts({
 
     receive: (reply) => {
       if (reply.command === "hostPromptReady") {
+        if (disposed) {
+          logger.log("prompts: a page said it listens to prompts whose instance is gone");
+          return;
+        }
         listening = true;
         for (const { message } of pending.values()) page.post(message);
         return;

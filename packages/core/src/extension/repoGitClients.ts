@@ -16,11 +16,14 @@ export function createRepoGitClients(deps: {
   /** Command logger, so reads made outside the graph panel are visible in the
    *  Output Channel too. */
   onCommand?: GitCommandHandler;
+  /** Stops every git its clients run, and refuses any after: whoever asked
+   *  is gone (`gitClientFactory`'s `signal`, #615). */
+  signal?: AbortSignal;
 }) {
   return {
     /** `null` binds the client to no repository; see `gitClientFactory`. */
     gitClientFor: (repo: string | null): SimpleGit =>
-      gitClientFactory(repo, deps.gitPath(), deps.onCommand, deps.gitEnv).getInstance()
+      gitClientFactory(repo, deps.gitPath(), deps.onCommand, deps.gitEnv, deps.signal).getInstance()
   };
 }
 
