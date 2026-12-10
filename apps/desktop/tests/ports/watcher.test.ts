@@ -393,6 +393,29 @@ describe("the desktop Watcher on a linked worktree (#514)", () => {
     expect(s.refreshes()).toBeGreaterThan(before);
   });
 
+  it("refreshes when another worktree switches branch, and not for that worktree's index or reflog (#625)", async () => {
+    const s = outsideSubject();
+    const wt = await s.linkedWorktree();
+    git(["branch", "side"], wt.main);
+    const other = toRepoPath(path.join(wt.beside, "other"));
+    git(["worktree", "add", "-q", "-b", "other", other], wt.main);
+    await s.start(wt.worktree);
+
+    // In the other worktree, outside GING: it writes only its own HEAD,
+    // reflog and index, in `<commonDir>/worktrees/other`.
+    await wait(100);
+    git(["switch", "-q", "side"], other);
+    await s.settle();
+    expect(s.refreshes()).toBeGreaterThan(0);
+
+    const before = s.refreshes();
+    const otherGitDir = path.join(wt.commonDir, "worktrees", "other");
+    await s.put(path.join(otherGitDir, "index"));
+    await s.put(path.join(otherGitDir, "logs", "HEAD"));
+    await s.settle();
+    expect(s.refreshes()).toBe(before);
+  });
+
   it("ignores what git writes beside the files it watches there", async () => {
     const s = outsideSubject();
     const wt = await s.linkedWorktree();
@@ -563,6 +586,42 @@ describe("the desktop Watcher when its folder is deleted (#515)", () => {
     root.send("change", "f");
     await s.settle();
     expect(refreshes).toBe(after + 1);
+  });
+
+  it("says once that the worktrees folder is gone, though two globs are watched in it (#625 review F3)", async () => {
+    fakeWatches.fake = true;
+    fakeWatches.made.length = 0;
+    onTestFinished(() => {
+      fakeWatches.fake = false;
+      fakeWatches.made.length = 0;
+    });
+    const s = subject();
+    const repo = s.repo("linked");
+    // The main clone's worktrees, elsewhere, as core asks for them.
+    const worktrees = path.join(s.repo("main"), "worktrees");
+    fs.mkdirSync(path.join(worktrees, "other"), { recursive: true });
+    const errors: string[] = [];
+    const watcher = createDesktopWatcher(() => {}, {
+      debounceMs: DEBOUNCE_MS,
+      resumeGraceMs: RESUME_GRACE_MS,
+      onError: (message) => errors.push(message),
+      outside: async () => [
+        { base: worktrees, glob: "*" },
+        { base: worktrees, glob: "*/HEAD" }
+      ]
+    });
+    onTestFinished(() => watcher.stop());
+    watcher.start(repo);
+    await vi.waitFor(() => expect(fakeWatches.made.map((w) => w.folder)).toContain(worktrees));
+    await wait(50);
+
+    rmrf(worktrees);
+    for (const watch of fakeWatches.made.filter((w) => w.folder === worktrees)) {
+      watch.send("rename", "other");
+    }
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    await s.settle();
+    expect(errors).toEqual([`Stopped watching ${worktrees}: the folder is not there any more`]);
   });
 
   it.each(["heard by the outside watches only", "heard by the Tab's watch last"] as const)(

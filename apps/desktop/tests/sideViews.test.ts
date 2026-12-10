@@ -150,8 +150,9 @@ function setUp(
     /** Branches another worktree has checked out, with its path. */
     checkedOutElsewhere?: Record<string, string>;
     /** What adding a worktree on a branch (null: one asked for) makes: the
-     *  worktree listed from then on, or null for none. */
-    adds?: (branch: string | null) => WorktreeEntry | null;
+     *  worktree listed from then on, or null for none — once git is done,
+     *  when it answers a promise. */
+    adds?: (branch: string | null) => WorktreeEntry | null | Promise<WorktreeEntry | null>;
     /** What listing the repository's worktrees answers. */
     worktrees?: WorktreeEntry[];
     /** How they are listed, in place of answering `worktrees`. */
@@ -321,14 +322,14 @@ function setUp(
           asking: (target) => asking.has(target),
           add: async (branch) => {
             addAsked.push(branch);
-            const entry = adds(branch);
+            const entry = await adds(branch);
             if (entry === null) return null;
             worktrees.push(entry);
             return entry.path;
           },
           addAtCommit: async (commit) => {
             addAsked.push(`commit ${commit}`);
-            const entry = adds(commit);
+            const entry = await adds(commit);
             if (entry === null) return null;
             worktrees.push(entry);
             return entry.path;
@@ -1287,6 +1288,42 @@ describe("the desktop Worktrees view's host half", () => {
       expect(addAsked).toEqual(["old"]);
       expect(switched).toEqual([]);
     });
+
+    it.each([
+      ["sideViewAddWorktree", { command: "sideViewAddWorktree", branch: null }],
+      [
+        "sideViewAddWorktreeAtCommit",
+        { command: "sideViewAddWorktreeAtCommit", commit: "a".repeat(40) }
+      ]
+    ] as const)(
+      "does not switch the Tab once disposed of while git added it (%s, #615)",
+      async (_command, request) => {
+        let gitDone!: () => void;
+        const done = new Promise<void>((resolve) => (gitDone = resolve));
+        const { views, settled, switched, addAsked } = setUp(
+          {},
+          {
+            worktrees: listed(),
+            adds: async (branch) => {
+              await done;
+              return added(branch);
+            }
+          }
+        );
+        await views.receive({ command: "sideViewReady" });
+        await settled();
+        const adding = views.receive(request);
+        await vi.waitFor(() => expect(addAsked).toHaveLength(1));
+
+        // The Tab switched to another worktree meanwhile: this view's
+        // instance is disposed of.
+        views.dispose();
+        gitDone();
+        await adding;
+
+        expect(switched).toEqual([]);
+      }
+    );
 
     it("adds none in a standalone worktree Tab (#516)", async () => {
       const { views, settled, switched, addAsked } = setUp(

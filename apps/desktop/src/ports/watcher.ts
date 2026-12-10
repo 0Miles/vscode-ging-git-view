@@ -99,6 +99,16 @@ function inTime<T>(look: Promise<T>): Promise<T | typeof LATE> {
   return Promise.race([look, timeUp]).finally(() => clearTimeout(late));
 }
 
+/** Whether `file`, relative to a `WatchPath`'s base in the platform's
+ *  spelling, is one its `glob` names: `**` anything, otherwise name by name,
+ *  `*` standing for any one name. */
+function inGlob(glob: string, file: string): boolean {
+  if (glob === "**") return true;
+  const want = glob.split("/");
+  const got = file.split(/[\\/]/);
+  return want.length === got.length && want.every((name, i) => name === "*" || name === got[i]);
+}
+
 /**
  * The looks at which folder a path names now, taken on `disk` off the main
  * thread (ADR-0027's #394 addendum): a network share that does not answer
@@ -298,33 +308,42 @@ export function createDesktopWatcher(
 
   /** Watch `paths`, outside `at.repo`'s folder, for as long as `at` is
    *  watched. A file is watched through its folder, without recursion; the
-   *  branches (`**`) with it. A folder that is not there — a reflog not kept,
-   *  a submodule with no worktrees — is not watched, and not said. One that
-   *  goes away — the main clone deleted under a linked worktree — has its
-   *  watch closed and is said once (`outsideGone`), as the Tab's own folder
-   *  is: a recursive watch left on it floods as the folder's would (#515).
-   *  Each folder is watched once a look at it has answered in time, as the
-   *  Tab's own is (`start`). */
+   *  branches (`**`), and each worktree's HEAD in `worktrees` (#625), with
+   *  it, narrowed to what the globs name. One watch, and one guard, for each
+   *  folder, whatever number of globs is watched in it: two would say twice
+   *  that it went (#625 review F3). A folder that is not there — a reflog not
+   *  kept, a submodule with no worktrees — is not watched, and not said. One
+   *  that goes away — the main clone deleted under a linked worktree — has
+   *  its watch closed and is said once (`outsideGone`), as the Tab's own
+   *  folder is: a recursive watch left on it floods as the folder's would
+   *  (#515). Each folder is watched once a look at it has answered in time,
+   *  as the Tab's own is (`start`, #621). */
   const watchOutside = (at: NonNullable<typeof watched>, paths: WatchPath[]) => {
-    for (const { base, glob } of paths) {
+    const globsIn = new Map<string, string[]>();
+    for (const { base, glob } of paths) globsIn.set(base, [...(globsIn.get(base) ?? []), glob]);
+    for (const [base, globs] of globsIn) {
+      const named = globs.length === 1 ? path.join(base, globs[0]) : base;
       void inTime(looks.fresh(base)).then((was) => {
         if (watched !== at) return;
         if (was === LATE) {
-          onError(`Cannot watch ${path.join(base, glob)}: its folder did not answer in time`);
-        } else watchOutsideOne(at, base, glob, was);
+          onError(`Cannot watch ${named}: its folder did not answer in time`);
+        } else watchOutsideFolder(at, base, globs, named, was);
       });
     }
   };
 
-  /** Watch `glob` in `base`, outside `at.repo`'s folder (`watchOutside`),
-   *  the folder there `was` when looked at. */
-  const watchOutsideOne = (
+  /** Watch `globs` in `base`, outside `at.repo`'s folder (`watchOutside`),
+   *  told as `named`, the folder there `was` when looked at. */
+  const watchOutsideFolder = (
     at: NonNullable<typeof watched>,
     base: string,
-    glob: string,
+    globs: string[],
+    named: string,
     was: FolderIdentity
   ) => {
-    const recursive = glob === "**";
+    // A glob reaching into the folders in `base` (`*/HEAD`) needs a
+    // recursive watch too, narrowed to what it names.
+    const recursive = globs.some((glob) => glob === "**" || glob.includes("/"));
     let entry: { watcher: fs.FSWatcher; guard: FolderGuard } | undefined;
     const close = () => {
       if (entry === undefined) return;
@@ -336,10 +355,10 @@ export function createDesktopWatcher(
       const watcher = fs.watch(base, { recursive }, (_event, file) => {
         if (entry === undefined || !at.outside.includes(entry)) return;
         entry.guard.heard();
-        if (recursive || glob === "*" || file === null || file === glob) changed();
+        if (file === null || globs.some((glob) => inGlob(glob, file))) changed();
       });
       watcher.on("error", (e) => {
-        onError(`Stopped watching ${path.join(base, glob)}: ${String(e)}`);
+        onError(`Stopped watching ${named}: ${String(e)}`);
         close();
       });
       entry = {
@@ -352,7 +371,7 @@ export function createDesktopWatcher(
       at.outside.push(entry);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
-        onError(`Cannot watch ${path.join(base, glob)}: ${String(e)}`);
+        onError(`Cannot watch ${named}: ${String(e)}`);
       }
     }
   };

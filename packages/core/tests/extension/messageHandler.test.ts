@@ -12,6 +12,7 @@ import {
   registerMessageHandlers
 } from "@ging/core/extension/messageHandler";
 import { webviewBridgeFactory } from "@ging/core/extension/webviewBridge";
+import type { Watcher } from "@ging/core/host/ports";
 import type { RequestMessage } from "@ging/shared/types";
 
 import {
@@ -32,8 +33,14 @@ import {
 
 const HASH = "0123456789abcdef0123456789abcdef01234567";
 
-function harness(depOverrides: Partial<MessageHandlerDeps> = {}) {
+function harness(
+  depOverrides: Partial<MessageHandlerDeps> = {},
+  /** Stands in for the watcher's `isWatching`, given the fake's own. */
+  isWatching?: (own: Watcher["isWatching"]) => Watcher["isWatching"]
+) {
   const { ports, calls, answers, watcherStops } = fakePorts();
+  if (isWatching)
+    ports.watcher = { ...ports.watcher, isWatching: isWatching(ports.watcher.isWatching) };
   const { webview, posted, receive } = fakeWebview();
   const bridge = webviewBridgeFactory(webview, ports.watcher, () => calls.push(["repoMutated"]));
   const filterListeners: ((change: BranchFilterChange) => void)[] = [];
@@ -136,6 +143,64 @@ describe("selectRepo", () => {
       h.send({ command: "selectRepo", repo })
     ]);
     expect(h.calls).toEqual([["watcher.start", repo]]);
+  });
+
+  it("leaves the watcher of a hidden panel stopped, and watches again once it is shown (#625)", async () => {
+    const h = harness();
+    await h.send({ command: "selectRepo", repo });
+    // VS Code hid the panel and kept its webview: the host stopped the watcher.
+    h.handlers.onPanelHidden();
+    h.watcherStops();
+    h.calls.length = 0;
+    // A refresh reaches the hidden webview, which reloads its repo.
+    await h.send({ command: "selectRepo", repo });
+    expect(h.calls).toEqual([]);
+
+    // Shown again: the reload that follows watches the repo.
+    h.handlers.onPanelShown();
+    await h.send({ command: "selectRepo", repo });
+    expect(h.calls).toEqual([
+      ["setLastActiveRepo", repo],
+      ["watcher.start", repo],
+      ["onSelectRepo", repo]
+    ]);
+  });
+
+  it("does not start the watcher of a panel hidden while it looked whether it still watched (#625)", async () => {
+    let answer!: (watching: boolean) => void;
+    const h = harness({}, () => () => new Promise<boolean>((resolve) => (answer = resolve)));
+    await h.send({ command: "selectRepo", repo });
+    h.calls.length = 0;
+    const reload = h.send({ command: "selectRepo", repo });
+    h.handlers.onPanelHidden();
+    answer(false);
+    await reload;
+    expect(h.calls).toEqual([]);
+  });
+
+  it("looks whether each repo is watched on its own: B's reload neither waits on A's look nor is skipped (#625)", async () => {
+    const other = toRepoPath(makeRepo());
+    try {
+      // A's look never ends: a share that does not answer.
+      const h = harness(
+        {},
+        (own) => (asked) => (asked === repo ? new Promise<boolean>(() => {}) : own(asked))
+      );
+      await h.send({ command: "selectRepo", repo });
+      void h.send({ command: "selectRepo", repo });
+      await h.send({ command: "selectRepo", repo: other });
+      // B's watcher stops of its own accord (its folder went away and came back).
+      h.watcherStops();
+      h.calls.length = 0;
+      // Bounded: waiting on A's look would never end.
+      await Promise.race([
+        h.send({ command: "selectRepo", repo: other }),
+        new Promise((resolve) => setTimeout(resolve, 1000))
+      ]);
+      expect(h.calls).toEqual([["watcher.start", other]]);
+    } finally {
+      rmrf(other);
+    }
   });
 
   it("refuses an empty path", async () => {

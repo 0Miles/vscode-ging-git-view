@@ -22,6 +22,9 @@ export function createWebviewPanel(opts: {
   repoManager: RepoManager;
   onDispose: () => void;
   onPanelShown: () => void;
+  /** The panel was hidden and its watcher stopped: the reloads a hidden
+   *  webview kept alive still makes must not start it again (#625). */
+  onPanelHidden: () => void;
 }) {
   const {
     panel,
@@ -33,7 +36,8 @@ export function createWebviewPanel(opts: {
     avatarManager,
     repoManager,
     onDispose,
-    onPanelShown
+    onPanelShown,
+    onPanelHidden
   } = opts;
 
   const disposables: vscode.Disposable[] = [];
@@ -95,6 +99,7 @@ export function createWebviewPanel(opts: {
           update();
         } else {
           repoFileWatcher.stop();
+          onPanelHidden();
         }
         isPanelVisible = panel.visible;
       }

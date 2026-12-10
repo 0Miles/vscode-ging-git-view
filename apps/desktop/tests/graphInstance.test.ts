@@ -29,6 +29,7 @@ import {
   hangingGitServer,
   makeRepo,
   makeTempDir,
+  out,
   rev,
   rmrf,
   toRepoPath
@@ -867,6 +868,117 @@ describe("a graph instance", () => {
     expect(page.asked.filter((call) => call[0] === "showError")).toEqual([
       ["showError", expect.stringMatching(/^Unable to add worktree: \S/)]
     ]);
+  });
+
+  it("stops the git adding a worktree once disposed of, saying nothing in its page (#615)", async () => {
+    const { repos, open, logged } = setUp();
+    const main = repos[0];
+    featAhead(main);
+    const target = `${main}-feat`;
+    onTestFinished(() => rmrf(target));
+    // `git worktree add` waits in its checkout hook until `go` is there, its
+    // output let go of, so nothing but a kill ends it sooner.
+    const started = path.join(main, "hook-started").replaceAll("\\", "/");
+    const go = path.join(main, "go").replaceAll("\\", "/");
+    fs.mkdirSync(path.join(main, ".git", "hooks"), { recursive: true });
+    fs.writeFileSync(
+      path.join(main, ".git", "hooks", "post-checkout"),
+      "#!/bin/sh\nexec </dev/null >/dev/null 2>&1\n" +
+        `touch "${started}"\n` +
+        `i=0; while [ ! -f "${go}" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n`,
+      { mode: 0o755 }
+    );
+    onTestFinished(() => fs.writeFileSync(go, ""));
+    const page = open(main);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+    page.answers.replies.push(target);
+    let settled = false;
+    const adding = page.instance
+      .sideView({ command: "sideViewAddWorktree", branch: "feat" })
+      .finally(() => (settled = true));
+    await expect.poll(() => fs.existsSync(started), { timeout: 15_000 }).toBe(true);
+
+    page.instance.dispose();
+
+    // Done while the hook still waits: git was stopped, not waited out.
+    await expect.poll(() => settled, { timeout: 15_000 }).toBe(true);
+    await adding;
+    expect(fs.existsSync(go)).toBe(false);
+    expect(page.switched).toEqual([]);
+    // Nothing said in the disposed instance's page: a line in the log.
+    expect(
+      page.asked.filter(([name]) => name === "showError" || name === "showInformation")
+    ).toEqual([]);
+    expect(logged).toContainEqual(expect.stringMatching(/^worktree\.add\.failed: /));
+  }, 60_000);
+
+  // A git that waits, on a prune, until `go` is there: through a script,
+  // which Windows cannot run as a git.
+  it.skipIf(process.platform === "win32")(
+    "runs a prune the user confirmed to its end, though disposed of while git prunes (#615)",
+    async () => {
+      const { shared, repos, open } = setUp();
+      const main = repos[0];
+      const gone = `${main}-gone`;
+      git(["worktree", "add", gone, "-b", "gone"], main);
+      rmrf(gone);
+      const held = makeTempDir("ngg-held-git-");
+      onTestFinished(() => rmrf(held));
+      const started = path.join(held, "started");
+      const go = path.join(held, "go");
+      const heldGit = path.join(held, "git");
+      fs.writeFileSync(
+        heldGit,
+        // Ended by a SIGINT, as git itself is.
+        "#!/bin/sh\ntrap 'exit 130' INT\n" +
+          'for a in "$@"; do\n' +
+          '  if [ "$a" = prune ]; then\n' +
+          `    touch "${started}"\n` +
+          `    i=0; while [ ! -f "${go}" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n` +
+          "  fi\n" +
+          "done\n" +
+          'exec git "$@"\n',
+        { mode: 0o755 }
+      );
+      onTestFinished(() => fs.writeFileSync(go, ""));
+      vi.spyOn(shared, "gitPath").mockReturnValue(heldGit);
+      const page = open(main);
+      await page.instance.sideView({ command: "sideViewReady" });
+      await vi.waitFor(() =>
+        expect(page.sideViews.at(-1)?.worktrees?.some((w) => w.prunable)).toBe(true)
+      );
+      page.answers.replies.push("Prune");
+      const pruning = page.instance.sideView({ command: "sideViewPruneWorktrees" });
+      await expect.poll(() => fs.existsSync(started), { timeout: 15_000 }).toBe(true);
+
+      // Its Tab closed while git prunes.
+      page.instance.dispose();
+      fs.writeFileSync(go, "");
+      await pruning;
+
+      expect(out(main, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+      expect(page.asked.filter(([name]) => name === "showError")).toEqual([]);
+    },
+    60_000
+  );
+
+  it("refuses an add asked once it is disposed of, saying nothing in its page (#615)", async () => {
+    const { repos, open, logged } = setUp();
+    const main = repos[0];
+    featAhead(main);
+    const page = open(main);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+    page.instance.dispose();
+
+    await page.instance.sideView({ command: "sideViewAddWorktree", branch: "feat" });
+
+    expect(out(main, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    expect(
+      page.asked.filter(([name]) => name === "showError" || name === "showInformation")
+    ).toEqual([]);
+    expect(logged).toContainEqual(expect.stringMatching(/^worktree\.add\.failed: /));
   });
 
   it("locks, unlocks and prunes worktrees through git, the view showing what git lists after each (#511)", async () => {
