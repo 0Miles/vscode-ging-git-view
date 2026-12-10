@@ -14,7 +14,13 @@ import {
   folderDialogs,
   messageBoxes
 } from "./mainProcess";
-import { focusedNewTabPage, focusedTabPage, stripTabs, windowPage } from "./tabPages";
+import {
+  firstGraphDrawn,
+  focusedNewTabPage,
+  focusedTabPage,
+  stripTabs,
+  windowPage
+} from "./tabPages";
 
 // The Welcome page's Open Folder and Initialize Repository, the menu's, and
 // the recently opened list (#394), the Welcome page a new tab's (#501). The
@@ -125,7 +131,7 @@ test("Open Folder opens the folder's repository in a Tab, from the Welcome page 
   await answerFolderDialog(electronApp, inside);
   await welcome.getByRole("button", { name: "Open Folder..." }).click();
   const firstPage = await focusedTabPage(electronApp);
-  await expect(firstPage.locator("#commitTable tr.commit")).toHaveCount(first.commits.length);
+  await firstGraphDrawn(firstPage, first.commits.length);
   expect(await stripTabs(window)).toEqual([
     { id: newTab.id, title: path.basename(first.path), focused: true }
   ]);
@@ -137,7 +143,7 @@ test("Open Folder opens the folder's repository in a Tab, from the Welcome page 
   await answerFolderDialog(electronApp, second.path);
   expect(await clickMenu(electronApp, OPEN_FOLDER)).toBe(true);
   const secondPage = await focusedTabPage(electronApp, 2);
-  await expect(secondPage.locator("#commitTable tr.commit")).toHaveCount(second.commits.length);
+  await firstGraphDrawn(secondPage, second.commits.length);
   expect((await stripTabs(window)).map(({ title, focused }) => ({ title, focused }))).toEqual([
     { title: path.basename(first.path), focused: false },
     { title: path.basename(second.path), focused: true }
@@ -222,7 +228,7 @@ test("the recent list keeps what was opened across a restart, the last first, an
   // The other opens from the list.
   await welcome.locator(".recentOpen", { hasText: path.basename(kept.path) }).click();
   const page = await focusedTabPage(electronApp);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(kept.commits.length);
+  await firstGraphDrawn(page, kept.commits.length);
   await closeAllTabs(electronApp, window);
   const logged = await closeAndReadLog();
   expect(logged).toContain(`recent: cannot open ${gonePath} (missing)`);

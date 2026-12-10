@@ -8,7 +8,7 @@ import { type ElectronApplication, expect, test } from "@playwright/test";
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
 import { clickMenu } from "./mainProcess";
-import { focusedNewTabPage, focusedTabPage } from "./tabPages";
+import { firstGraphDrawn, focusedNewTabPage, focusedTabPage } from "./tabPages";
 
 // A question of core's command services, asked through the desktop `Prompts`
 // (#390): the application menu runs `fetchRemote` in the main process, its
@@ -73,7 +73,7 @@ test("a pick of core's fetchRemote is asked in the page, and fetches the remote 
   try {
     const electronApp = await launch("--repo", repo.path);
     const page = await focusedTabPage(electronApp);
-    await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+    await firstGraphDrawn(page, repo.commits.length);
 
     // Offered while a graph is shown; clicked as a user would, through the
     // menu Electron built (a direct click does not check `enabled`).

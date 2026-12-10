@@ -14,6 +14,7 @@
  * core's own (`LISTED_STASH_ACTIONS`), asked in the page's host prompt
  * overlay, on the stash as it was listed here. */
 
+import { formatGitError } from "@ging/core/backend/utils/gitError";
 import { resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import { relativeAge } from "@ging/core/extension/branchActivity";
 import type { BranchFacts, BranchFactsResult } from "@ging/core/extension/branchFacts";
@@ -271,6 +272,8 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   /** The worktrees as last listed: what the page's requests name by path,
    *  and the only ones an action is run on. */
   let worktrees: WorktreeEntry[] | null = null;
+  /** What git said when it last could not list them; null once it has. */
+  let worktreesError: unknown = null;
   let worktreesRead = 0;
 
   const toggles = (): Record<SideViewToggleField, boolean> => {
@@ -605,11 +608,13 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       const listed = await view.list();
       if (read !== worktreesRead) return;
       worktrees = listed;
+      worktreesError = null;
       view.listed(listed);
     } catch (e: unknown) {
       if (read !== worktreesRead) return;
       deps.logger.logError(`side views: cannot list the worktrees of ${repo}: ${String(e)}`);
       worktrees = null;
+      worktreesError = e;
     }
     send();
   };
@@ -646,11 +651,18 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
    *  out that git refused to check out, move or delete here (#512): as
    *  choosing it in the Worktrees view does, once the worktrees are listed
    *  again — the refusal may be about one added since the view last listed
-   *  them. One no longer among them is said, and nothing switches. */
+   *  them. One no longer among them is said, and nothing switches; so are
+   *  worktrees git could not list again, with what git said (#612). */
   const switchToHolding = async (path: string): Promise<void> => {
     if (deps.worktrees === null) return;
     void readWorktrees();
     await worktreesLanded();
+    if (worktrees === null && worktreesError !== null) {
+      void deps.stash.prompts.showError(
+        l10n.t("desktop.worktree.cannotSwitch.notListable", path, formatGitError(worktreesError))
+      );
+      return;
+    }
     const entry = listedWorktree(path);
     if (entry === null) {
       void deps.stash.prompts.showError(l10n.t("desktop.worktree.cannotSwitch.notListed", path));

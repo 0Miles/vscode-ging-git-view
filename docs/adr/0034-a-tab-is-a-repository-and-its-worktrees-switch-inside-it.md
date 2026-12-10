@@ -26,6 +26,14 @@ _取代 ADR-0027 #393 補記中「每個 Tab 交給圖形的 `RepoSource` 只有
 - **`switchWorktree` 回帶原因的 `TabSwitch`**:`switched`、`shown`(已經顯示)、`kept`(忙碌、使用者留下)、`gone`(沒有這個存放庫 Tab,或問的期間關掉了)、`standalone`(#516)、`elsewhere`(別的 Tab 顯示著它，改聚焦那個);建頁面失敗是 reject,不是其中一種。graph instance 的 Worktrees 側檢視仍只看「切了沒」,其餘原因寫進 log。
 - **Tab 的存放庫與是否獨立只存在 `TabStates`。** `RepoTabContent.repository` / `standalone` 是讀 `TabStates.repositoryOf` / `isStandalone` 的 getter,不另存一份;改存放庫一律經 `TabStates.setRepository`。還原時不論顯示圖形或 notice,都把 Tab 的存放庫告訴 `TabStates`。
 
+## 補記(2026-12-09,#606)
+
+**還原時「兩格屬於同一個存放庫的合成一個 Tab」有一個例外，另外補兩條去重。上面分頁清單那一條的其餘仍然成立。**
+
+- **以自己為存放庫存下的 linked worktree,以獨立 worktree Tab 回來。** 一格存下的存放庫等於它自己的路徑(上次開啟時 git 說不出來而以路徑為鍵，或 #506 前的舊格式),這次 git 卻說它是 linked worktree、主 worktree 是別的資料夾，而同一次還原裡同一個存放庫另有一格以存放庫 Tab 回來時，它不併入那個 Tab,而以獨立 worktree Tab(#516,鍵 `standalone:<路徑>`、存放庫為主 worktree)回來，照清單順序排。存放庫 Tab 是同一個存放庫裡第一格不屬於這種的;全屬於這種時是第一格，其餘都以獨立 Tab 回來。存下的資料分不出「舊格式」與「上次 git 說不出來」,兩者一起這樣處理，不會丟掉任何 Tab。
+- **git 這次說不出來的一格，存下的存放庫正是另一格(git 說得出來)的存放庫時，以那一格的鍵(common dir)合併**,照上面的規則留下排在前面的那一格，不另開一個以路徑為鍵的 Tab。
+- **去重也看要顯示的 working tree,不只看鍵。** 存放庫 Tab 存下的 worktree 不在了而退回主 worktree,另一格又是顯示同一個資料夾(拼法不同也算，比對的是 `resolve` 的拼法)的獨立 Tab 時，只帶回存放庫 Tab —— 它是這個存放庫唯一能切換 worktree 的 Tab;那一格原本在前面時，聚焦存放庫 Tab。
+
 ## 為什麼未來的讀者會困惑
 
 - **ADR-0027 的 #393 補記說每個 Tab 的 `RepoSource` 只含自己，這裡卻含整個存放庫的 worktree。** 那條的目的是不讓圖形切到別的 Tab 可能開著的 repo;同一個存放庫的 worktree 不會開在別的 Tab(存放庫至多一個 Tab),而且切換不經過圖形自己的流程，而是整個 instance 換掉，所以那條要防的事不會發生。那條補記裡「為什麼不把 `selectRepo` 轉給分頁」的理由 —— 要替圖形補一條把它拉回原 repo 的撤銷路徑 —— 在這裡也不成立：切換之後頁面整個以新的 worktree 重新載入，沒有東西要拉回。
