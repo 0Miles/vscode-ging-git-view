@@ -11,7 +11,7 @@ import {
 } from "@ging/core/backend/utils/externalConfig";
 import { isGitRepository } from "@ging/core/backend/utils/git";
 import { evalPromises } from "@ging/core/backend/utils/promise";
-import { reposNotYetKnown } from "@ging/core/backend/utils/repoMatch";
+import { knownRepoRealpath, Realpath, reposNotYetKnown } from "@ging/core/backend/utils/repoMatch";
 import {
   pickBootRepo,
   REPO_EXISTENCE_CHECKS_AT_ONCE,
@@ -35,7 +35,9 @@ export type RepoStateWriteCallback = (
 export function createRepoManager(
   extensionState: ExtensionState,
   statusBarItem: StatusBarItem,
-  config: Config
+  config: Config,
+  /** Resolves repository paths for the spelling checks; injectable for testing. */
+  realpath: Realpath = knownRepoRealpath
 ) {
   let repos = extensionState.getRepos();
   const viewCallbacks = new Set<RepoChangeCallback>();
@@ -80,22 +82,32 @@ export function createRepoManager(
   }
 
   /**
-   * Add `repo` unless it is already known under any spelling: through a link,
-   * and on Windows by a short name or another letter case (see
-   * `reposNotYetKnown`). Every way into the known set comes through here, so
-   * the spelling first added stays and another is never added beside it
-   * (#521). Returns whether it was added; a repo already known keeps its state.
+   * Add each of `paths` not yet known under any spelling: through a link, and
+   * on Windows by a short name or another letter case (see
+   * `reposNotYetKnown`); of two spellings of one new repo only the first.
+   * Every way into the known set comes through here, so the spelling first
+   * added stays and another is never added beside it (#521). The paths are
+   * checked in one pass, resolving each path and each known repo once, however
+   * many there are (#622). Returns whether any was added; a repo already known
+   * keeps its state.
    */
+  function addRepos(paths: readonly string[]): boolean {
+    const fresh = reposNotYetKnown(paths, Object.keys(repos), realpath);
+    for (const repo of fresh) {
+      let state: GitRepoState = { columnWidths: null };
+      // Apply any committed GING config so a freshly-discovered repo picks up
+      // the team's shared settings.
+      const external = readExternalConfig(repo);
+      if (external !== null) state = applyExternalConfig(external, state);
+      repos[repo] = state;
+    }
+    if (fresh.length > 0) extensionState.saveRepos(repos);
+    return fresh.length > 0;
+  }
+
+  /** `addRepos` for one repo: returns whether it was added. */
   function addRepo(repo: string): boolean {
-    if (reposNotYetKnown([repo], Object.keys(repos)).length === 0) return false;
-    let state: GitRepoState = { columnWidths: null };
-    // Apply any committed GING config so a freshly-discovered repo picks up
-    // the team's shared settings.
-    const external = readExternalConfig(repo);
-    if (external !== null) state = applyExternalConfig(external, state);
-    repos[repo] = state;
-    extensionState.saveRepos(repos);
-    return true;
+    return addRepos([repo]);
   }
 
   /** Write the repo's shareable GING config to its .vscode file.
@@ -207,6 +219,7 @@ export function createRepoManager(
     isDirectoryWithinRepos,
     sendRepos,
     addRepo,
+    addRepos,
     exportRepoConfig,
     removeRepo,
     dropRepo,

@@ -11,12 +11,13 @@ import { TAB_STRIP_HEIGHT } from "@ging/webview/desktop/window/protocol";
 
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, ELECTRON, launchApp } from "./launch";
-import { answerMessageBoxes, clickMenu, menuEnabled } from "./mainProcess";
+import { answerMessageBoxes, clickMenu, menuEnabled, pressAsKeyboard } from "./mainProcess";
 import {
   expectOnlyNewTab,
   firstGraphDrawn,
   focusedNewTabPage,
   focusedTabPage,
+  GIT_PROMPT_BUDGET_MS,
   stripTabs,
   tabPage,
   windowPage
@@ -103,7 +104,7 @@ test("two repositories open in two Tabs, and opening the first again focuses its
   await launchAgain("--repo", second.path);
   const secondPage = await focusedTabPage(electronApp, 2);
   await expect(secondPage.locator("#repoTitleName")).toHaveText(path.basename(second.path));
-  await expect(secondPage.locator("#commitTable tr.commit")).toHaveCount(second.commits.length);
+  await firstGraphDrawn(secondPage, second.commits.length);
   const [firstTab, secondTab] = await stripTabs(window);
   expect([firstTab, secondTab]).toEqual([
     { id: firstTab.id, title: path.basename(first.path), focused: false },
@@ -136,6 +137,51 @@ test("two repositories open in two Tabs, and opening the first again focuses its
 
   const logged = await closeAndReadLog();
   expect(logged).not.toContain("ERROR:");
+});
+
+test("Ctrl+Tab and Ctrl+PageDown go to the next Tab, Ctrl+Shift+Tab and Ctrl+PageUp to the previous, a new tab among them, round the ends, from a Tab's page or the strip (ruling 598-1)", async () => {
+  const [first, second] = [fixtureRepo(), fixtureRepo()];
+  const electronApp = await launch("--repo", first.path);
+  await focusedTabPage(electronApp);
+  await launchAgain("--repo", second.path);
+  const window = await windowPage(electronApp);
+  await focusedTabPage(electronApp, 2);
+  await window.getByRole("button", { name: "New Tab" }).click();
+  const fresh = await focusedNewTabPage(electronApp, 3);
+  const [one, two, three] = (await stripTabs(window)).map(({ id }) => id);
+  /** The strip, once the Tab `id` is the one in front. */
+  const inFront = (id: number) =>
+    expect.poll(async () => (await stripTabs(window)).find(({ focused }) => focused)?.id).toBe(id);
+
+  const press = (page: Page, key: string, ...modifiers: ("control" | "shift" | "meta")[]) =>
+    pressAsKeyboard(electronApp, page, key, modifiers);
+
+  // Control on macOS too, as everywhere: on a new tab's page, from the last
+  // Tab round to the first.
+  await press(fresh, "Tab", "control");
+  await inFront(one);
+  // On a graph's page, which takes PageDown for itself.
+  await press(await tabPage(electronApp, one), "PageDown", "control");
+  await inFront(two);
+  // On the strip, back, and from the first round to the last.
+  await press(window, "Tab", "control", "shift");
+  await inFront(one);
+  await press(window, "PageUp", "control");
+  await inFront(three);
+  // Command is not Control, nor is Tab alone.
+  await press(fresh, "Tab", "meta");
+  await press(fresh, "PageDown", "meta");
+  await press(fresh, "Tab");
+  // None of them moved it: the next press is the one that does.
+  await press(fresh, "Tab", "control");
+  await inFront(one);
+
+  // The Window menu's entries, as Ctrl+PageDown and Ctrl+PageUp press them.
+  expect(await clickMenu(electronApp, "ging.nextTab")).toBe(true);
+  await inFront(two);
+  expect(await clickMenu(electronApp, "ging.previousTab")).toBe(true);
+  await inFront(one);
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
 
 test("the Tabs come back after a restart, in order, the focused one in front", async () => {
@@ -228,7 +274,7 @@ test("a Tab whose folder is deleted while it is open stops watching it, says so 
     electronApp.evaluate(() => (globalThis as Record<string, unknown>).rootWatchEvents as number);
   await launchAgain("--repo", deleted.path);
   const page = await focusedTabPage(electronApp, 2);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(deleted.commits.length);
+  await firstGraphDrawn(page, deleted.commits.length);
 
   rmSync(deleted.path, { recursive: true, force: true });
   const stopped = `Stopped watching ${deletedSpelled}: the folder is not there any more`;
@@ -248,7 +294,7 @@ test("a Tab whose folder is deleted while it is open stops watching it, says so 
     .poll(async () => (await stripTabs(window)).find(({ focused }) => focused)?.title)
     .toBe(path.basename(kept.path));
   const keptPage = await focusedTabPage(electronApp, 2);
-  await expect(keptPage.locator("#commitTable tr.commit")).toHaveCount(kept.commits.length);
+  await firstGraphDrawn(keptPage, kept.commits.length);
   const deletedTab = window.locator("#tabStrip .tab", { hasText: path.basename(deleted.path) });
   await deletedTab.locator(".tabClose").click();
   await expect(window.locator("#tabStrip .tab")).toHaveCount(1);
@@ -353,7 +399,9 @@ async function fetchAsking(
   await tab.click();
   await expect(tab).toContainClass("focused");
   expect(await clickMenu(electronApp, FETCH_REMOTE)).toBe(true);
-  await expect(credentialPrompt(page).message).toHaveText(asking);
+  await expect(credentialPrompt(page).message).toHaveText(asking, {
+    timeout: GIT_PROMPT_BUDGET_MS
+  });
 }
 
 /** The credential prompt shown in `page`: what it names, and its field. */
@@ -404,8 +452,9 @@ test("two Tabs fetching from servers that ask for credentials each ask in their 
     // Each asked in its own page only — one prompt there, its own server's —
     // and only the Tab behind is marked in the strip as asking: the one in
     // front shows its prompt itself.
-    await expect(credentialPrompt(firstPage).message).toHaveCount(1);
-    await expect(credentialPrompt(firstPage).message).toHaveText(servers[0].asking);
+    const prompt = { timeout: GIT_PROMPT_BUDGET_MS };
+    await expect(credentialPrompt(firstPage).message).toHaveCount(1, prompt);
+    await expect(credentialPrompt(firstPage).message).toHaveText(servers[0].asking, prompt);
     await expect(firstTab.locator(".tabAsking")).toHaveCount(1);
     await expect(secondTab.locator(".tabAsking")).toHaveCount(0);
 
@@ -467,7 +516,7 @@ test("quitting while a Tab's git waits on a prompt quits, and lets that git go",
     await answerMessageBoxes(electronApp);
     const window = await windowPage(electronApp);
     const page = await focusedTabPage(electronApp);
-    await expect(page.locator("#commitTable tr.commit")).toHaveCount(repos[0].commits.length);
+    await firstGraphDrawn(page, repos[0].commits.length);
     // A second Tab, so the one asking is not the last to be disposed of.
     await launchAgain("--repo", repos[1].path);
     await focusedTabPage(electronApp, 2);
@@ -496,7 +545,7 @@ test("closing a Tab while its fetch waits on a server that never answers stops t
     await answerMessageBoxes(electronApp);
     const window = await windowPage(electronApp);
     const page = await focusedTabPage(electronApp);
-    await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+    await firstGraphDrawn(page, repo.commits.length);
     const tab = window.locator("#tabStrip .tab");
     await fetchHanging(electronApp, tab, server);
 
@@ -521,7 +570,7 @@ test("quitting while a Tab's fetch waits on a server that never answers stops th
     await answerMessageBoxes(electronApp);
     const window = await windowPage(electronApp);
     const page = await focusedTabPage(electronApp);
-    await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+    await firstGraphDrawn(page, repo.commits.length);
     await fetchHanging(electronApp, window.locator("#tabStrip .tab"), server);
 
     const logged = await closeAndReadLog();
@@ -552,7 +601,7 @@ test("closing a Tab while its graph's Fetch button waits on a server that never 
     await answerMessageBoxes(electronApp);
     const window = await windowPage(electronApp);
     const page = await focusedTabPage(electronApp);
-    await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+    await firstGraphDrawn(page, repo.commits.length);
     await fetchButtonHanging(page, server);
 
     await window.locator("#tabStrip .tab .tabClose").click();
@@ -574,7 +623,7 @@ test("quitting while a Tab's graph's Fetch button waits on a server that never a
     const electronApp = await launch("--repo", repo.path);
     await answerMessageBoxes(electronApp);
     const page = await focusedTabPage(electronApp);
-    await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+    await firstGraphDrawn(page, repo.commits.length);
     await fetchButtonHanging(page, server);
 
     const logged = await closeAndReadLog();
@@ -630,7 +679,7 @@ test("a launch while quitting waits on a stopped git starts the app again, openi
     await answerMessageBoxes(electronApp);
     const window = await windowPage(electronApp);
     const page = await focusedTabPage(electronApp);
-    await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+    await firstGraphDrawn(page, repo.commits.length);
     expect(await clickMenu(electronApp, FETCH_REMOTE)).toBe(true);
     await expect.poll(() => existsSync(helperPidFile), { timeout: 15_000 }).toBe(true);
     const exited = new Promise((resolve) => electronApp.process().once("exit", resolve));
@@ -674,7 +723,7 @@ test("a Tab's page asking for another Tab's repository stays on its own", async 
       .postMessage({ command: "selectRepo", repo });
   }, spelled(second));
   await firstPage.locator("#refreshBtn").click();
-  await expect(firstPage.locator("#commitTable tr.commit")).toHaveCount(first.commits.length);
+  await firstGraphDrawn(firstPage, first.commits.length);
 
   const logged = await closeAndReadLog();
   expect(logged).toContain(
@@ -692,11 +741,11 @@ test("a Tab's page reloaded keeps its Tab and its graph", async () => {
   const repo = fixtureRepo();
   const electronApp = await launch("--repo", repo.path);
   const page = await focusedTabPage(electronApp);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+  await firstGraphDrawn(page, repo.commits.length);
 
   await page.reload();
 
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(repo.commits.length);
+  await firstGraphDrawn(page, repo.commits.length);
   expect(await tabPage(electronApp, Number(new URL(page.url()).searchParams.get("id")))).toBe(page);
   expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
