@@ -42,8 +42,9 @@ export function gitClientFactory(
   // Once it aborts, a run under way is sent a kill (SIGINT, by simple-git's
   // `abort` plugin) and none starts after; either rejects as `isGitAborted`
   // tells. For gits whoever asked has gone from (#615): see ADR-0028's #615
-  // note before handing one to a client that runs more than worktree
-  // commands.
+  // note before handing one to a client that runs more than adding a
+  // worktree. Only git itself is signalled: one waiting on a child (an `!`
+  // alias's) waits it out.
   signal?: AbortSignal
 ) {
   // 明確收下 baseDir 與 binary,而不是讀閉包變數:setter 因此能先建構、確定成功

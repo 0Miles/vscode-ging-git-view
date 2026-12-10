@@ -149,13 +149,15 @@ describe("gitClientFactory (real git)", () => {
   // Its signal (#615): whoever asked has gone, so a git under way is stopped
   // and none starts after, each rejecting as an aborted run.
   it("stops a run under way once its signal aborts, and starts none after", async () => {
-    git(["config", "alias.nggslowsleep", "!sleep 30"], repo);
     const controller = new AbortController();
     const client = gitClientFactory(repo, "git", undefined, undefined, controller.signal);
     const started = Date.now();
+    // Git itself waits, on its stdin, which a client never closes: no child
+    // of its own that it would wait out once signalled, as it does an
+    // alias's.
     const running = client
       .getInstance()
-      .raw(["nggslowsleep"])
+      .raw(["hash-object", "--stdin"])
       .catch((e: unknown) => e);
 
     await new Promise((resolve) => setTimeout(resolve, 300));
