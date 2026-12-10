@@ -278,6 +278,29 @@ describe("workspace watcher removing a repo the built-in git has open", () => {
     }
   });
 
+  it("puts back a working tree with no .git of its own that was known before built-in git opened it (#623 review F1)", async () => {
+    // Known already, from the set kept across sessions: the mirror adds
+    // nothing, but still sees it open with no `.git`.
+    const managed = makeManager();
+    const gitHome = makeRepo();
+    const tree = path.join(parent, "tree-elsewhere-known");
+    fs.mkdirSync(tree);
+    try {
+      git(["config", "core.worktree", toRepoPath(tree)], gitHome);
+      expect(managed.manager.addRepo(toRepoPath(tree))).toBe(true);
+      const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(tree)]);
+      mirror.mirror();
+      const watched = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
+      watched.delete(toRepoPath(tree));
+      await watched.watcher.flushPending();
+      watched.watcher.dispose();
+
+      expect(managed.known()).toEqual([toRepoPath(tree)]);
+    } finally {
+      rmrf(gitHome);
+    }
+  });
+
   it("does not put back a working tree with no .git of its own once its folder is gone (#623)", async () => {
     const managed = makeManager();
     const gitHome = makeRepo();

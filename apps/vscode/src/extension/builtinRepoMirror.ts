@@ -14,13 +14,13 @@ export function createBuiltinRepoMirror(
   repoManager: Pick<RepoManager, "addRepo" | "sendRepos">,
   openRepoPaths: () => readonly string[]
 ) {
-  /** The repositories the mirror added whose folder had no `.git` then: a
-   *  working tree that a Git folder elsewhere names as its `core.worktree`
-   *  (#623). Git run in one finds no repository, so what was so when it was
-   *  added is all there is to go by. */
-  const withoutDotGit = new Set<string>();
-  /** The looks at whether the repositories added had a `.git`, under way. */
-  let recording: Promise<unknown> = Promise.resolve();
+  /** Whether each repository built-in git has open had a `.git` in its
+   *  folder when the mirror first saw it open, known or not (#623, review
+   *  F1): one with none is a working tree that a Git folder elsewhere names
+   *  as its `core.worktree`. Git run in one finds no repository, so what was
+   *  so then is all there is to go by. Kept while it stays open; a look that
+   *  never answers holds up only `restore`s while it is open (review F2). */
+  const hadDotGit = new Map<string, Promise<boolean>>();
 
   function addAll(paths: readonly string[]): boolean {
     let added = false;
@@ -30,18 +30,15 @@ export function createBuiltinRepoMirror(
 
   return {
     /** Add every open repository not yet known, and broadcast the set if any
-     *  was; each one added is remembered with or without its `.git`. */
+     *  was; each one seen open for the first time is remembered with or
+     *  without its `.git`. */
     mirror(): void {
-      const added = openRepoPaths().filter((repo) => repoManager.addRepo(repo));
-      if (added.length === 0) return;
-      recording = Promise.all([
-        recording,
-        ...added.map(async (repo) => {
-          if (await doesPathExist(repo + "/.git")) withoutDotGit.delete(repo);
-          else withoutDotGit.add(repo);
-        })
-      ]);
-      repoManager.sendRepos();
+      const open = openRepoPaths();
+      for (const repo of hadDotGit.keys()) if (!open.includes(repo)) hadDotGit.delete(repo);
+      for (const repo of open) {
+        if (!hadDotGit.has(repo)) hadDotGit.set(repo, doesPathExist(repo + "/.git"));
+      }
+      if (addAll(open)) repoManager.sendRepos();
     },
     /**
      * Add back the open repositories that are still repositories on disk, once
@@ -49,17 +46,19 @@ export function createBuiltinRepoMirror(
      * change for them, so the mirror alone would not (#521). One whose folder
      * or `.git` entry is gone stays out, though built-in git may not have
      * closed it yet: the mirror never removes, so it would stay for good. One
-     * the mirror added with no `.git` in its folder comes back while its
-     * folder is there (#623).
+     * the mirror first saw open with no `.git` in its folder comes back while
+     * its folder is there (#623).
      * Returns whether any was added; broadcasting is the caller's, with its
      * removal.
      */
     async restore(): Promise<boolean> {
-      await recording;
       const open = openRepoPaths();
-      // A `.git` folder, or the gitlink file of a worktree or submodule.
+      // A `.git` folder, or the gitlink file of a worktree or submodule; only
+      // the folder, for one seen open with none.
       const present = await Promise.all(
-        open.map((repo) => doesPathExist(withoutDotGit.has(repo) ? repo : repo + "/.git"))
+        open.map(async (repo) =>
+          doesPathExist((await (hadDotGit.get(repo) ?? true)) ? repo + "/.git" : repo)
+        )
       );
       return addAll(open.filter((_, i) => present[i]));
     }
