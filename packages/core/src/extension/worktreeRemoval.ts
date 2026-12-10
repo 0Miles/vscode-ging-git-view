@@ -148,7 +148,8 @@ export type WorktreeRemovalDeps = {
 export type WorktreeLeaving = {
   /** The Tab asking shows it: it goes back to the main worktree first. */
   switchBack: boolean;
-  /** A standalone worktree Tab shows it: that Tab is closed first. */
+  /** Another Tab shows it — a standalone worktree Tab — or a folder in it
+   *  — a repository nested there: those Tabs are closed first. */
   closeTab: boolean;
 };
 
