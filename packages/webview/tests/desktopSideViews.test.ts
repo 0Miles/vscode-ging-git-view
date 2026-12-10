@@ -259,6 +259,13 @@ const remoteAt = (name: string, fetchUrl: string) => ({ name, fetchUrl, pushUrl:
 /** The Remotes tree's row of `name`. */
 const remoteRow = (name: string) =>
   document.querySelector<HTMLElement>(`#remotesView [data-remote="${name}"]`)!;
+/** Which of origin, upstream and fork holds the Remotes tree's tab stop, as
+ *  `tabindex` says (#627). */
+const remoteStops = () =>
+  ["origin", "upstream", "fork"].map((name) => remoteRow(name).getAttribute("tabindex"));
+/** Tab into the Remotes tree: the keyboard lands on its tab stop. */
+const tabIntoRemotes = () =>
+  document.querySelector<HTMLElement>('#remotesView .sideViewRow[tabindex="0"]')!.focus();
 
 describe("the desktop side views", () => {
   let mock: ReturnType<typeof createVscodeMock>;
@@ -496,6 +503,39 @@ describe("the desktop side views", () => {
     expect(first.tabIndex).toBe(-1);
   });
 
+  describe("a remote clicked or right-clicked takes the Remotes tree's tab stop (#627)", () => {
+    beforeEach(() => {
+      hear(
+        state([], true, Number.MAX_SAFE_INTEGER, {
+          remotes: [
+            remoteAt("origin", "https://example.com/a.git"),
+            remoteAt("upstream", "https://example.com/b.git"),
+            remoteAt("fork", "https://example.com/c.git")
+          ]
+        })
+      );
+    });
+    it("on a click, and the keys go on from there", () => {
+      expect(remoteStops()).toEqual(["0", "-1", "-1"]);
+      clickElem(remoteRow("upstream"));
+
+      expect(remoteStops()).toEqual(["-1", "0", "-1"]);
+      tabIntoRemotes();
+      pressKey("ArrowDown");
+      expect(document.activeElement).toBe(remoteRow("fork"));
+    });
+
+    it("on a right-click, and the keys go on from there", () => {
+      rightClick(remoteRow("fork"));
+      hideMenu();
+
+      expect(remoteStops()).toEqual(["-1", "-1", "0"]);
+      tabIntoRemotes();
+      pressKey("ArrowUp");
+      expect(document.activeElement).toBe(remoteRow("upstream"));
+    });
+  });
+
   // --- The Stash view (#400) ----------------------------------------------
 
   const stashRow = (id: string) => {
@@ -649,13 +689,15 @@ describe("the desktop side views", () => {
       rows.map((r) => [
         r.querySelector(".sideViewLabel")?.textContent,
         r.querySelector(".sideViewDescription")?.textContent,
+        Array.from(r.querySelectorAll(".sideViewWorktreeBadge")).map((b) => b.textContent),
         r.title
       ])
     ).toEqual([
-      ["repo", "current · main", "main tooltip"],
-      // Locked, with its reason, as the host words it (#511).
-      ["feature", "feature/x · Locked: on a disk", "feature tooltip"],
-      ["gone", "old · <prunable>", "gone tooltip"]
+      ["repo", "current · main", [], "main tooltip"],
+      // Locked, with its reason, as the host words it (#511); each badge its
+      // own, after the description (#627).
+      ["feature", "feature/x", ["Locked: on a disk"], "feature tooltip"],
+      ["gone", "old", ["<prunable>"], "gone tooltip"]
     ]);
     expect(rows.map((r) => r.querySelector(".sideViewIcon")!.innerHTML)).toEqual(
       [svgIcons.repo, svgIcons.worktree, svgIcons.worktree].map(drawnAs)
@@ -1487,13 +1529,15 @@ describe("the desktop side views", () => {
       expect(drawn().filter((r) => r.tabIndex === 0)).toHaveLength(1);
     });
 
-    it("outlines the tree when it has the keyboard itself (#535)", () => {
+    it("outlines the tree when the keyboard brought it there itself (#535, #627)", () => {
       const css = Array.from(document.querySelectorAll("style"))
         .map((style) => style.textContent ?? "")
         .join("\n");
       const rule = (selector: string) =>
         new RegExp(`(^|\\n)${selector.replace(/[.:]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[2];
-      expect(rule(".sideViewBody:focus")).toMatch(
+      // Not for a click between rows: e2e/webview/sideViews.spec.ts.
+      expect(rule(".sideViewBody:focus")).toBeUndefined();
+      expect(rule(".sideViewBody:focus-visible")).toMatch(
         /outline: 1px solid var\(--vscode-list-focusOutline\)/
       );
       expect(rule(".sideViewBody")).toBeDefined();

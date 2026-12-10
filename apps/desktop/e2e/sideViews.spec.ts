@@ -482,14 +482,14 @@ test("the Worktrees view locks a worktree with its reason, prunes the one whose 
   await expect(page.locator("#hostPrompt")).toBeVisible();
   await page.locator("#hostPromptInput").fill("on a USB disk");
   await page.keyboard.press("Enter");
-  await expect(row(kept).locator(".sideViewDescription")).toContainText("Locked: on a USB disk");
+  await expect(row(kept).locator(".sideViewWorktreeBadge")).toHaveText(["Locked: on a USB disk"]);
   expect(git("worktree", "list", "--porcelain")).toContain("locked on a USB disk");
 
   // Its folder gone too, it is not pruned: only the unlocked one is.
   rmSync(away, { recursive: true, force: true });
   git("worktree", "lock", away);
   await page.locator('#worktreesView .sideViewActions [data-action="refresh"]').click();
-  await expect(row(away).locator(".sideViewDescription")).toContainText("Locked");
+  await expect(row(away).locator(".sideViewWorktreeBadge")).toHaveText(["Locked"]);
   await expect(prune).toBeEnabled();
   await prune.click();
   const overlay = page.locator("#hostPrompt");
@@ -506,7 +506,7 @@ test("the Worktrees view locks a worktree with its reason, prunes the one whose 
 
   await row(kept).click({ button: "right" });
   await menuItem("Unlock").click();
-  await expect(row(kept).locator(".sideViewDescription")).not.toContainText("Locked");
+  await expect(row(kept).locator(".sideViewWorktreeBadge")).toHaveCount(0);
 
   const logged = await closeAndReadLog();
   expect(logged).not.toMatch(/ERROR:|"reportError"/);

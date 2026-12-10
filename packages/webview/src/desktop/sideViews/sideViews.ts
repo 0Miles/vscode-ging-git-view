@@ -66,6 +66,7 @@ import { SIDE_VIEW_ROW_HEIGHT, SIDE_VIEW_STYLES } from "./styles";
 import {
   isMenuKey,
   keyboardMenuEvent,
+  moveTabStop,
   redrawTree,
   rowKeyed,
   rowOf,
@@ -765,7 +766,9 @@ export function startSideViews(
       return;
     }
     const row = rowOf(e.target);
-    if (row !== null) remoteFocus = row.dataset.key!;
+    if (row === null) return;
+    remoteFocus = row.dataset.key!;
+    moveTabStop(remotesBody, row);
   });
   remotesBody.addEventListener("contextmenu", (e) => {
     const row = rowOf(e.target);
@@ -773,6 +776,7 @@ export function startSideViews(
     e.preventDefault();
     e.stopPropagation();
     remoteFocus = row.dataset.key!;
+    moveTabStop(remotesBody, row);
     graph.showContextMenu(e, remoteMenu(row.dataset.remote), row);
   });
 

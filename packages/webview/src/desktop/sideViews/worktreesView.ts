@@ -140,9 +140,9 @@ export function createWorktreesView(
       w.current ? ' aria-current="true"' : ""
     }${w.switchable ? "" : ' aria-disabled="true"'} tabindex="${key === focusKey ? 0 : -1}" data-key="${escapeHtml(key)}" data-path="${escapeHtml(w.path)}" title="${escapeHtml(w.tooltip)}" style="padding-left:8px"><span class="sideViewIcon">${
       w.main ? svgIcons.repo : svgIcons.worktree
-    }</span><span class="sideViewLabel">${escapeHtml(w.label)}</span><span class="sideViewDescription">${escapeHtml(
-      [w.description, ...badges].join(" · ")
-    )}</span></div>`;
+    }</span><span class="sideViewLabel">${escapeHtml(w.label)}</span><span class="sideViewDescription">${escapeHtml(w.description)}</span>${badges
+      .map((badge) => `<span class="sideViewWorktreeBadge">${escapeHtml(badge)}</span>`)
+      .join("")}</div>`;
   };
 
   const strings = () => state!.strings;

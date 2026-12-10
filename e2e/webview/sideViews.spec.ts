@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import {
   DESKTOP_SCROLLBAR,
@@ -49,7 +49,9 @@ const STRINGS = Object.fromEntries(
     "search",
     "resize",
     "addWorktree",
-    "pruneWorktrees"
+    "pruneWorktrees",
+    "worktrees",
+    "prunable"
   ].map((key) => [key, key])
 );
 
@@ -419,3 +421,137 @@ test(
     expect(await scrollbarsOf(body)).toEqual({ foot: 0, side: DESKTOP_SCROLLBAR });
   }
 );
+
+/** The Branches tree's outline: the style and colour the page draws around
+ *  the tree itself. */
+const outlineOf = (body: Locator) =>
+  body.evaluate((el) => {
+    const { outlineStyle, outlineColor } = globalThis.getComputedStyle(el);
+    return { outlineStyle, outlineColor };
+  });
+
+test("a click between the Branches tree's rows gives the tree the keyboard but draws no outline (#627)", async ({
+  page
+}) => {
+  await hostSays(page, await sideViewState(page));
+  const body = page.locator("#branchesView .sideViewBody");
+  await expect(body.locator('[data-ref="develop"]')).toBeVisible();
+
+  // Below the two rows: the tree's own, no row's.
+  const box = (await body.boundingBox())!;
+  expect(box.height).toBeGreaterThan(3 * 22);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height - 10);
+  await expect(body).toBeFocused();
+  expect((await outlineOf(body)).outlineStyle).toBe("none");
+});
+
+test("Tab into the Branches tree, its row scrolled away, outlines the tree in the theme's colour (#627)", async ({
+  page
+}) => {
+  await page.evaluate(() =>
+    globalThis.document.documentElement.style.setProperty(
+      "--vscode-list-focusOutline",
+      "rgb(1, 2, 3)"
+    )
+  );
+  const state = await sideViewState(page);
+  const roots = Array.from({ length: 200 }, (_, n) => leaf(`b${String(n).padStart(4, "0")}`));
+  await hostSays(page, { ...state, branches: { ...state.branches, roots } });
+  const body = page.locator("#branchesView .sideViewBody");
+  await expect(body.locator('[data-ref="b0000"]')).toBeVisible();
+  // The tab stop's row out of the window: the tree holds the tab stop.
+  await body.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect(body).toHaveAttribute("tabindex", "0");
+
+  // From the last button on the Branches heading, the next stop is the tree.
+  await page.locator("#branchesView .sideViewActions button").last().focus();
+  await page.keyboard.press("Tab");
+  await expect(body).toBeFocused();
+  expect(await outlineOf(body)).toEqual({ outlineStyle: "solid", outlineColor: "rgb(1, 2, 3)" });
+});
+
+/** A worktree as the host lists it (SideViewWorktree in
+ *  packages/webview/src/desktop/sideViews/protocol.ts). */
+const worktreeAt = (label: string, more: Record<string, unknown> = {}) => ({
+  path: `/work/${label}`,
+  main: false,
+  current: false,
+  label,
+  description: "",
+  locked: false,
+  lockedLabel: "",
+  prunable: false,
+  switchable: true,
+  elsewhere: false,
+  removeRefused: null,
+  tooltip: label,
+  ...more
+});
+
+test("a worktree's locked and prunable badges stay whole at the column's default width, its long path cut short instead (#627)", async ({
+  page
+}) => {
+  const longPath =
+    "/Users/someone/projects/a-repository-with-a-long-name.worktrees/feature-with-a-long-name";
+  await hostSays(page, {
+    ...(await sideViewState(page)),
+    worktrees: [
+      worktreeAt("repo", { main: true, current: true, description: "current · master" }),
+      worktreeAt("locked", {
+        description: `feature/locked · ${longPath}`,
+        locked: true,
+        lockedLabel: "Locked"
+      }),
+      worktreeAt("gone", {
+        description: `feature/gone · ${longPath}`,
+        prunable: true,
+        switchable: false
+      })
+    ],
+    worktreesShown: true
+  });
+  expect(await sideViewWidth(page)).toBe(260);
+  const view = page.locator("#worktreesView");
+  await expect(view.locator(".sideViewRow")).toHaveCount(3);
+
+  // The two rows with a badge, each measured: its badge's text drawn whole,
+  // to the fraction of a pixel (enough for an ellipsis), and inside the tree.
+  await expect(view.locator(".sideViewWorktreeBadge")).toHaveText(["Locked", "prunable"]);
+  const measured = await view
+    .locator(".sideViewRow:has(.sideViewWorktreeBadge)")
+    .evaluateAll((rows) =>
+      rows.map((el) => {
+        const body = el.closest(".sideViewBody")!;
+        const badge = el.querySelector<HTMLElement>(".sideViewWorktreeBadge")!;
+        const description = el.querySelector<HTMLElement>(".sideViewDescription")!;
+        const name = el.querySelector<HTMLElement>(".sideViewLabel")!;
+        const badgeText = globalThis.document.createRange();
+        badgeText.selectNodeContents(badge);
+        const nameText = globalThis.document.createRange();
+        nameText.selectNodeContents(name);
+        const edge = body.getBoundingClientRect().left + body.clientWidth;
+        const at = badge.getBoundingClientRect();
+        return {
+          label: name.textContent,
+          badgeWhole: at.width > 0 && badgeText.getBoundingClientRect().width <= at.width,
+          badgeInside: at.left >= el.getBoundingClientRect().left && at.right <= edge,
+          descriptionCut: description.scrollWidth > description.clientWidth,
+          // The path gives way, not the folder's name.
+          labelWhole: nameText.getBoundingClientRect().width <= name.getBoundingClientRect().width,
+          bodyScrolls: body.scrollWidth > body.clientWidth
+        };
+      })
+    );
+  expect(measured).toEqual(
+    ["locked", "gone"].map((label) => ({
+      label,
+      badgeWhole: true,
+      badgeInside: true,
+      descriptionCut: true,
+      labelWhole: true,
+      bodyScrolls: false
+    }))
+  );
+});
