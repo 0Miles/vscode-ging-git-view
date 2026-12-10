@@ -12,7 +12,11 @@
  * treats its page as on screen: it paints, runs requestAnimationFrame and
  * reports `document.visibilityState` "visible", as it would for the user.
  * Windows' occlusion tracking would otherwise call a window behind others
- * hidden, so it is switched off. */
+ * hidden, so it is switched off.
+ *
+ * On macOS the process itself is kept from becoming the active application,
+ * whatever its windows do: no Dock icon, no menu bar, never brought forward
+ * (see DARWIN below). */
 
 const Module = require("node:module");
 const path = require("node:path");
@@ -35,12 +39,35 @@ if (required !== -1) process.argv.splice(required, 2);
 // A window under other windows is still the test's window on screen.
 app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
 
+// macOS activates the application, not a window: the user's app loses the
+// keyboard and the menu bar to this one, its windows' focusability aside.
+// - An accessory application has no Dock icon and no menu bar, and is not in
+//   Cmd-Tab: each launch no longer adds an icon to the Dock and takes it away.
+//   Set as launching finishes, the point where the app is first registered
+//   with the system (`applicationWillFinishLaunching`), and again at once in
+//   case that has passed.
+// - A panel window brings nothing forward. Electron 45's
+//   `WebContents.focus()` focuses its window too (`owner_window()->Focus`,
+//   electron_api_web_contents.cc), and `NativeWindowMac::Focus` and `Show`
+//   call `[NSApp activateIgnoringOtherApps:]` for every window but a panel
+//   (native_window_mac.mm). The app hands a Tab the keyboard with
+//   `webContents.focus()` (main.ts), which `focus()` below never sees.
+//   A panel also floats above other windows and joins every Space: unseen
+//   and passing the mouse through, it only stays on screen for Chromium.
+const DARWIN = process.platform === "darwin";
+if (DARWIN) {
+  const accessory = () => app.setActivationPolicy("accessory");
+  accessory();
+  app.once("will-finish-launching", accessory);
+}
+
 // Named BrowserWindow: Electron tells its windows apart by `constructor.name`
 // (`BrowserWindow.getAllWindows`, `getFocusedWindow` and the like).
 const QuietWindow = class BrowserWindow extends electron.BrowserWindow {
   constructor(options = {}) {
     super({
       ...options,
+      ...(DARWIN ? { type: "panel" } : {}),
       show: false,
       focusable: false,
       skipTaskbar: true,
