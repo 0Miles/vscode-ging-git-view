@@ -259,6 +259,13 @@ const remoteAt = (name: string, fetchUrl: string) => ({ name, fetchUrl, pushUrl:
 /** The Remotes tree's row of `name`. */
 const remoteRow = (name: string) =>
   document.querySelector<HTMLElement>(`#remotesView [data-remote="${name}"]`)!;
+/** Which of origin, upstream and fork holds the Remotes tree's tab stop, as
+ *  `tabindex` says (#627). */
+const remoteStops = () =>
+  ["origin", "upstream", "fork"].map((name) => remoteRow(name).getAttribute("tabindex"));
+/** Tab into the Remotes tree: the keyboard lands on its tab stop. */
+const tabIntoRemotes = () =>
+  document.querySelector<HTMLElement>('#remotesView .sideViewRow[tabindex="0"]')!.focus();
 
 describe("the desktop side views", () => {
   let mock: ReturnType<typeof createVscodeMock>;
@@ -508,19 +515,12 @@ describe("the desktop side views", () => {
         })
       );
     });
-    /** Which remote holds the tree's tab stop, as `tabindex` says. */
-    const stops = () =>
-      ["origin", "upstream", "fork"].map((name) => remoteRow(name).getAttribute("tabindex"));
-    /** Tab into the Remotes tree: the keyboard lands on its tab stop. */
-    const tabIn = () =>
-      document.querySelector<HTMLElement>('#remotesView .sideViewRow[tabindex="0"]')!.focus();
-
     it("on a click, and the keys go on from there", () => {
-      expect(stops()).toEqual(["0", "-1", "-1"]);
+      expect(remoteStops()).toEqual(["0", "-1", "-1"]);
       clickElem(remoteRow("upstream"));
 
-      expect(stops()).toEqual(["-1", "0", "-1"]);
-      tabIn();
+      expect(remoteStops()).toEqual(["-1", "0", "-1"]);
+      tabIntoRemotes();
       pressKey("ArrowDown");
       expect(document.activeElement).toBe(remoteRow("fork"));
     });
@@ -529,8 +529,8 @@ describe("the desktop side views", () => {
       rightClick(remoteRow("fork"));
       hideMenu();
 
-      expect(stops()).toEqual(["-1", "-1", "0"]);
-      tabIn();
+      expect(remoteStops()).toEqual(["-1", "-1", "0"]);
+      tabIntoRemotes();
       pressKey("ArrowUp");
       expect(document.activeElement).toBe(remoteRow("upstream"));
     });

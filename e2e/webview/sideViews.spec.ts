@@ -516,44 +516,42 @@ test("a worktree's locked and prunable badges stay whole at the column's default
   const view = page.locator("#worktreesView");
   await expect(view.locator(".sideViewRow")).toHaveCount(3);
 
-  for (const [label, badge] of [
-    ["locked", "Locked"],
-    ["gone", "prunable"]
-  ]) {
-    const row = view.locator(`.sideViewRow[data-path="/work/${label}"]`);
-    const shown = row.locator(".sideViewWorktreeBadge");
-    await expect(shown).toHaveText([badge]);
-    const measured = await row.evaluate((el) => {
-      const body = el.closest(".sideViewBody")!;
-      const badgeEl = el.querySelector<HTMLElement>(".sideViewWorktreeBadge")!;
-      const description = el.querySelector<HTMLElement>(".sideViewDescription")!;
-      const name = el.querySelector<HTMLElement>(".sideViewLabel")!;
-      /** How wide `span`'s text is drawn whole. */
-      const textWidth = (span: HTMLElement) => {
-        const range = globalThis.document.createRange();
-        range.selectNodeContents(span);
-        return range.getBoundingClientRect().width;
-      };
-      const edge = body.getBoundingClientRect().left + body.clientWidth;
-      const at = badgeEl.getBoundingClientRect();
-      return {
-        badgeWhole: badgeEl.scrollWidth <= badgeEl.clientWidth,
-        badgeInside: at.left >= el.getBoundingClientRect().left && at.right <= edge,
-        badgeWide: at.width > 0,
-        descriptionCut: description.scrollWidth > description.clientWidth,
-        // The path gives way first: the folder's name stays whole, measured
-        // to the fraction of a pixel, which is enough for an ellipsis.
-        labelWhole: textWidth(name) <= name.getBoundingClientRect().width,
-        bodyScrolls: body.scrollWidth > body.clientWidth
-      };
-    });
-    expect(measured, label).toEqual({
+  // The two rows with a badge, each measured: its badge's text drawn whole,
+  // to the fraction of a pixel (enough for an ellipsis), and inside the tree.
+  await expect(view.locator(".sideViewWorktreeBadge")).toHaveText(["Locked", "prunable"]);
+  const measured = await view
+    .locator(".sideViewRow:has(.sideViewWorktreeBadge)")
+    .evaluateAll((rows) =>
+      rows.map((el) => {
+        const body = el.closest(".sideViewBody")!;
+        const badge = el.querySelector<HTMLElement>(".sideViewWorktreeBadge")!;
+        const description = el.querySelector<HTMLElement>(".sideViewDescription")!;
+        const name = el.querySelector<HTMLElement>(".sideViewLabel")!;
+        const badgeText = globalThis.document.createRange();
+        badgeText.selectNodeContents(badge);
+        const nameText = globalThis.document.createRange();
+        nameText.selectNodeContents(name);
+        const edge = body.getBoundingClientRect().left + body.clientWidth;
+        const at = badge.getBoundingClientRect();
+        return {
+          label: name.textContent,
+          badgeWhole: at.width > 0 && badgeText.getBoundingClientRect().width <= at.width,
+          badgeInside: at.left >= el.getBoundingClientRect().left && at.right <= edge,
+          descriptionCut: description.scrollWidth > description.clientWidth,
+          // The path gives way, not the folder's name.
+          labelWhole: nameText.getBoundingClientRect().width <= name.getBoundingClientRect().width,
+          bodyScrolls: body.scrollWidth > body.clientWidth
+        };
+      })
+    );
+  expect(measured).toEqual(
+    ["locked", "gone"].map((label) => ({
+      label,
       badgeWhole: true,
       badgeInside: true,
-      badgeWide: true,
       descriptionCut: true,
       labelWhole: true,
       bodyScrolls: false
-    });
-  }
+    }))
+  );
 });
