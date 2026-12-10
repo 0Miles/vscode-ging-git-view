@@ -353,6 +353,46 @@ describe("the desktop prompts' questions, asked in the page", () => {
     expect(posted).toHaveLength(1);
   });
 
+  // Its instance is gone — its Tab closed, or switched to another worktree,
+  // whose page may be in the same view by now (#506) — and so is its page:
+  // a credential its git still asks for is said in the log alone (#630).
+  it("shows nothing in the page once disposed, a credential asked included, saying so in the log alone", async () => {
+    const { prompts, posted, logged, listen } = make();
+    listen();
+    prompts.dispose();
+
+    expect(
+      await prompts.input({ prompt: "Password for 'https://git.example.com':", password: true })
+    ).toBeUndefined();
+    expect(
+      await prompts.choose("Are you sure you want to continue connecting?", {
+        actions: [{ label: "yes", value: "yes" }]
+      })
+    ).toBeUndefined();
+
+    expect(posted).toEqual([]);
+    expect(logged).toEqual([
+      expect.stringMatching(/prompt 1 \(input\) not shown: its instance is gone/),
+      expect.stringMatching(/prompt 2 \(choose\) not shown: its instance is gone/)
+    ]);
+  });
+
+  it("shows nothing to a page that says it listens once disposed, saying so in the log alone", async () => {
+    const { prompts, posted, logged, listen } = make();
+    const asked = prompts.input({ prompt: "Username for 'https://git.example.com':" });
+    prompts.dispose();
+    expect(await asked).toBeUndefined();
+
+    listen();
+    void prompts.input({ prompt: "Password for 'https://git.example.com':", password: true });
+
+    expect(posted).toEqual([]);
+    expect(logged).toEqual([
+      expect.stringContaining("a page said it listens to prompts whose instance is gone"),
+      expect.stringMatching(/prompt 2 \(input\) not shown: its instance is gone/)
+    ]);
+  });
+
   it("logs an answer nobody is waiting for, and settles nothing with it", async () => {
     const { prompts, logged, listen, answerLast } = make();
     listen();

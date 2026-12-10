@@ -184,3 +184,55 @@ describe("the settings window while its page loads", () => {
     expect(sent()).toEqual([valueNow(KEY, [{ host: "git.example.com", type: "gitea" }])]);
   });
 });
+
+// A page reloaded — by the user, as any page can be — has its `message`
+// listener down again until it says once more that it listens (#630): what is
+// sent meanwhile waits for that, as it does for a window's first load.
+describe("the settings window while its page reloads", () => {
+  it("holds a setting updated while the page reloads, and sends its value once it listens again", () => {
+    const { settings, windows, values, pageReady, sent } = setUp();
+    settings.open();
+    pageReady();
+    const from = windows[0].did.length;
+
+    windows[0].navigate();
+    settings.updated(KEY);
+    values.set(KEY, PROVIDERS_NOW);
+    expect(sent(from)).toEqual([]);
+
+    pageReady();
+
+    expect(sent(from)).toEqual([valueNow(KEY, PROVIDERS_NOW)]);
+  });
+
+  it("holds a setting revealed while the page reloads, and shows its row once it listens again", () => {
+    const { settings, windows, values, pageReady, sent } = setUp();
+    settings.open();
+    pageReady();
+    windows[0].navigate();
+    const from = windows[0].did.length;
+
+    settings.reveal(KEY);
+    values.set(KEY, PROVIDERS_NOW);
+    expect(sent(from).length).toBe(0);
+
+    pageReady();
+
+    expect(sent(from)).toEqual([
+      valueNow(KEY, PROVIDERS_NOW),
+      { command: "revealSetting", key: KEY }
+    ]);
+  });
+
+  it("goes on sending at once across a move within the page, which is no reload", () => {
+    const { settings, windows, pageReady, sent } = setUp();
+    settings.open();
+    pageReady();
+    const from = windows[0].did.length;
+
+    windows[0].navigate(true);
+    settings.updated(KEY);
+
+    expect(sent(from)).toEqual([valueNow(KEY, [{ host: "git.example.com", type: "gitea" }])]);
+  });
+});

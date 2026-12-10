@@ -3,7 +3,8 @@
  * (`data-ging-page="settings"`), served at `ging://app/settings`; what the page
  * asks is answered by `createSettingsPageHandler`. What is sent to a page that
  * has yet to say it listens (`settingsPageReady`) would be lost, so it waits
- * until the page does (#524). */
+ * until the page does (#524) — a page reloaded included, whose listener is
+ * down again until it says so once more (#630). */
 
 import type { BrowserWindow, WebContents } from "electron";
 
@@ -90,6 +91,13 @@ export function createSettingsWindow({
     // anything else stays as every page of the app does: what leaves it is the
     // opener's to decide.
     keepPageInPlace(opened.webContents, opener);
+    // The page starting to load anew — a reload — has yet to put its listener
+    // up again, as `main.ts` takes a Tab's page to. A move within the page is
+    // no new page: it listens on.
+    opened.webContents.on("did-start-navigation", (details) => {
+      if (!details.isMainFrame || details.isSameDocument) return;
+      if (win === opened) listening = false;
+    });
     opened.on("closed", () => {
       win = null;
     });
