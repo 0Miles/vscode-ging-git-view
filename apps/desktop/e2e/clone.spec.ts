@@ -18,6 +18,7 @@ import {
 } from "./mainProcess";
 import { startStallingRemote, type StallingRemote } from "./stallingRemote";
 import {
+  FIRST_GRAPH_BUDGET_MS,
   firstGraphDrawn,
   focusedNewTabPage,
   focusedTabPage,
@@ -394,9 +395,12 @@ test("with a Tab open, Clone Repository opens a new tab for it, which becomes th
   expect(await viewsInWindow(electronApp)).toBe(1);
   await typeUrl(welcome, url);
 
-  // The clone in the new tab's place, after the one that was open, focused.
+  // The clone in the new tab's place, after the one that was open, focused:
+  // its Tab coming is the start of its first graph (#633).
   await expect
-    .poll(async () => (await stripTabs(window)).map(({ title, focused }) => [title, focused]))
+    .poll(async () => (await stripTabs(window)).map(({ title, focused }) => [title, focused]), {
+      timeout: FIRST_GRAPH_BUDGET_MS
+    })
     .toEqual([
       [opened, false],
       ["project", true]

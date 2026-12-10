@@ -10,7 +10,7 @@ import { createBranchFilterStore } from "@ging/core/extension/branchFilterStore"
 import type { CommitDiffRequest } from "@ging/core/extension/commitDiff";
 import type { RemoteTarget } from "@ging/core/extension/remoteCommands";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
-import type { WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import { loadWorktrees, type WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import type { ListedStashHost } from "@ging/core/extension/stashList";
 import { createSideViewLayoutStore } from "@ging/desktop/sideViewLayout";
 import { createSideViews } from "@ging/desktop/sideViews";
@@ -139,6 +139,7 @@ function setUp(
     diffOpens = true,
     watchDebounceMs = 60_000,
     worktrees = [worktree(REPO, { branch: "main" })],
+    list = async () => worktrees,
     unusable = {},
     elsewhere = new Set<string>(),
     asking = new Set<string>(),
@@ -153,6 +154,8 @@ function setUp(
     adds?: (branch: string | null) => WorktreeEntry | null;
     /** What listing the repository's worktrees answers. */
     worktrees?: WorktreeEntry[];
+    /** How they are listed, in place of answering `worktrees`. */
+    list?: () => Promise<WorktreeEntry[]>;
     /** The worktrees, by path, another Tab shows (#516). */
     elsewhere?: Set<string>;
     /** The worktrees, by path, whose Tab waits for an answer (#510). */
@@ -304,7 +307,7 @@ function setUp(
     worktrees: standalone
       ? null
       : {
-          list: async () => worktrees,
+          list,
           unusable: async (entry) => unusable[entry.path] ?? null,
           switchTo: async (target) => {
             switched.push(target);
@@ -828,6 +831,24 @@ describe("the desktop Worktrees view's host half", () => {
     ]);
     // What the Tab may switch to, told to the instance.
     expect(listings.at(-1)?.map((entry) => entry.path)).toEqual([REPO, LINKED, DETACHED, GONE]);
+  });
+
+  it("lists a submodule Tab's own folder as its current worktree, not the git dir git lists in its place (#612)", async () => {
+    const library = toRepoPath(makeRepo());
+    const superproject = toRepoPath(makeRepo());
+    onTestFinished(() => [superproject, library].forEach(rmrf));
+    git(["-c", "protocol.file.allow=always", "submodule", "add", library, "sub"], superproject);
+    const sub = `${superproject}/sub`;
+    const { views, sent } = setUp(
+      {},
+      { stashRepo: sub, list: () => loadWorktrees(simpleGit(sub)) }
+    );
+    await views.receive({ command: "sideViewReady" });
+    const { worktrees } = await listedState(sent);
+
+    expect(worktrees!.map((row) => [row.path, row.current, row.switchable])).toEqual([
+      [sub, true, true]
+    ]);
   });
 
   it("switches the Tab to a listed worktree, and does nothing for its own", async () => {
@@ -1428,6 +1449,35 @@ describe("the desktop Worktrees view's host half", () => {
       expect(switched).toEqual([]);
       expect(errorsShown(asked)).toEqual([
         ["showError", "desktop.worktree.cannotSwitch.notListed|/repos/alpha-removed"]
+      ]);
+    });
+
+    it("says the worktrees could not be listed, with git's line, when listing them again fails (#612)", async () => {
+      /** Whether git fails to list them, from now on. */
+      const listing = { fails: false };
+      const worktrees = listed();
+      const { views, sent, switched, asked } = setUp(
+        {},
+        {
+          worktrees,
+          list: async () => {
+            if (listing.fails) throw new Error("fatal: unable to read the worktrees\n");
+            return worktrees;
+          }
+        }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await listedState(sent);
+      listing.fails = true;
+
+      await views.receive(askHoldingSwitch(LINKED));
+
+      expect(switched).toEqual([]);
+      expect(errorsShown(asked)).toEqual([
+        [
+          "showError",
+          `desktop.worktree.cannotSwitch.notListable|${LINKED}|unable to read the worktrees`
+        ]
       ]);
     });
 

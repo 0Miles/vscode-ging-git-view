@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { gitClientFactory } from "@ging/core/backend/gitClient";
 import { createWorkingTreeService } from "@ging/core/extension/workingTreeService";
 
-import { git, makeRepo, makeTempDir, rev, rmrf } from "@ging/core/tests/helpers";
+import { git, makeMergeConflict, makeRepo, makeTempDir, rev, rmrf } from "@ging/core/tests/helpers";
 
 const cleanUp: string[] = [];
 afterEach(() => {
@@ -19,8 +19,7 @@ afterEach(() => {
 const numbered = (change: (n: number) => string = String) =>
   Array.from({ length: 20 }, (_, i) => change(i + 1)).join("\n") + "\n";
 
-function setUp(signCommits = false) {
-  const repo = makeRepo();
+function setUp(signCommits = false, repo = makeRepo()) {
   cleanUp.push(repo);
   const client = gitClientFactory(repo, "git");
   /** What the host was asked to do, in order. */
@@ -166,17 +165,7 @@ describe("the working tree service", () => {
 
   describe("in a merge stopped on a conflict (#410)", () => {
     function conflicted() {
-      const set = setUp();
-      const { repo } = set;
-      const run = (...args: string[]) => cp.execFileSync("git", args, { cwd: repo, stdio: "pipe" });
-      run("checkout", "-q", "-b", "side");
-      fs.writeFileSync(path.join(repo, "f"), "side");
-      run("commit", "-qam", "side");
-      run("checkout", "-q", "main");
-      fs.writeFileSync(path.join(repo, "f"), "main");
-      run("commit", "-qam", "main");
-      expect(cp.spawnSync("git", ["merge", "side"], { cwd: repo }).status).not.toBe(0);
-      return set;
+      return setUp(false, makeMergeConflict(["f"]));
     }
     const mergeHead = (repo: string) => fs.existsSync(path.join(repo, ".git", "MERGE_HEAD"));
 

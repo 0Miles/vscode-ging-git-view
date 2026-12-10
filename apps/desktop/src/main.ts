@@ -73,7 +73,7 @@ import {
 import { getWebviewLocalizedStrings } from "@ging/webview/webviewL10n";
 
 import { type AppCommands, createAppCommands } from "./appCommands";
-import { type AppMenuCommands, appMenuTemplate, menuFocus } from "./appMenu";
+import { type AppMenuCommands, appMenuTemplate, menuFocus, tabSwitchStep } from "./appMenu";
 import { CHANNELS } from "./channels";
 import { createGraphInstance, type GraphInstance, type InstanceCommands } from "./graphInstance";
 import { handleLaterLaunches, tabTook } from "./laterLaunches";
@@ -418,6 +418,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     return {
       openSettings: () => settingsWindow?.open(),
       newTab: () => openNewTab(),
+      nextTab: () => switchTab(1),
+      previousTab: () => switchTab(-1),
       fetch: onGraph((c) => c.fetch()),
       fetchRemote: onGraph((c) => c.fetchRemote()),
       manageRemotes: onGraph((c) => c.manageRemotes()),
@@ -601,6 +603,25 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   const openNewTab = () => {
     if (tabWindow === null || tabWindow.tabs.disposed()) return;
     tabWindow.emptyNewTab();
+  };
+
+  /** Next Tab and Previous Tab (ruling 598-1, #626): the Tab `step` along
+   *  the strip from the focused one, round from one end to the other, as a
+   *  click on its strip entry focuses it. */
+  const switchTab = (step: 1 | -1) => {
+    if (tabWindow === null || tabWindow.tabs.disposed()) return;
+    tabWindow.tabs.focusBeside(step);
+  };
+
+  /** A page's key, before the page sees it: Ctrl+Tab and Ctrl+PageDown, or
+   *  Ctrl+Shift+Tab and Ctrl+PageUp, switch Tabs wherever the keyboard is —
+   *  in a Tab's page or on the strip (`tabSwitchStep`). Taken from the page,
+   *  and from the menu, which then does not switch again. */
+  const switchTabOnKey = (event: Electron.Event, input: Electron.Input) => {
+    const step = tabSwitchStep(input);
+    if (step === null) return;
+    event.preventDefault();
+    switchTab(step);
   };
 
   /** What `request` names, checked: a repository, a path that is none, or
@@ -910,6 +931,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     // The window's own page — the Tab strip — stays put as every page of the
     // app does.
     keepPageInPlace(owner.webContents, linksOut);
+    owner.webContents.on("before-input-event", switchTabOnKey);
     win = owner;
     /** Prompts whose questions nobody sees: the window's page listens for
      *  none. What runs with them asks only in system dialogs. */
@@ -1299,6 +1321,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         const view = new WebContentsView({ webPreferences: WEB_PREFERENCES });
         view.setBackgroundColor(currentTheme().background);
         keepPageInPlace(view.webContents, linksOut);
+        view.webContents.on("before-input-event", switchTabOnKey);
         // The page starting to load, the first time or again (a reload).
         // Tied to the load, not to building the HTML, which a second fetch
         // of it would repeat.

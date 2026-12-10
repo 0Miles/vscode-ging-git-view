@@ -19,7 +19,8 @@ const settlesWithin = (promise: Promise<unknown>, ms: number) =>
 it("puts back the open repositories though a look at one built-in git has closed never answered (#623 review F2)", async () => {
   const known = new Set<string>();
   const manager = {
-    addRepo: (repo: string) => !known.has(repo) && Boolean(known.add(repo)),
+    addRepos: (repos: readonly string[]) =>
+      repos.filter((repo) => !known.has(repo) && Boolean(known.add(repo))).length > 0,
     sendRepos: () => {}
   };
   const open = ["/stuck/repo", "/ok/repo"];

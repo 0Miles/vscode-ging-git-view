@@ -13,7 +13,15 @@ import {
   unstageFiles
 } from "@ging/core/backend/actions/workingTree";
 
-import { git, makeRepo, makeTempDir, out, rawOut, rmrf } from "@ging/core/tests/helpers";
+import {
+  git,
+  makeMergeConflict,
+  makeRepo,
+  makeTempDir,
+  out,
+  rawOut,
+  rmrf
+} from "@ging/core/tests/helpers";
 
 const cleanUp: string[] = [];
 afterEach(() => {
@@ -139,19 +147,8 @@ describe("during a merge stopped on a conflict", () => {
   /** A merge of `side` into main that conflicts on f and brings g cleanly,
    *  with a change of the user's own to h besides. */
   function conflictedMerge(): string {
-    const r = repo();
-    fs.writeFileSync(path.join(r, "h"), "h");
-    git(["add", "h"], r);
-    git(["commit", "-qm", "h"], r);
-    git(["checkout", "-q", "-b", "side"], r);
-    fs.writeFileSync(path.join(r, "f"), "side");
-    fs.writeFileSync(path.join(r, "g"), "from side");
-    git(["add", "."], r);
-    git(["commit", "-qm", "side"], r);
-    git(["checkout", "-q", "main"], r);
-    fs.writeFileSync(path.join(r, "f"), "main");
-    git(["commit", "-qam", "main"], r);
-    expect(cp.spawnSync("git", ["merge", "side"], { cwd: r }).status).not.toBe(0);
+    const r = makeMergeConflict(["f"], { base: { h: "h" }, side: { g: "from side" } });
+    cleanUp.push(r);
     fs.writeFileSync(path.join(r, "h"), "the user's own change");
     return r;
   }
@@ -192,17 +189,12 @@ describe("during a merge stopped on a conflict", () => {
   });
 
   it("resolveFiles stages a deletion when that is how the user resolved a file one side deleted", async () => {
-    const r = repo();
-    fs.writeFileSync(path.join(r, "d"), "d");
-    git(["add", "d"], r);
-    git(["commit", "-qm", "d"], r);
-    git(["checkout", "-q", "-b", "side"], r);
-    git(["rm", "-q", "d"], r);
-    git(["commit", "-qm", "gone on side"], r);
-    git(["checkout", "-q", "main"], r);
-    fs.writeFileSync(path.join(r, "d"), "changed on main");
-    git(["commit", "-qam", "main"], r);
-    expect(cp.spawnSync("git", ["merge", "side"], { cwd: r }).status).not.toBe(0);
+    const r = makeMergeConflict([], {
+      base: { d: "d" },
+      side: { d: null },
+      main: { d: "changed on main" }
+    });
+    cleanUp.push(r);
     expect(short(r)).toBe("UD d");
     fs.rmSync(path.join(r, "d"));
 
@@ -213,17 +205,8 @@ describe("during a merge stopped on a conflict", () => {
   });
 
   it("resolveFiles takes a path as written, not as a pattern", async () => {
-    const r = repo();
-    for (const name of ["a.txt", "[ab].txt"]) fs.writeFileSync(path.join(r, name), "base");
-    git(["add", "."], r);
-    git(["commit", "-qm", "base"], r);
-    git(["checkout", "-q", "-b", "side"], r);
-    for (const name of ["a.txt", "[ab].txt"]) fs.writeFileSync(path.join(r, name), "side");
-    git(["commit", "-qam", "side"], r);
-    git(["checkout", "-q", "main"], r);
-    for (const name of ["a.txt", "[ab].txt"]) fs.writeFileSync(path.join(r, name), "main");
-    git(["commit", "-qam", "main"], r);
-    expect(cp.spawnSync("git", ["merge", "side"], { cwd: r }).status).not.toBe(0);
+    const r = makeMergeConflict(["a.txt", "[ab].txt"]);
+    cleanUp.push(r);
 
     await resolveFiles(simpleGit(r), ["[ab].txt"]);
 

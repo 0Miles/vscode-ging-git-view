@@ -1,8 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, TestContext, vi } from "vitest";
 
+import { Realpath } from "@ging/core/backend/utils/repoMatch";
 import { ExtensionState } from "@ging/core/extensionState";
 import { GitRepoSet } from "@ging/shared/types";
 import { Config } from "@ging/vscode/config";
@@ -12,7 +13,14 @@ import { createRepoSearch } from "@ging/vscode/extension/workspaceSearch";
 import { createRepoWatcher } from "@ging/vscode/extension/workspaceWatcher";
 import { StatusBarItem } from "@ging/vscode/statusBarItem";
 
-import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+import {
+  git,
+  makeRepo,
+  makeTempDir,
+  rmrf,
+  shortPathOf,
+  toRepoPath
+} from "@ging/core/tests/helpers";
 
 // Every way a repository joins the known set goes through one check, so a
 // second spelling of a repository already known is never added (#521): the
@@ -26,8 +34,9 @@ type FolderChangeEvent = {
   removed: { uri: { fsPath: string } }[];
 };
 
-/** The manager the extension builds, over an in-memory store. */
-function makeManager() {
+/** The manager the extension builds, over an in-memory store; `realpath`
+ *  replaces the one its spelling checks resolve repositories with. */
+function makeManager(realpath?: Realpath) {
   const store = { repos: {} as GitRepoSet };
   const extensionState = {
     getRepos: () => store.repos,
@@ -39,7 +48,8 @@ function makeManager() {
   const manager = createRepoManager(
     extensionState as unknown as ExtensionState,
     { setNumRepos: () => {} } as unknown as StatusBarItem,
-    config as unknown as Config
+    config as unknown as Config,
+    realpath
   );
   return { manager, config: config as unknown as Config, known: () => Object.keys(store.repos) };
 }
@@ -108,70 +118,83 @@ afterAll(() => {
 });
 
 /** The second spellings of `repo` (spelled A): a link to it, and on Windows
- *  the same path in another letter case. */
-const spellings: { name: string; of: () => string; only?: NodeJS.Platform }[] = [
-  { name: "a junction or symlink", of: () => toRepoPath(link) },
-  { name: "another letter case", of: () => toRepoPath(repo).toUpperCase(), only: "win32" }
+ *  the same path in another letter case or with 8.3 short names (the parent's
+ *  name is too long for 8.3). Each says why it cannot be made here, if so. */
+const spellings: { name: string; of: () => string; cannot: () => string | null }[] = [
+  { name: "a junction or symlink", of: () => toRepoPath(link), cannot: () => null },
+  {
+    name: "another letter case",
+    of: () => toRepoPath(repo).toUpperCase(),
+    cannot: () =>
+      process.platform === "win32" ? null : "paths differing in case are different paths"
+  },
+  {
+    name: "a Windows 8.3 short name",
+    of: () => toRepoPath(path.join(shortPathOf(parent), "repo")),
+    cannot: () => {
+      if (process.platform !== "win32") return "8.3 short names exist only on Windows";
+      return shortPathOf(parent).toLowerCase() === parent.toLowerCase()
+        ? "this volume generates no 8.3 short names"
+        : null;
+    }
+  }
 ];
 
 describe.each(spellings)("a repo known as spelled A, then reached through $name", (spelling) => {
   const a = () => toRepoPath(repo);
+  /** Skips the test, saying why, where this spelling cannot be made. */
+  const needSpelling = (ctx: TestContext) => {
+    const reason = spelling.cannot();
+    if (reason !== null) ctx.skip(reason);
+  };
 
-  it.skipIf(spelling.only !== undefined && process.platform !== spelling.only)(
-    "is not added again by the built-in git mirror",
-    () => {
-      const managed = makeManager();
-      const open = { paths: [a()] };
-      const mirror = createBuiltinRepoMirror(managed.manager, () => open.paths);
-      mirror.mirror();
-      open.paths = [a(), spelling.of()];
-      mirror.mirror();
+  it("is not added again by the built-in git mirror", (ctx) => {
+    needSpelling(ctx);
+    const managed = makeManager();
+    const open = { paths: [a()] };
+    const mirror = createBuiltinRepoMirror(managed.manager, () => open.paths);
+    mirror.mirror();
+    open.paths = [a(), spelling.of()];
+    mirror.mirror();
 
-      expect(managed.known()).toEqual([a()]);
-    }
-  );
+    expect(managed.known()).toEqual([a()]);
+  });
 
-  it.skipIf(spelling.only !== undefined && process.platform !== spelling.only)(
-    "is not added again by the workspace search",
-    async () => {
-      const managed = makeManager();
-      const search = createRepoSearch(managed.manager, managed.config);
-      expect(await search.searchDirectoryForRepos(a(), 0)).toBe(true);
+  it("is not added again by the workspace search", async (ctx) => {
+    needSpelling(ctx);
+    const managed = makeManager();
+    const search = createRepoSearch(managed.manager, managed.config);
+    expect(await search.searchDirectoryForRepos(a(), 0)).toBe(true);
 
-      expect(await search.searchDirectoryForRepos(spelling.of(), 0)).toBe(false);
-      expect(managed.known()).toEqual([a()]);
-    }
-  );
+    expect(await search.searchDirectoryForRepos(spelling.of(), 0)).toBe(false);
+    expect(managed.known()).toEqual([a()]);
+  });
 
-  it.skipIf(spelling.only !== undefined && process.platform !== spelling.only)(
-    "is not added again by the workspace watcher's new folders",
-    async () => {
-      const managed = makeManager();
-      const { watcher, create } = makeWatcher(managed);
-      create(a());
-      await watcher.flushPending();
-      create(spelling.of());
-      await watcher.flushPending();
-      watcher.dispose();
+  it("is not added again by the workspace watcher's new folders", async (ctx) => {
+    needSpelling(ctx);
+    const managed = makeManager();
+    const { watcher, create } = makeWatcher(managed);
+    create(a());
+    await watcher.flushPending();
+    create(spelling.of());
+    await watcher.flushPending();
+    watcher.dispose();
 
-      expect(managed.known()).toEqual([a()]);
-    }
-  );
+    expect(managed.known()).toEqual([a()]);
+  });
 
-  it.skipIf(spelling.only !== undefined && process.platform !== spelling.only)(
-    "is not added again by a workspace folder change",
-    async () => {
-      const managed = makeManager();
-      const { watcher, addFolder } = makeWatcher(managed);
-      addFolder(a());
-      await watcher.flushPending();
-      addFolder(spelling.of());
-      await watcher.flushPending();
-      watcher.dispose();
+  it("is not added again by a workspace folder change", async (ctx) => {
+    needSpelling(ctx);
+    const managed = makeManager();
+    const { watcher, addFolder } = makeWatcher(managed);
+    addFolder(a());
+    await watcher.flushPending();
+    addFolder(spelling.of());
+    await watcher.flushPending();
+    watcher.dispose();
 
-      expect(managed.known()).toEqual([a()]);
-    }
-  );
+    expect(managed.known()).toEqual([a()]);
+  });
 });
 
 describe("repoManager.addRepo", () => {
@@ -191,6 +214,23 @@ describe("repoManager.addRepo", () => {
     manager.addRepo(toRepoPath(repo));
 
     expect(manager.getRepos()[toRepoPath(repo)]).toEqual({ columnWidths: [1, 2] });
+  });
+});
+
+// The built-in git extension can open many repositories at once: the mirror
+// checks them in one pass, each new one and each known one resolved once (#622).
+describe("built-in git mirror adding many repos at once", () => {
+  it("resolves at most one path per new repo and per known repo", () => {
+    const calls: string[] = [];
+    const managed = makeManager((p) => {
+      calls.push(p);
+      return p;
+    });
+    const open = Array.from({ length: 200 }, (_, i) => `/mirrored/repo${i}`);
+    createBuiltinRepoMirror(managed.manager, () => open).mirror();
+
+    expect(managed.known()).toEqual(open);
+    expect(calls.length).toBeLessThanOrEqual(400);
   });
 });
 

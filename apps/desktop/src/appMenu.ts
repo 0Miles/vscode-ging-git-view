@@ -6,7 +6,7 @@
  * (#390): on the focused Tab's page — a new tab's Welcome page among them
  * (#501). */
 
-import type { MenuItemConstructorOptions } from "electron";
+import type { Input, MenuItemConstructorOptions } from "electron";
 
 import type { L10n } from "@ging/core/host/ports";
 import type { KeybindingConfig } from "@ging/shared/types";
@@ -45,6 +45,10 @@ export const MENU_IDS = {
   viewMenu: "ging.viewMenu",
   /** #459's: shows or hides every Tab's side views' column. */
   sideViews: "ging.sideViews",
+  windowMenu: "ging.windowMenu",
+  /** Ruling 598-1's: the Tab after the focused one, or before it (#626). */
+  nextTab: "ging.nextTab",
+  previousTab: "ging.previousTab",
   helpMenu: "ging.helpMenu",
   versionInfo: "ging.versionInfo"
 } as const;
@@ -66,6 +70,10 @@ export type AppMenuCommands = {
   openSettings(): void;
   /** A new tab, focused: the tab strip's + button (#502). */
   newTab(): void;
+  /** Focus the Tab after the focused one in the strip, or before it, round
+   *  from one end to the other (ruling 598-1, #626). */
+  nextTab(): void;
+  previousTab(): void;
   // The focused Tab's graph: core's command services on its repository.
   fetch(): void;
   fetchRemote(): void;
@@ -131,18 +139,42 @@ export function menuFocus(focused: { graph: boolean } | null): MenuFocus {
 export const GRAPH_SHORTCUT_KEYS = ["F", "R", "H", "S"] as const;
 
 /**
+ * Which way a key a page is handed switches Tabs (ruling 598-1, #626): the
+ * next (1) on Ctrl+Tab or Ctrl+PageDown, the previous (-1) on Ctrl+Shift+Tab
+ * or Ctrl+PageUp — Control on macOS too, not Command — and `null` for any
+ * other key. Read in every Tab's page's and the strip's `before-input-event`
+ * (main.ts), before the page sees the key: Ctrl+Tab is no accelerator of the
+ * menu's, and the graph takes PageUp and PageDown for itself, Ctrl or not, so
+ * the menu's Ctrl+PageDown and Ctrl+PageUp would not reach the menu from it.
+ */
+export function tabSwitchStep(
+  input: Pick<Input, "type" | "key" | "control" | "meta" | "alt" | "shift">
+): 1 | -1 | null {
+  if (input.type !== "keyDown" || !input.control || input.meta || input.alt) return null;
+  if (input.key === "Tab") return input.shift ? -1 : 1;
+  if (input.shift) return null;
+  if (input.key === "PageDown") return 1;
+  if (input.key === "PageUp") return -1;
+  return null;
+}
+
+/**
  * The menu for `platform` in `state`: GING's menus, and beside them Electron's
- * Edit and Window menus — the ones a window without a menu of its own would
- * have had. The macOS app menu and the View menu are Electron's roles spelled
- * out, each without what took a graph shortcut: Hide's Cmd+H (scrollToHead's
- * Cmd+H), Reload and Force Reload (refresh's CmdOrCtrl+R), and on macOS
- * Toggle Full Screen's Control+Command+F (Find's). Which entry is
- * enabled is said here, never changed on a built menu:
+ * Edit menu — the one a window without a menu of its own would have had. The
+ * macOS app menu and the View menu are Electron's roles spelled out, each
+ * without what took a graph shortcut: Hide's Cmd+H (scrollToHead's Cmd+H),
+ * Reload and Force Reload (refresh's CmdOrCtrl+R), and on macOS Toggle Full
+ * Screen's Control+Command+F (Find's). So is the Window menu, with Next Tab
+ * and Previous Tab in it (ruling 598-1). Which entry is enabled is said here,
+ * never changed on a built menu:
  *
  * - The Repository menu's graph entries only while a graph is in front: they
  *   run on its repository.
  * - Set Git User Details and Manage Pull Request Providers ask, and need a
  *   page that listens: a graph's or the Welcome page's, not a notice's.
+ * - Next Tab and Previous Tab always, on Ctrl+PageDown and Ctrl+PageUp —
+ *   Control on macOS too. Their other keys, Ctrl+Tab and Ctrl+Shift+Tab, are
+ *   the pages' to hand on (`tabSwitchStep`).
  * - Settings… and Version Information always, and New Tab (#502), the
  *   strip's + button. New Tab is on CmdOrCtrl+T unless the user set one of
  *   the graph's shortcuts to it (`graphShortcuts`): the key is the page's
@@ -325,7 +357,28 @@ export function appMenuTemplate(
         ...(mac ? [] : [separator, { role: "togglefullscreen" } as const])
       ]
     },
-    { role: "windowMenu" },
+    // Electron's `windowMenu` role spelled out, Next Tab and Previous Tab
+    // added (ruling 598-1): an item has one accelerator, so the menu's are
+    // Ctrl+PageDown and Ctrl+PageUp.
+    {
+      id: MENU_IDS.windowMenu,
+      label: label(l10n.t("desktop.menu.window")),
+      // The Window menu macOS knows as one, with its list of windows.
+      ...(mac && { role: "window" as const }),
+      submenu: [
+        { role: "minimize" },
+        { role: "zoom" },
+        separator,
+        item(MENU_IDS.nextTab, "desktop.menu.nextTab", commands.nextTab, {
+          accelerator: "Ctrl+PageDown"
+        }),
+        item(MENU_IDS.previousTab, "desktop.menu.previousTab", commands.previousTab, {
+          accelerator: "Ctrl+PageUp"
+        }),
+        separator,
+        mac ? { role: "front" } : { role: "close" }
+      ]
+    },
     {
       id: MENU_IDS.helpMenu,
       label: label(l10n.t("desktop.menu.help")),

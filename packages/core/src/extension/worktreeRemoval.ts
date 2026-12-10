@@ -184,9 +184,26 @@ export type WorktreeRemovalOutcome = "removed" | "folderLeft" | "failed" | "canc
 
 export type WorktreeRemoval = ReturnType<typeof createWorktreeRemoval>;
 
+/** `file`, under `root`, as git spells it from there. */
+const toGitPath = (root: string, file: string) => path.relative(root, file).replace(/\\/g, "/");
+
+/** Each path `git status --porcelain -z` lists: a renamed or copied entry's
+ *  both. */
+function changedPaths(out: string): string[] {
+  const fields = out.split("\0");
+  const paths: string[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const entry = fields[i];
+    if (entry.length < 4) continue;
+    paths.push(entry.slice(3));
+    if (entry[0] === "R" || entry[0] === "C") paths.push(fields[++i] ?? "");
+  }
+  return paths;
+}
+
 /** `link` as a list line: its place in `root`, and what it points to. */
 const linkLine = (root: string, link: WorktreeLink) =>
-  `${path.relative(root, link.path).replace(/\\/g, "/")} → ${link.target}`;
+  `${toGitPath(root, link.path)} → ${link.target}`;
 
 export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   const { l10n } = deps;
@@ -194,17 +211,20 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   /** A removal under way: a second is not started meanwhile. */
   let running = false;
 
-  /** Whether `worktree` has anything to lose: changed, or untracked — what
-   *  `git worktree remove` itself refuses to delete without `--force`. Null
-   *  when git cannot say. */
-  const dirty = (worktree: string): Promise<boolean | null> =>
+  /** What `worktree` has to lose: each path changed or untracked — what
+   *  `git worktree remove` itself refuses to delete without `--force` — as
+   *  git spells it from the worktree's root. Null when git cannot say. */
+  const changes = (worktree: string): Promise<string[] | null> =>
     deps
       .gitClientFor(worktree)
-      .raw(["status", "--porcelain", "--ignore-submodules=none"])
-      .then(
-        (out) => out.trim() !== "",
-        () => null
-      );
+      .raw(["status", "--porcelain", "-z", "--ignore-submodules=none"])
+      .then(changedPaths, () => null);
+
+  /** Whether `worktree` has anything to lose; null when git cannot say. */
+  const dirty = async (worktree: string): Promise<boolean | null> => {
+    const changed = await changes(worktree);
+    return changed === null ? null : changed.length > 0;
+  };
 
   /** Whether git lists `worktree` among `repo`'s; null when it cannot say. */
   const registered = (repo: string, worktree: string): Promise<boolean | null> =>
@@ -270,7 +290,10 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   const judge = async (
     request: WorktreeRemovalRequest,
     failure: unknown,
-    unlinked: readonly WorktreeLink[]
+    unlinked: readonly WorktreeLink[],
+    /** Clean but for its links before they were taken out, and changed
+     *  past them after: why git, run without `--force`, refuses. */
+    changedOnceUnlinked = false
   ): Promise<WorktreeRemovalOutcome> => {
     const { repo, worktree, prompts } = request;
     request.refresh();
@@ -291,7 +314,11 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
       return "folderLeft";
     }
     const gitLine = failure === null ? "" : formatGitError(failure);
-    let why = l10n.t("worktree.remove.failed", worktree) + (gitLine === "" ? "" : ": " + gitLine);
+    const said =
+      there && changedOnceUnlinked
+        ? l10n.t("worktree.remove.unlinkNeedsForce", worktree)
+        : l10n.t("worktree.remove.failed", worktree);
+    let why = said + (gitLine === "" ? "" : ": " + gitLine);
     if (there) {
       const notBack = await relinkAll(unlinked);
       if (notBack.length > 0) {
@@ -331,9 +358,17 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
       }
       return judge(request, failure, []);
     }
+    // Judged as it is before any link is taken out (#617): a link is no loss
+    // — what it points to stays — so what lists only links is clean.
+    const linkPaths = new Set(links.map((link) => toGitPath(worktree, link.path)));
+    // Git for Windows lists an untracked junction as the folder it reaches:
+    // `?? shared/`, with the slash a folder takes.
+    const onlyLinks = (changed: readonly string[]) =>
+      changed.every((p) => linkPaths.has(p.endsWith("/") ? p.slice(0, -1) : p));
+    const before = await changes(worktree);
     // Asked before any link is taken out: dismissed, the worktree is as it was.
     let force = false;
-    if ((await dirty(worktree)) === true) {
+    if (before !== null && !onlyLinks(before)) {
       if (!(await askForce(prompts, worktree))) {
         request.reopen();
         return "cancelled";
@@ -351,7 +386,19 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         return judge(request, e, unlinked);
       }
     }
-    return judge(request, await runRemove(repo, worktree, force), unlinked);
+    // Clean before: a tracked link taken out is a deletion git will not
+    // remove without `--force`, so it is added — unasked, as nothing but the
+    // links goes. Changed past the links meanwhile, it is not: git refuses,
+    // and that is said as such.
+    let changedOnceUnlinked = false;
+    if (!force && before !== null) {
+      const after = await changes(worktree);
+      if (after !== null && after.length > 0) {
+        if (onlyLinks(after)) force = true;
+        else changedOnceUnlinked = true;
+      }
+    }
+    return judge(request, await runRemove(repo, worktree, force), unlinked, changedOnceUnlinked);
   };
 
   return {
