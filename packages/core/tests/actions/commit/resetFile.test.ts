@@ -14,8 +14,6 @@ afterEach(() => {
   if (repo) rmrf(repo);
 });
 
-/** What `git <args>` prints in `repo`, untrimmed — porcelain output keeps its
- *  leading status columns. */
 describe("resetFileToRevision", () => {
   it("restores the working-tree file to its content at the commit", async () => {
     repo = makeRepo();

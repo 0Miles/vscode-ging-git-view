@@ -1,4 +1,3 @@
-import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -10,7 +9,7 @@ import {
   workingTreeStatus
 } from "@ging/core/backend/queries/workingTreeStatus";
 
-import { git, makeRepo, rmrf } from "@ging/core/tests/helpers";
+import { git, makeMergeConflict, makeRepo, rmrf } from "@ging/core/tests/helpers";
 
 let repo: string;
 
@@ -72,15 +71,7 @@ describe("workingTreeStatus", () => {
   });
 
   it("lists unmerged paths apart from both lists", async () => {
-    repo = makeRepo();
-    git(["checkout", "-q", "-b", "side"], repo);
-    write("f", "side");
-    git(["commit", "-qam", "side"], repo);
-    git(["checkout", "-q", "main"], repo);
-    write("f", "main");
-    git(["commit", "-qam", "main"], repo);
-    // Stops on the conflict, exiting non-zero.
-    expect(cp.spawnSync("git", ["merge", "side"], { cwd: repo }).status).not.toBe(0);
+    repo = makeMergeConflict(["f"]);
 
     const status = await workingTreeStatus(simpleGit(repo));
 
@@ -92,19 +83,15 @@ describe("workingTreeStatus", () => {
   });
 
   it("names the merge of a linked worktree there, and not in the main one", async () => {
-    repo = makeRepo();
-    git(["branch", "side"], repo);
-    git(["branch", "other"], repo);
-    const linked = path.join(repo, "linked");
-    git(["worktree", "add", "-q", linked, "other"], repo);
-    fs.writeFileSync(path.join(linked, "f"), "other");
-    git(["commit", "-qam", "other"], linked);
-    git(["checkout", "-q", "side"], repo);
-    write("f", "side");
-    git(["commit", "-qam", "side"], repo);
-    git(["checkout", "-q", "main"], repo);
+    let linked = "";
     // Its MERGE_HEAD is in .git/worktrees/linked, not in .git.
-    expect(cp.spawnSync("git", ["merge", "side"], { cwd: linked }).status).not.toBe(0);
+    repo = makeMergeConflict(["f"], {
+      mergeIn: (r) => {
+        linked = path.join(r, "linked");
+        git(["worktree", "add", "-q", "-b", "other", linked], r);
+        return linked;
+      }
+    });
 
     expect((await workingTreeStatus(simpleGit(linked))).operation).toBe("merge");
     expect((await workingTreeStatus(simpleGit(repo))).operation).toBeUndefined();

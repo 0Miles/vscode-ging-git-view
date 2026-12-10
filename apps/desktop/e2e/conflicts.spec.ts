@@ -7,7 +7,7 @@ import { type ElectronApplication, expect, type Page, test } from "@playwright/t
 
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
-import { focusedTabPage } from "./tabPages";
+import { firstGraphDrawn, focusedTabPage } from "./tabPages";
 
 // A merge stopped on a conflict, worked from the desktop app (#410): the
 // conflicted file handed to the merge tool the user configured for git, marked
@@ -81,7 +81,7 @@ async function launch(fixture: FixtureRepo): Promise<Page> {
     env
   );
   const page = await focusedTabPage(app);
-  await expect(page.locator("#commitTable tr.commit")).toHaveCount(fixture.commits.length);
+  await firstGraphDrawn(page, fixture.commits.length);
   return page;
 }
 

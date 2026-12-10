@@ -989,6 +989,116 @@ describe("a graph instance", () => {
     expect(page.state.getLastActiveRepo()).toBe(main);
   });
 
+  it("says a worktree cannot be switched to once for the two selectRepo of one click (#611)", async () => {
+    const { repos, open, logged } = setUp();
+    const main = repos[0];
+    const broken = `${main}-broken`;
+    git(["worktree", "add", broken, "-b", "broken"], main);
+    onTestFinished(() => rmrf(broken));
+    const dotGit = path.join(broken, ".git");
+    fs.rmSync(dotGit);
+    fs.writeFileSync(dotGit, "gitdir: /nowhere/at/all\n");
+    const page = open(main);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() =>
+      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken])
+    );
+
+    // A click posts it twice, the second before the first is answered.
+    await Promise.all([
+      page.receive({ command: "selectRepo", repo: broken }),
+      page.receive({ command: "selectRepo", repo: broken })
+    ]);
+
+    expect(page.asked.filter((call) => call[0] === "showError")).toHaveLength(1);
+    expect(logged).toContain(
+      `tabs: the page on ${main} asked for ${broken} again while switching to it`
+    );
+  });
+
+  it("asks its busy Tab once for the two selectRepo of one click (#611)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const linked = `${main}-linked`;
+    git(["worktree", "add", linked, "-b", "linked"], main);
+    onTestFinished(() => rmrf(linked));
+    const page = open(main, () => null, false);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() =>
+      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked])
+    );
+
+    await Promise.all([
+      page.receive({ command: "selectRepo", repo: linked }),
+      page.receive({ command: "selectRepo", repo: linked })
+    ]);
+
+    expect(page.switched).toEqual([linked]);
+    // Once it was answered, the next click asks again.
+    await page.receive({ command: "selectRepo", repo: linked });
+    expect(page.switched).toEqual([linked, linked]);
+  });
+
+  it("offers a worktree it could not switch to again once the worktrees are listed anew, repaired (#611)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const broken = `${main}-broken`;
+    git(["worktree", "add", broken, "-b", "broken"], main);
+    onTestFinished(() => rmrf(broken));
+    const dotGit = path.join(broken, ".git");
+    const good = fs.readFileSync(dotGit, "utf8");
+    fs.rmSync(dotGit);
+    fs.writeFileSync(dotGit, "gitdir: /nowhere/at/all\n");
+    const page = open(main);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() =>
+      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken])
+    );
+    await page.receive({ command: "selectRepo", repo: broken });
+    const shown = () =>
+      Object.keys((sentOf(page.posted, "loadRepos").at(-1) as { repos: object }).repos);
+    expect(shown()).toEqual([main]);
+
+    // Repaired, then listed again by the Worktrees view.
+    fs.rmSync(dotGit);
+    fs.writeFileSync(dotGit, good);
+    page.instance.refresh();
+
+    await vi.waitFor(() => expect(shown()).toEqual([main, broken]));
+    await page.receive({ command: "selectRepo", repo: broken });
+    expect(page.switched).toEqual([broken]);
+  });
+
+  it("is not busy while its auto-fetch runs, which its disposal stops, but is for the user's own Fetch (#611)", async () => {
+    const server = await hangingGitServer();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const { shared, repos, open } = setUp();
+    git(["remote", "add", "origin", server.url], repos[0]);
+    await shared.config.update("ging-git-view.autoFetch.enabled", true);
+    await shared.config.update("ging-git-view.autoFetch.intervalMinutes", 1);
+    const page = open(repos[0]);
+    try {
+      vi.advanceTimersByTime(60 * 1000);
+      await expect.poll(server.openConnections, { timeout: 15_000 }).toBeGreaterThan(0);
+      expect(page.instance.busy()).toBe(false);
+      const autoFetching = server.openConnections();
+
+      const fetching = page.instance.commands.fetch();
+      await expect.poll(server.openConnections, { timeout: 15_000 }).toBeGreaterThan(autoFetching);
+      expect(page.instance.busy()).toBe(true);
+
+      page.instance.dispose();
+      await fetching;
+      await expect.poll(server.openConnections, { timeout: 15_000 }).toBe(0);
+      expect(page.instance.busy()).toBe(false);
+    } finally {
+      // Its gits stopped first: the server lets go only of connections closed.
+      page.instance.dispose();
+      await server.close();
+    }
+  }, 60_000);
+
   it("tells its page of a Repository Setting default the host wrote", async () => {
     const { shared, repos, open } = setUp();
     const page = open(repos[0]);

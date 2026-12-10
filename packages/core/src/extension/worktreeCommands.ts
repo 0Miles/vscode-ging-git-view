@@ -14,7 +14,9 @@
  * for a one-line reason, Unlock asks nothing, and Prune — which `git worktree
  * prune` cannot narrow to some of them — lists every worktree it will clear
  * and what clearing means, only to tell. The main worktree is neither locked
- * nor unlocked. Each is judged by the worktrees listed afterwards (ADR-0030).
+ * nor unlocked. Each is judged by the worktrees listed afterwards (ADR-0030);
+ * when they cannot be listed, by what git itself answered, and when that read
+ * is stopped by its abort signal (#450), it is logged and nothing is said.
  * One worktree command runs at a time: another asked meanwhile does nothing.
  */
 
@@ -89,6 +91,12 @@ function branchMade(git: SimpleGit, name: string): Promise<boolean> {
   );
 }
 
+/** The worktrees git lists after a change, read to judge it (ADR-0030):
+ *  `unread` when git could not list them — the change is then judged by what
+ *  git itself answered — and `aborted` when the read was stopped by its abort
+ *  signal (#450). */
+type Relisted = WorktreeEntry[] | "unread" | "aborted";
+
 /** A line break: what a lock's reason cannot hold. */
 const LINE_BREAK = /[\r\n]/;
 
@@ -97,6 +105,12 @@ const LINE_BREAK = /[\r\n]/;
 function linkedAt(listed: readonly WorktreeEntry[], folder: string): WorktreeEntry | null {
   const at = listed.findIndex((entry) => entry.path === folder);
   return at > 0 ? listed[at] : null;
+}
+
+/** Whether the worktree at `folder` is locked in `listed`: not when it is
+ *  not listed. */
+function lockedIn(listed: readonly WorktreeEntry[], folder: string): boolean {
+  return listed.find((entry) => entry.path === folder)?.locked ?? false;
 }
 
 /** `rows`, the first under a rule naming their `group`. */
@@ -235,14 +249,17 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
       : Promise.resolve({ branch: start });
 
   /** Run `git worktree add` for `checkout` at `folder`, and read off the
-   *  repository whether it went through: the new worktree as git lists it,
-   *  or null after saying why not. */
+   *  repository whether it went through: the new worktree as git lists it —
+   *  `folder` itself when git cannot list them and said it was added — or
+   *  null after saying why not. */
   const run = async (repo: string, folder: string, checkout: Checkout): Promise<string | null> => {
     const git = deps.gitClientFor(repo);
     // What git listed before: a worktree it had registered at `folder`
     // already — its folder gone, an empty one there now — is no new one.
-    const before = new Set(
-      (await listWorktrees(git).catch(() => [] as WorktreeEntry[])).map((entry) => entry.path)
+    // Null when git could not list them: which were there is not known.
+    const before = await listWorktrees(git).then(
+      (listed) => new Set(listed.map((entry) => entry.path)),
+      () => null
     );
     const args =
       "branch" in checkout
@@ -257,12 +274,25 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
       }
     });
     // Judged by the worktrees as they are now, not by what git said: one at
-    // `folder` that git refused to add counts only if it was not there before.
-    const real = realpathOf(folder);
-    const listed = await listWorktrees(git).catch(() => [] as WorktreeEntry[]);
-    const added =
-      real === null ? undefined : listed.find((entry) => realpathOf(entry.path) === real);
-    if (added !== undefined && (failure === null || !before.has(added.path))) return added.path;
+    // `folder` that git refused to add counts only if it is known not to have
+    // been there before.
+    const listed = await relist(git, "worktree.add.failed");
+    if (listed === "aborted") return null;
+    if (listed === "unread") {
+      // What git answered, then: added, at the folder given — git's own
+      // spelling of it is not to be had.
+      if (failure === null) return folder;
+    } else {
+      const real = realpathOf(folder);
+      const added =
+        real === null ? undefined : listed.find((entry) => realpathOf(entry.path) === real);
+      if (
+        added !== undefined &&
+        (failure === null || (before !== null && !before.has(added.path)))
+      ) {
+        return added.path;
+      }
+    }
     if (isGitAborted(failure)) {
       deps.logger?.log(`worktree.add.failed: ${failure.message}`);
       return null;
@@ -338,6 +368,19 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     }
   };
 
+  /** The worktrees of `repo` as git lists them after a change, to judge it
+   *  by; a read stopped by its abort signal is logged under `failedKey`:
+   *  whoever asked is gone (#450). */
+  const relist = async (git: SimpleGit, failedKey: string): Promise<Relisted> => {
+    try {
+      return await listWorktrees(git);
+    } catch (e: unknown) {
+      if (!isGitAborted(e)) return "unread";
+      deps.logger?.log(`${failedKey}: ${e.message}`);
+      return "aborted";
+    }
+  };
+
   /** Run `git <args>` on `repo` inside the host's `runRepoMutation`; what
    *  git threw, or null. Whether it went through is the caller's to read. */
   const mutate = async (repo: string, args: string[]): Promise<unknown> => {
@@ -367,13 +410,6 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
   /** Why `text` is not a lock's reason, or undefined when it is: one line. */
   const reasonRefused = (text: string): string | undefined =>
     LINE_BREAK.test(text) ? l10n.t("worktree.lock.reasonOneLine") : undefined;
-
-  /** Whether the worktree at `folder` is locked now, as git lists it. */
-  const lockedNow = async (git: SimpleGit, folder: string): Promise<boolean | null> => {
-    const listed = await listWorktrees(git).catch(() => null);
-    if (listed === null) return null;
-    return listed.find((entry) => entry.path === folder)?.locked ?? false;
-  };
 
   return {
     /** A worktree command is under way. */
@@ -407,7 +443,9 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
           ...(why === "" ? [] : ["--reason", why]),
           folder
         ]);
-        if ((await lockedNow(git, folder)) === true) return true;
+        const after = await relist(git, "worktree.lock.failed");
+        if (after === "aborted") return false;
+        if (after === "unread" ? failure === null : lockedIn(after, folder)) return true;
         sayFailed("worktree.lock.failed", failure);
         return false;
       }),
@@ -425,7 +463,9 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
         const entry = listed === null ? null : linkedAt(listed, folder);
         if (entry === null || !entry.locked) return false;
         const failure = await mutate(repo, ["worktree", "unlock", folder]);
-        if ((await lockedNow(git, folder)) === false) return true;
+        const after = await relist(git, "worktree.unlock.failed");
+        if (after === "aborted") return false;
+        if (after === "unread" ? failure === null : !lockedIn(after, folder)) return true;
         sayFailed("worktree.unlock.failed", failure);
         return false;
       }),
@@ -459,14 +499,17 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
         });
         if (answer !== true) return false;
         const failure = await mutate(repo, ["worktree", "prune"]);
-        const after = await listWorktrees(git).catch(() => null);
+        const after = await relist(git, "worktree.prune.failed");
+        if (after === "aborted") return false;
+        if (after === "unread") {
+          if (failure === null) return true;
+          sayFailed("worktree.prune.failed", failure);
+          return false;
+        }
         // One whose folder came back meanwhile is not prunable, and stays.
-        const left =
-          after === null
-            ? prunable
-            : after
-                .filter((entry) => entry.prunable && prunable.includes(entry.path))
-                .map((entry) => entry.path);
+        const left = after
+          .filter((entry) => entry.prunable && prunable.includes(entry.path))
+          .map((entry) => entry.path);
         if (left.length === 0) return true;
         sayFailed("worktree.prune.failed", failure, l10n.t("worktree.prune.left", left.join(", ")));
         return false;
@@ -475,8 +518,9 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     /**
      * Add a worktree to `repo`: on `start`, a branch as the Branches view
      * lists it (`remotes/<remote>/<name>` for a remote one), or — none named
-     * — one picked. Resolves to the new worktree's path as git lists it, or
-     * null when none was added: dismissed, refused or failed, which is said.
+     * — one picked. Resolves to the new worktree's path as git lists it (the
+     * folder given, when git cannot list them afterwards), or null when none
+     * was added: dismissed, refused or failed, which is said.
      * While a worktree command runs, it does nothing.
      */
     add: (repo: string, start: string | null = null): Promise<string | null> =>
