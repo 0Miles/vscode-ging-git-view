@@ -286,6 +286,12 @@ describe("workspace watcher removing a repo the built-in git has open", () => {
     const mirror = createBuiltinRepoMirror(managed.manager, () => [toRepoPath(former)]);
     mirror.mirror();
     expect(managed.known()).toEqual([toRepoPath(former)]);
+    // The mirror's look for a `.git` answers on the threadpool, later than
+    // `mirror()` returns: answered with the `.git` still there before it goes,
+    // or it may see none and take the folder for a working tree whose Git
+    // folder is elsewhere (#623). `restore` waits on that look; nothing to
+    // put back yet.
+    expect(await mirror.restore()).toBe(false);
     rmrf(path.join(former, ".git"));
     const watched = makeWatcher(managed, mirror.restore, [toRepoPath(parent)]);
     watched.delete(toRepoPath(former));
