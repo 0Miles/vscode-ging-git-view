@@ -251,6 +251,8 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   const { repo, l10n, config } = deps;
 
   let listening = false;
+  /** Disposed of: its Tab closed, or switched to another worktree (#615). */
+  let disposed = false;
   /** The last filter the page asked for that this has taken (its `seq`). */
   let filterSeq = 0;
   let branches: SideViewBranches | null = null;
@@ -686,19 +688,20 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
 
   /** Add a worktree through `add`, then switch the Tab to it, as choosing it
    *  in the Worktrees view does. One that failed was said, and nothing
-   *  switches. */
+   *  switches; nor does anything once this is disposed of meanwhile — the
+   *  Tab has moved on, to a worktree it is not to be pulled from (#615). */
   const addThenSwitch = async (
     add: (view: NonNullable<SideViewsDeps["worktrees"]>) => Promise<string | null>
   ): Promise<void> => {
     const view = deps.worktrees;
     if (view === null) return;
     const added = await add(view);
-    if (added === null) return;
+    if (added === null || disposed) return;
     // Listed now, so the Tab may switch to it.
     void readWorktrees();
     await worktreesLanded();
     const entry = listedWorktree(added);
-    if (entry !== null) await switchTo(entry);
+    if (entry !== null && !disposed) await switchTo(entry);
   };
 
   /** Whether `branch` is one a worktree may be added on as named: a branch
@@ -1030,6 +1033,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       if (worktrees !== null) send();
     },
     dispose: () => {
+      disposed = true;
       listening = false;
       stashWatch.dispose();
       filterSub.dispose();
