@@ -290,6 +290,26 @@ describe("the desktop window's Tabs", () => {
     ]);
   });
 
+  it("open a repository in the background behind the Tab in front, and settle once every open asked before has (#619)", async () => {
+    const { folder, session } = setUp();
+    const [a, b, c] = [folder(), folder(), folder()];
+    const { window, shown } = session();
+    const first = await window.openRepo(a);
+    void window.openRepo(b);
+    void window.openRepo(c, { background: true });
+    // The opens asked before it are in the Tabs once it settles.
+    await window.settled();
+
+    expect(shown().map(({ repo, focused }) => ({ repo, focused }))).toEqual([
+      { repo: a, focused: false },
+      { repo: b, focused: true },
+      { repo: c, focused: false }
+    ]);
+    // Its Tab there already, that one is not brought forward either.
+    expect(await window.openRepo(a, { background: true })).toBe(first);
+    expect(shown().map(({ focused }) => focused)).toEqual([false, true, false]);
+  });
+
   it("open no Tab for a folder asked for just before the window went, leaving it the Tabs it had (#506)", async () => {
     /** What git's answers wait for. */
     const gate = { answered: Promise.resolve() };
@@ -701,7 +721,7 @@ describe("a repository's Tab and its worktrees", () => {
     expect(third.shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
   });
 
-  it("bring back one Tab for two worktrees of a repository listed as before #506", async () => {
+  it("bring back two worktrees of a repository listed as before #506 as its Tab and a standalone one (#606)", async () => {
     const { userData, session, repoWithWorktree } = setUp(gitIdentity);
     const { main, linked } = repoWithWorktree();
     fs.writeFileSync(
@@ -712,8 +732,13 @@ describe("a repository's Tab and its worktrees", () => {
     const { window, shown, repoTabs } = session();
     await window.restore();
 
-    expect(shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
-    expect(repoTabs()[0].content.repository).toBe(main);
+    // Stored each as its own repository, as a Tab git could not say of is:
+    // the linked worktree's comes back on its own, not merged (#606).
+    expect(shown()).toEqual([
+      { repo: linked, page: "graph", focused: false, standalone: true },
+      { repo: main, page: "graph", focused: true }
+    ]);
+    expect(repoTabs().map((tab) => tab.content.repository)).toEqual([main, main]);
   });
 });
 
@@ -817,6 +842,192 @@ describe("a standalone worktree Tab", () => {
       { repo: gone.linked, page: "notice", focused: true, standalone: true }
     ]);
     expect(second.window.tabs.list()[1].content.page.standalone).toBe(true);
+  });
+});
+
+/** The Tabs a session left, written as `TabStates` writes them. */
+function writeOpenTabs(
+  userData: string,
+  tabs: { repo: string; worktree: string; standalone?: true }[],
+  active: number
+) {
+  fs.writeFileSync(
+    path.join(userData, "state.json"),
+    JSON.stringify({ "workspace:openTabs": { tabs, active } })
+  );
+}
+
+// #606: a restore brings back no two Tabs on one repository, and no two on one
+// working tree, and loses no linked worktree's Tab to its repository's.
+describe("bringing back the Tabs of a repository and its worktrees", () => {
+  /** Git as it answers, but nothing of `failing` while it is set. */
+  const failingOn = () => {
+    let failing: string | null = null;
+    return {
+      identify: (folder: string) =>
+        folder === failing ? Promise.resolve(null) : gitIdentity(folder),
+      fail: (folder: string) => {
+        failing = folder;
+      }
+    };
+  };
+
+  for (const order of ["main first", "linked first"] as const) {
+    it(`brings back one Tab, keyed by git, when git cannot say this time of a linked worktree stored with its repository (${order})`, async () => {
+      const answers = failingOn();
+      const { userData, session, repoWithWorktree } = setUp(answers.identify);
+      const { main, linked } = repoWithWorktree();
+      const key = (await gitIdentity(main))?.key;
+      const entries = [
+        { repo: main, worktree: main },
+        { repo: main, worktree: linked }
+      ];
+      writeOpenTabs(userData, order === "main first" ? entries : entries.toReversed(), 1);
+      answers.fail(linked);
+
+      const { window, shown } = session();
+      await window.restore();
+
+      // The one listed first, as two worktrees of a repository merge (ADR-0034).
+      const first = order === "main first" ? main : linked;
+      expect(shown()).toEqual([{ repo: first, page: "graph", focused: true }]);
+      expect(window.tabs.list().map((tab) => tab.repo)).toEqual([key]);
+      expect(window.tabs.find(linked)).toBeNull();
+    });
+  }
+
+  it("brings a linked worktree's Tab keyed by its path back standalone beside its repository's Tab", async () => {
+    const { session, repoWithWorktree, silenceGit } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const first = session();
+    await first.window.openRepo(main);
+    // Git could not say: keyed by its path, its own repository.
+    silenceGit(true);
+    await first.window.openRepo(linked);
+    silenceGit(false);
+    await first.storage.flush();
+
+    const second = session();
+    await second.window.restore();
+
+    const both = [
+      { repo: main, page: "graph", focused: false },
+      { repo: linked, page: "graph", focused: true, standalone: true }
+    ];
+    expect(second.shown()).toEqual(both);
+    const [repositoryTab, standalone] = second.repoTabs();
+    expect(standalone.repo).toBe(`standalone:${linked}`);
+    expect(standalone.content.repository).toBe(main);
+    expect(standalone.content.page.standalone).toBe(true);
+    expect(repositoryTab.content.repository).toBe(main);
+    // Kept standalone for the session after.
+    await second.storage.flush();
+    second.window.tabs.disposeAll();
+    const third = session();
+    await third.window.restore();
+    expect(third.shown()).toEqual(both);
+  });
+
+  it("brings a linked worktree's Tab keyed by its path back standalone when it is listed before its repository's Tab", async () => {
+    const { session, repoWithWorktree, silenceGit } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const first = session();
+    silenceGit(true);
+    await first.window.openRepo(linked);
+    silenceGit(false);
+    await first.window.openRepo(main);
+    await first.storage.flush();
+
+    const second = session();
+    await second.window.restore();
+
+    expect(second.shown()).toEqual([
+      { repo: linked, page: "graph", focused: false, standalone: true },
+      { repo: main, page: "graph", focused: true }
+    ]);
+    expect(second.repoTabs()[0].repo).toBe(`standalone:${linked}`);
+    expect(second.repoTabs()[0].content.repository).toBe(main);
+  });
+
+  it("brings back no standalone Tab on the main worktree its repository's Tab goes back to, focusing that one instead", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const first = session();
+    const repositoryTab = await first.window.openRepo(main);
+    await first.window.switchWorktree(repositoryTab.id, linked);
+    // In front when the session ended.
+    await first.window.openStandalone(main, main);
+    await first.storage.flush();
+    rmrf(linked);
+
+    const second = session();
+    await second.window.restore();
+
+    expect(second.shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
+    expect(second.repoTabs()[0].content.standalone).toBe(false);
+  });
+
+  it("brings back no standalone Tab on the main worktree listed before its repository's Tab going back to it", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const first = session();
+    await first.window.openStandalone(main, main);
+    await first.window.openRepo(linked);
+    await first.storage.flush();
+    rmrf(linked);
+
+    const second = session();
+    await second.window.restore();
+
+    expect(second.shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
+    expect(second.repoTabs()[0].content.standalone).toBe(false);
+  });
+
+  it("brings back no standalone Tab on the main worktree under another spelling, focusing its repository's Tab", async () => {
+    const { userData, session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const alias = `${main}-alias`;
+    fs.symlinkSync(main, alias, "junction");
+    // The link alone: never a removal that could follow it into the folder.
+    onTestFinished(() => fs.unlinkSync(alias));
+    writeOpenTabs(
+      userData,
+      [
+        { repo: main, worktree: linked },
+        { repo: main, worktree: alias, standalone: true }
+      ],
+      1
+    );
+    rmrf(linked);
+
+    const { window, shown } = session();
+    await window.restore();
+
+    expect(shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
+  });
+
+  it("focuses the repository's Tab, not the Tab brought back last, when the standalone one in front does not come back", async () => {
+    const { userData, session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const other = repoWithWorktree().main;
+    writeOpenTabs(
+      userData,
+      [
+        { repo: main, worktree: linked },
+        { repo: other, worktree: other },
+        { repo: main, worktree: main, standalone: true }
+      ],
+      2
+    );
+    rmrf(linked);
+
+    const { window, shown } = session();
+    await window.restore();
+
+    expect(shown()).toEqual([
+      { repo: main, page: "graph", focused: true },
+      { repo: other, page: "graph", focused: false }
+    ]);
   });
 });
 

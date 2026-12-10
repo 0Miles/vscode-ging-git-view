@@ -306,8 +306,10 @@ export interface Clipboard {
 /** The current repository's file watcher, which turns changes made outside
  *  GING into a graph refresh. */
 export interface Watcher {
-  /** Watch `repo` instead of whatever was watched before. */
-  start(repo: string): void;
+  /** Watch `repo` instead of whatever was watched before. A host that
+   *  looks at the folder before it watches it (the desktop host, #621) hands
+   *  back what settles once it watches it, or has given up. */
+  start(repo: string): void | PromiseLike<void>;
   /** Whether it watches `repo` now: started on it, and not stopped since —
    *  by an error, or by the folder it watched going away (#523). Asked on
    *  every reload of the graph, so it never looks at the disk on the host's
