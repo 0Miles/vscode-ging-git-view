@@ -720,7 +720,9 @@ export function registerMessageHandlers(
         // before every reload: nothing here touches the disk on this thread.
         rewatching ??= (async (repo: string) => {
           try {
-            if (!(await watcher.isWatching(repo)) && repo === currentRepo) watcher.start(repo);
+            if (!(await watcher.isWatching(repo)) && repo === currentRepo) {
+              await watcher.start(repo);
+            }
           } finally {
             rewatching = null;
           }
