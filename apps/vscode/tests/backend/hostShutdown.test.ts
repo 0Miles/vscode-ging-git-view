@@ -371,12 +371,23 @@ describe("a host shutdown", () => {
         (e: unknown) => e
       );
       await expect.poll(server.openConnections, { timeout: 15_000 }).toBeGreaterThan(0);
+      const processes = processesTalkingTo(server.url);
+      expect(processes.length).toBeGreaterThanOrEqual(2);
 
       await shutdown.shutDown(10_000);
 
+      // Gone by the time it resolved, not just sent a kill: git, and the
+      // remote helper whose connection it was. The server hears of the closed
+      // connection a moment later than the processes are gone (#692): `exited`
+      // settles on the child's stdio `close`, and the server's socket `close`
+      // is a separate I/O event in this same process, which on Windows may be
+      // dequeued after it. Windows CI run 48697619510 read the count at once
+      // here and got `expected 1 to be +0`, yet the whole test took 420 ms and
+      // `server.close()` in the `finally`, which waits for every connection,
+      // resolved: the connection closed just after that immediate read.
+      expect(processes.filter(alive)).toEqual([]);
+      await expect.poll(server.openConnections, { timeout: SERVER_HEARS_MS }).toBe(0);
       expect(await outcome).toBeInstanceOf(GitAbortedError);
-      // Gone by the time it resolved, not just sent a kill.
-      expect(server.openConnections()).toBe(0);
     } finally {
       await server.close();
     }
