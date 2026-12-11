@@ -114,14 +114,15 @@ export type TabWorktrees = {
   openInNewTab: (path: string) => Promise<void>;
   /** Whether a Tab other than its own shows the worktree at `path` (#516). */
   shownElsewhere: (path: string) => boolean;
-  /** Remove `path`, a linked worktree its Worktrees view listed (#510), git
-   *  run in `main` — its repository's main worktree as git lists it, a bare
-   *  repository's folder included. `signal` aborts once the instance is
-   *  disposed of: its Tab closed, or switched away while the folder was
+  /** Remove `path`, a linked worktree its Worktrees view listed (#510) in
+   *  `listed` — git's listing, the main worktree first, git run there (a
+   *  bare repository's folder included). `signal` aborts once the instance
+   *  is disposed of: its Tab closed, or switched away while the folder was
    *  scanned. */
-  remove: (path: string, main: string, signal: AbortSignal) => Promise<void>;
-  /** Whether the Tab showing the worktree at `path` — its own or another —
-   *  waits for an answer to one of its prompts (#510). */
+  remove: (path: string, listed: readonly WorktreeEntry[], signal: AbortSignal) => Promise<void>;
+  /** Whether the Tab showing the worktree at `path`, or a folder in it — its
+   *  own or another — waits for an answer to one of its prompts (#510,
+   *  `tabAskingOn`). */
   asking: (path: string) => boolean;
 };
 
@@ -688,7 +689,7 @@ export function createGraphInstance(
             shownElsewhere: tabWorktrees.shownElsewhere,
             reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
             listed: worktreesListed,
-            remove: (folder, main) => tabWorktrees.remove(folder, main, disposed.signal),
+            remove: (folder, listed) => tabWorktrees.remove(folder, listed, disposed.signal),
             asking: tabWorktrees.asking,
             // The branch the page named, made a Checkout by the local
             // branches core reads (#616).

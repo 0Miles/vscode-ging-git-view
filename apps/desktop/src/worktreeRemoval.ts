@@ -12,6 +12,9 @@
  * (`TabWindow.close`), and only the Tabs the question said — one opened on
  * the worktree meanwhile, or one that waits for an answer by then, keeps it.
  *
+ * Refused, before it asks and again as the Tabs let go of the worktree, by
+ * the rule the Worktrees view greys Remove out by (worktreeRemovable.ts).
+ *
  * Asked and said in the Tab that asked: in whichever page it shows at the
  * time, the main worktree's once it has gone back there. */
 
@@ -22,9 +25,16 @@ import type {
   WorktreeRemovalRequest
 } from "@ging/core/extension/worktreeRemoval";
 import type { HostLogger, L10n } from "@ging/core/host/ports";
+import type { WorktreeEntry } from "@ging/shared/backend/types";
 
 import type { Tab } from "./tabs";
 import { isRepoTab, type TabContent, type TabPageLike, type TabWindow } from "./tabWindow";
+import {
+  cannotRemove,
+  cannotRemoveMessage,
+  tabAskingOn,
+  type CannotRemove
+} from "./worktreeRemovable";
 
 type Prompting = WorktreeRemovalRequest["prompts"];
 
@@ -34,7 +44,8 @@ export type WorktreeRemoverDeps<V, P extends TabPageLike, W extends TabPageLike 
   removal: Pick<WorktreeRemoval, "remove">;
   /** Where `tab` asks now: its page's prompts; null for a page with none. */
   promptsOf(tab: Tab<TabContent<V, P, W>>): Prompting | null;
-  /** Whether a prompt of `tab`'s waits for an answer. */
+  /** Whether a prompt of `tab`'s waits for an answer: what `tabAskingOn`
+   *  asks of each Tab. */
   asking(tab: Tab<TabContent<V, P, W>>): boolean;
   /** `tab`'s graph and side views read the repository again. */
   refresh(tab: Tab<TabContent<V, P, W>>): void;
@@ -47,17 +58,18 @@ export type WorktreeRemoverDeps<V, P extends TabPageLike, W extends TabPageLike 
 export type WorktreeRemover = {
   /**
    * Remove `worktree`, a linked worktree of the repository Tab `id` is on, as
-   * its Worktrees view listed it, git run in `main` — the main worktree as
-   * listed. `signal` aborts once the page that asked is gone. Resolves to
-   * what came of it, or null when it was not started: no such Tab; a Tab
-   * showing the worktree, or a folder in it, waits for an answer, which
-   * letting go of it would drop; or — the Tab's own worktree — another Tab
-   * shows the main worktree it would go back to, which is said.
+   * its Worktrees view listed it in `listed` — git's listing, the main
+   * worktree first, git run there (a bare repository's folder included).
+   * `signal` aborts once the page that asked is gone. Resolves to what came
+   * of it, or null when it was not started: no such Tab; `worktree` not in
+   * `listed`; or the rule the view greys Remove out by refuses it
+   * (`cannotRemove`), which is said in the Tab that asked — but for a Tab
+   * waiting for an answer, which letting go of the worktree would drop.
    */
   remove(
     id: number,
     worktree: string,
-    main: string,
+    listed: readonly WorktreeEntry[],
     signal: AbortSignal
   ): Promise<WorktreeRemovalOutcome | null>;
 };
@@ -66,14 +78,20 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
   deps: WorktreeRemoverDeps<V, P, W>
 ): WorktreeRemover {
   return {
-    async remove(id, listed, main, signal) {
+    async remove(id, path, listed, signal) {
       const window = deps.window();
       /** The repositories' Tabs: a new tab shows no worktree (#501). */
       const repoTabs = () => window?.tabs.list().filter(isRepoTab) ?? [];
       const tab = repoTabs().find((t) => t.id === id);
       if (window === null || tab === undefined || tab.content.standalone) return null;
+      const at = listed.findIndex((entry) => entry.path === path);
+      if (at === -1) {
+        deps.logger.log(`worktree.remove: ${path} is not among the worktrees listed, kept`);
+        return null;
+      }
+      const main = listed[0].path;
       // As the Tabs spell it: a working tree is in one Tab at a time.
-      const worktree = window.resolve(listed);
+      const worktree = window.resolve(path);
       /** The Tabs on the worktree, or on a folder in it — a repository
        *  nested there (#619): what lets go of it before git runs. */
       const onWorktree = () =>
@@ -83,13 +101,6 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
       const current = repoContainingPath(tab.content.worktree, [worktree]) !== null;
       /** The Tabs the question says let go of it: the ones on it now. */
       const said = onWorktree();
-      const waiting = said.find((t) => deps.asking(t));
-      if (waiting !== undefined) {
-        deps.logger.log(
-          `worktree.remove: the Tab on ${waiting.content.worktree} waits for an answer, ${worktree} kept`
-        );
-        return null;
-      }
       /** The Tab that asked, while it is open. */
       const asker = () => (window.tabs.list().includes(tab) ? tab : null);
       const promptsNow = () => {
@@ -108,25 +119,39 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           return now.showError(message, ...actions);
         }
       };
-      /** The Tab's own worktree, with another Tab on the main worktree: it
-       *  cannot go back there (a working tree is in one Tab at a time), so
-       *  nothing is removed — said in the Tab that asked. */
-      const mainElsewhere = () => {
-        deps.logger.log(`worktree.remove: ${main} is shown in another Tab, ${worktree} kept`);
-        void prompts.showError(deps.l10n.t("desktop.worktree.cannotRemove.mainElsewhere"));
+      /** Why the worktree cannot be removed now, by the rule the Worktrees
+       *  view greys Remove out by (#620): the Tab that asked showing it as
+       *  listed now — none once it has gone back to the main worktree — and
+       *  a Tab other than `except` waiting for an answer. */
+      const refusal = (except: Tab<TabContent<V, P, W>> | null) =>
+        cannotRemove(
+          listed,
+          at,
+          listed.find((entry) => window.resolve(entry.path) === tab.content.worktree)?.path ?? null,
+          {
+            asking: (folder) =>
+              tabAskingOn(window, folder, (t) => t !== except && deps.asking(t)) !== undefined,
+            shownElsewhere: (folder) => {
+              const shown = window.resolve(folder);
+              return repoTabs().some((t) => t !== tab && t.content.worktree === shown);
+            }
+          }
+        );
+      /** Nothing removed, for `why`: said in the Tab that asked — but for a
+       *  Tab waiting for an answer, a question over which is not asked. */
+      const refuse = (why: CannotRemove) => {
+        deps.logger.log(`worktree.remove: ${worktree} kept: ${why}`);
+        if (why !== "asking") void prompts.showError(cannotRemoveMessage(deps.l10n, why));
       };
-      const mainHeldElsewhere = () => {
-        const shownMain = window.resolve(main);
-        if (!current || !repoTabs().some((t) => t !== tab && t.content.worktree === shownMain)) {
-          return false;
-        }
-        mainElsewhere();
-        return true;
-      };
-      if (mainHeldElsewhere()) return null;
+      const refusedFirst = refusal(null);
+      if (refusedFirst !== null) {
+        refuse(refusedFirst);
+        return null;
+      }
       /** Whether the worktree cannot be let go of as the question said: a
        *  Tab on it it did not say — opened while the user was asked — which
-       *  is said; or one that waits for an answer by now. */
+       *  is said; or the rule refuses it by now (`refusal`), the Tab that
+       *  asked left out of the Tabs that may wait for an answer. */
       const refused = () => {
         const unsaid = onWorktree().find((t) => !said.includes(t));
         if (unsaid !== undefined) {
@@ -138,11 +163,9 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           );
           return true;
         }
-        const asking = onWorktree().find((t) => t !== tab && deps.asking(t));
-        if (asking === undefined) return false;
-        deps.logger.log(
-          `worktree.remove: the Tab on ${asking.content.worktree} waits for an answer, ${worktree} kept`
-        );
+        const why = refusal(tab);
+        if (why === null) return false;
+        refuse(why);
         return true;
       };
       /** The Tabs closed to let go of the worktree, as they were. */
@@ -164,18 +187,18 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
       };
       return deps.removal.remove({
         repo: main,
-        worktree: listed,
+        worktree: path,
         prompts,
         leaving: { switchBack: current, closeTab: said.some((t) => t !== tab) },
         signal,
         release: async () => {
-          if (mainHeldElsewhere() || refused()) return false;
+          if (refused()) return false;
           // In turn with the opens and switches asked before (#619): one on
           // the main worktree, or on this one, is in the Tabs by then.
           if (current) {
             const switched = await window.switchWorktree(tab.id, window.resolve(main));
             if (switched === "elsewhere") {
-              mainElsewhere();
+              refuse("mainElsewhere");
               return false;
             }
             if (switched !== "switched") {
@@ -191,12 +214,9 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           for (const other of onWorktree().filter((t) => t !== tab)) {
             // Closed meanwhile: nothing to let go of.
             if (!window.tabs.list().includes(other)) continue;
-            // Waiting for an answer since the user was asked about closing
-            // another: closing it would drop the question.
-            if (deps.asking(other)) {
-              deps.logger.log(
-                `worktree.remove: the Tab on ${other.content.worktree} waits for an answer, ${worktree} kept`
-              );
+            // Opened on it, or waiting for an answer, since the user was
+            // asked about closing another: closing it would drop the question.
+            if (refused()) {
               openAgain();
               return false;
             }

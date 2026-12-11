@@ -69,6 +69,7 @@ import type {
 } from "@ging/webview/desktop/sideViews/protocol";
 
 import type { SideViewLayoutStore } from "./sideViewLayout";
+import { cannotRemove, cannotRemoveMessage } from "./worktreeRemovable";
 
 /** The page's toggle fields are core's, and core's the page's. */
 const SAME_FIELDS: [SideViewField, SideViewToggleField] extends [SideViewToggleField, SideViewField]
@@ -145,12 +146,13 @@ export type SideViewsDeps = {
     reveal(path: string): void;
     /** Told each listing that landed: what the Tab may switch to. */
     listed(entries: readonly WorktreeEntry[]): void;
-    /** Remove the linked worktree at `path` (#510), git run in `main` — the
-     *  main worktree as listed. Settles once it is done with: removed, or
-     *  not, which was said. */
-    remove(path: string, main: string): Promise<void>;
-    /** Whether the Tab showing the worktree at `path` — this one or
-     *  another — waits for an answer to one of its prompts (#510). */
+    /** Remove the linked worktree at `path` (#510), as listed in `listed` —
+     *  the main worktree first, git run there. Settles once it is done with:
+     *  removed, or not, which was said. */
+    remove(path: string, listed: readonly WorktreeEntry[]): Promise<void>;
+    /** Whether the Tab showing the worktree at `path`, or a folder in it —
+     *  this one or another — waits for an answer to one of its prompts
+     *  (#510, `tabAskingOn`). */
     asking(path: string): boolean;
     /** Add a worktree (#509, core's `WorktreeCommands.addNamed`): on
      *  `branch`, as the Branches view lists it — core tells a local branch
@@ -377,30 +379,19 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     );
   };
 
-  /** Why the worktree `entry`, listed `at` in `listed`, cannot be removed
-   *  now, or null when it can (#510): the main worktree; a locked one, git
-   *  refusing it; one whose Tab waits for an answer, which closing or
-   *  switching that Tab would drop; the Tab's own when there is no main
-   *  working tree to go back to, or when another Tab shows it — a working
-   *  tree is in one Tab at a time, so this one could not go back to it. */
+  /** Why the worktree listed `at` in `listed` cannot be removed now, said,
+   *  or null when it can (#510): by the rule the remover refuses by too
+   *  (`cannotRemove`, #620). */
   const removeRefused = (
     listed: readonly WorktreeEntry[],
     at: number,
     current: string | null
   ): string | null => {
-    const entry = listed[at];
-    if (at === 0) return l10n.t("desktop.worktree.cannotRemove.main");
-    if (entry.locked) return l10n.t("desktop.worktree.cannotRemove.locked");
-    if (deps.worktrees?.asking(entry.path) === true) {
-      return l10n.t("desktop.worktree.cannotRemove.asking");
-    }
-    if (entry.path === current && (listed[0]?.bare ?? true)) {
-      return l10n.t("desktop.worktree.cannotRemove.noMain");
-    }
-    if (entry.path === current && deps.worktrees?.shownElsewhere(listed[0].path) === true) {
-      return l10n.t("desktop.worktree.cannotRemove.mainElsewhere");
-    }
-    return null;
+    const why = cannotRemove(listed, at, current, {
+      asking: (path) => deps.worktrees?.asking(path) === true,
+      shownElsewhere: (path) => deps.worktrees?.shownElsewhere(path) === true
+    });
+    return why === null ? null : cannotRemoveMessage(l10n, why);
   };
 
   /** A worktree's row: "current" — or, another Tab showing it, "open in
@@ -790,7 +781,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       const listed = worktrees;
       if (view === null || listed === null) return;
       if (removeRefused(listed, listed.indexOf(entry), currentPath(listed)) !== null) return;
-      await view.remove(entry.path, listed[0].path);
+      await view.remove(entry.path, listed);
     }
   };
 

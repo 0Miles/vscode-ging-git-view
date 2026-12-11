@@ -4,7 +4,11 @@ import * as fs from "node:fs";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
-import { identifyRepository, storedWorktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import {
+  identifyRepository,
+  loadWorktrees,
+  storedWorktreeUnusable
+} from "@ging/core/extension/repoWorktrees";
 import { createWorktreeRemoval } from "@ging/core/extension/worktreeRemoval";
 import { ExtensionState } from "@ging/core/extensionState";
 import type { Prompts } from "@ging/core/host/ports";
@@ -12,7 +16,9 @@ import { TabStates } from "@ging/core/tabStates";
 import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
 import { createTabWindow, isRepoTab, type TabRepoIdentity } from "@ging/desktop/tabWindow";
+import { tabAskingOn } from "@ging/desktop/worktreeRemovable";
 import { createWorktreeRemover } from "@ging/desktop/worktreeRemoval";
+import type { WorktreeEntry } from "@ging/shared/backend/types";
 
 import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
@@ -43,10 +49,19 @@ type FakePage = {
 /** Does nothing. */
 const nothing = () => {};
 
+/** Whether a Tab's page waits for an answer, as a test set it. */
+const asks = (tab: { content: { page: FakePage } }) => tab.content.page.asking;
+
 const gitIdentity = async (folder: string): Promise<TabRepoIdentity | null> => {
   const identity = await identifyRepository(folder, "git");
   return identity === null ? null : { key: identity.key, main: identity.main };
 };
+
+const listingClients = createRepoGitClients({ gitPath: () => "git" });
+
+/** The worktrees git lists for `main`, as a Worktrees view lists them. */
+const listing = (main: string): Promise<WorktreeEntry[]> =>
+  loadWorktrees(listingClients.gitClientFor(main));
 
 /** The worktree paths git lists for `main`. */
 function worktreePaths(main: string): string[] {
@@ -58,12 +73,17 @@ function worktreePaths(main: string): string[] {
     .map((line) => line.slice("worktree ".length).trim());
 }
 
-function setUp() {
+/** The Tabs and a repository with a linked worktree `linked`; `main` its
+ *  main worktree, or — `bare` — the folder of a bare repository, which has
+ *  no main working tree. */
+function setUp({ bare = false }: { bare?: boolean } = {}) {
   const userData = makeTempDir("ging-worktree-removal-");
-  const main = toRepoPath(makeRepo());
+  const made = toRepoPath(makeRepo());
+  const main = bare ? `${made}-bare.git` : made;
+  if (bare) git(["clone", "--bare", "--template=", made, main], made);
   const linked = `${main}-linked`;
   git(["worktree", "add", linked, "-b", "linked"], main);
-  onTestFinished(() => [userData, linked, main].forEach(rmrf));
+  onTestFinished(() => [userData, linked, main, made].forEach(rmrf));
 
   const storage = openDesktopStorage(userData);
   const repoSource = createDesktopRepoSource(new ExtensionState(storage), { gitPath: () => "git" });
@@ -218,7 +238,7 @@ describe("removing a worktree from a repository's Tab", () => {
     const tab = await window.openRepo(linked);
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("removed");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("removed");
 
     expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
     expect(worktreePaths(main)).toEqual([main]);
@@ -242,7 +262,7 @@ describe("removing a worktree from a repository's Tab", () => {
     await window.openStandalone(linked, main);
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("removed");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("removed");
 
     expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
     expect(worktreePaths(main)).toEqual([main]);
@@ -268,7 +288,7 @@ describe("removing a worktree from a repository's Tab", () => {
     onAsk(() => git(["worktree", "lock", linked], main));
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("failed");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("failed");
     // Opened again in turn, as the Tabs' opens are: there once they have
     // settled. Nothing here opens it but the removal (#620).
     await window.settled();
@@ -292,7 +312,7 @@ describe("removing a worktree from a repository's Tab", () => {
     onAsk(() => git(["worktree", "lock", linked], main));
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("failed");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("failed");
 
     expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
     expect(asked.at(-1)).toMatchObject({ page: main, kind: "showError" });
@@ -306,14 +326,15 @@ describe("removing a worktree from a repository's Tab", () => {
     onTestFinished(() => [otherLinked, other].forEach(rmrf));
     const tab = await window.openRepo(main);
     const otherTab = await window.openRepo(other);
+    const otherListed = await listing(other);
     /** What the other Tab's removal came to, asked while the first asks. */
     let second: Promise<unknown> = Promise.resolve();
     onAsk(() => {
-      second = remover.remove(otherTab.id, otherLinked, other, signal());
+      second = remover.remove(otherTab.id, otherLinked, otherListed, signal());
     });
 
     // The first is dismissed once the other Tab has asked.
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("cancelled");
 
     expect(await second).toBe("busy");
     expect(asked).toEqual([
@@ -323,13 +344,29 @@ describe("removing a worktree from a repository's Tab", () => {
     expect(worktreePaths(other)).toEqual([other, otherLinked]);
   });
 
+  it("removes nothing, saying why in the Tab that asked, when a bare repository's Tab asks to remove its own worktree: there is no main working tree to go back to (#620)", async () => {
+    const { main, linked, window, remover, asked, shown, answer } = setUp({ bare: true });
+    const tab = await window.openRepo(linked);
+    answer("worktree.remove.action");
+
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBeNull();
+
+    expect(asked).toEqual([
+      { page: linked, kind: "showError", message: "desktop.worktree.cannotRemove.noMain" }
+    ]);
+    // Not switched to the bare repository's folder.
+    expect(shown()).toEqual([{ shows: linked, focused: true, standalone: false }]);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+    expect(fs.existsSync(linked)).toBe(true);
+  });
+
   it("removes nothing, saying why in the Tab that asked, while the main worktree it would go back to is open in another Tab", async () => {
     const { main, linked, window, remover, asked, shown } = setUp();
     const tab = await window.openRepo(linked);
     await window.openStandalone(main, main);
     window.tabs.focus(tab.id);
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBeNull();
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBeNull();
 
     expect(asked).toEqual([
       {
@@ -352,7 +389,7 @@ describe("removing a worktree from a repository's Tab", () => {
     onAsk(() => void window.openStandalone(main, main, { background: true }));
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("cancelled");
 
     expect(asked.map(({ kind, message }) => [kind, message])).toEqual([
       ["choose", `worktree.remove.confirm|${linked}`],
@@ -372,7 +409,7 @@ describe("removing a worktree from a repository's Tab", () => {
     pages.at(-1)!.throwsOnDispose = true;
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("removed");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("removed");
     expect(watchedWhenGitRan).toEqual([false]);
 
     git(["worktree", "add", linked, "linked"], main);
@@ -380,7 +417,7 @@ describe("removing a worktree from a repository's Tab", () => {
     pages.at(-1)!.throwsOnDispose = true;
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("removed");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("removed");
     expect(watchedWhenGitRan).toEqual([false, false]);
     expect(worktreePaths(main)).toEqual([main]);
     expect(logged.filter((line) => line.includes("a part of it failed"))).toHaveLength(2);
@@ -392,10 +429,52 @@ describe("removing a worktree from a repository's Tab", () => {
     await window.openStandalone(linked, main);
     pages.at(-1)!.asking = true;
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBeNull();
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBeNull();
 
     expect(asked).toEqual([]);
     expect(window.tabs.list()).toHaveLength(2);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  it("tells a Tab on the worktree waits for an answer as the remover refuses by, however the worktree is spelled (#620)", async () => {
+    const { main, linked, window, remover, asked, pages, shown } = setUp();
+    const link = `${linked}-link`;
+    fs.symlinkSync(linked, link);
+    onTestFinished(() => fs.unlinkSync(link));
+    const tab = await window.openRepo(main);
+    // Opened through the link: the Tab spells it so, git does not.
+    await window.openStandalone(link, main);
+    const holder = pages.at(-1)!;
+    window.tabs.focus(tab.id);
+    expect(shown().map(({ shows }) => shows)).toEqual([main, link]);
+
+    expect([linked, link].map((spelled) => tabAskingOn(window, spelled, asks))).toEqual([
+      undefined,
+      undefined
+    ]);
+    holder.asking = true;
+    expect(
+      [linked, link].map((spelled) => tabAskingOn(window, spelled, asks)?.content.page)
+    ).toEqual([holder, holder]);
+
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBeNull();
+    expect(asked).toEqual([]);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  it("tells a Tab on a repository nested in the worktree waits for an answer as the remover refuses by (#620)", async () => {
+    const { main, linked, window, remover, asked, pages } = setUp();
+    const nested = `${linked}/nested`;
+    fs.mkdirSync(nested);
+    git(["init", "--template=", "-b", "main"], nested);
+    const tab = await window.openRepo(main);
+    await window.openRepo(nested);
+    pages.at(-1)!.asking = true;
+    window.tabs.focus(tab.id);
+
+    expect(tabAskingOn(window, linked, asks)?.content.worktree).toBe(nested);
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBeNull();
+    expect(asked).toEqual([]);
     expect(worktreePaths(main)).toEqual([main, linked]);
   });
 
@@ -413,7 +492,7 @@ describe("removing a worktree from a repository's Tab", () => {
     answer("worktree.remove.action");
     answerLeave(false);
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("cancelled");
 
     expect(leaveAsked).toEqual([{ shows: linked, to: null }]);
     expect(shown()).toEqual([
@@ -434,7 +513,7 @@ describe("removing a worktree from a repository's Tab", () => {
     answer("worktree.remove.action");
     answerLeave(true);
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("removed");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("removed");
 
     expect(leaveAsked).toEqual([{ shows: linked, to: null }]);
     expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
@@ -452,7 +531,7 @@ describe("removing a worktree from a repository's Tab", () => {
     });
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("cancelled");
 
     expect(leaveAsked).toEqual([]);
     expect(holder.disposed).toBe(false);
@@ -479,7 +558,7 @@ describe("removing a worktree from a repository's Tab", () => {
     });
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("cancelled");
     await opening;
 
     expect(asked.map(({ page, kind, message }) => [page, kind, message])).toEqual([
@@ -515,7 +594,7 @@ describe("removing a worktree from a repository's Tab", () => {
     window.tabs.focus(tab.id);
     answer("worktree.remove.action", "worktree.remove.forceAction");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("removed");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("removed");
 
     expect(asked.map(({ message, detail }) => [message, detail])).toEqual([
       [
@@ -547,7 +626,7 @@ describe("removing a worktree from a repository's Tab", () => {
     });
     answer("worktree.remove.action", "worktree.remove.forceAction");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("failed");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("failed");
     // In turn after the open again: nothing to switch, the Tab on main already.
     expect(await window.switchWorktree(tab.id, main)).toBe("shown");
 
@@ -564,7 +643,7 @@ describe("removing a worktree from a repository's Tab", () => {
     onAsk(() => void window.openStandalone(linked, main, { background: true }));
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("cancelled");
 
     expect(asked).toEqual([
       {
@@ -602,7 +681,7 @@ describe("removing a worktree from a repository's Tab", () => {
     });
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("cancelled");
     await window.settled();
 
     expect(leaveAsked).toEqual([{ shows: linked, to: null }]);
@@ -634,7 +713,7 @@ describe("removing a worktree from a repository's Tab", () => {
     const tab = await window.openRepo(inner);
     answer("worktree.remove.action", "worktree.remove.forceAction");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("removed");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("removed");
 
     expect(asked[0]).toMatchObject({
       page: inner,
@@ -660,7 +739,7 @@ describe("removing a worktree from a repository's Tab", () => {
     });
     answer("worktree.remove.action");
 
-    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("cancelled");
     await window.settled();
 
     expect(asked.map(({ page, kind, message }) => [page, kind, message])).toEqual([

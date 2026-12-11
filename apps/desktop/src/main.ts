@@ -114,6 +114,7 @@ import {
 import { launchTerminal, terminalLaunches } from "./terminal";
 import { type Theme, themeFor } from "./theme";
 import { readThemeChoice, writeThemeChoice } from "./themeChoice";
+import { tabAskingOn } from "./worktreeRemovable";
 import { createWorktreeRemover } from "./worktreeRemoval";
 
 /**
@@ -324,6 +325,10 @@ function cannotOpenNotice({ l10n }: Pick<SharedServices, "l10n">, repo: string):
     detail: l10n.t("desktop.cannotOpenRepo", repo)
   };
 }
+
+/** Whether a prompt of `tab`'s waits for an answer: what the Worktrees view
+ *  and the remover ask of each Tab on a worktree (`tabAskingOn`, #620). */
+const tabAsks = (tab: { content: { page: { asking: boolean } } }) => tab.content.page.asking;
 
 const thisLaunch: LaunchCommandLine = { argv: process.argv, workingDirectory: process.cwd() };
 const runtime: LaunchRuntime = { defaultApp: process.defaultApp === true };
@@ -964,7 +969,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         logger
       }),
       promptsOf: (tab) => tab.content.page.prompts,
-      asking: (tab) => tab.content.page.asking,
+      asking: tabAsks,
       refresh: (tab) => tab.content.page.instance?.refresh(),
       reveal: (folder) => host.os.showItemInFolder(path.normalize(folder)),
       l10n: host.l10n,
@@ -1071,17 +1076,13 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
               openInNewTab,
               shownElsewhere,
               // Removed from the Tab whose view this is (#510).
-              remove: async (worktree, main, signal) => {
+              remove: async (worktree, listed, signal) => {
                 const tab = tabOf(view.webContents);
-                if (tab !== null) await worktreeRemover.remove(tab.id, worktree, main, signal);
+                if (tab !== null) await worktreeRemover.remove(tab.id, worktree, listed, signal);
               },
-              asking: (worktree) => {
-                const shown = tabWindow?.resolve(worktree) ?? worktree;
-                return tabList().some(
-                  (tab) =>
-                    isRepoTab(tab) && tab.content.worktree === shown && tab.content.page.asking
-                );
-              }
+              // As the remover asks it (#620).
+              asking: (worktree) =>
+                tabWindow !== null && tabAskingOn(tabWindow, worktree, tabAsks) !== undefined
             },
         channel,
         prompts,
