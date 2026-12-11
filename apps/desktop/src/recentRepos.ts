@@ -90,15 +90,16 @@ function pathList(value: unknown): string[] | null {
 }
 
 /** Take `repo` off `recent` as the Welcome page's Forget asks — unless a
- *  Tab is on it (`held`, `TabWindow.holds`): the Tab's graph is shown its
- *  repository from the known set (graphInstance.ts). */
-export function forgetUnlessHeld(
+ *  Tab is on it (`held`, `TabWindow.holds`, which waits for the Tabs being
+ *  brought back): the Tab's graph is shown its repository from the known
+ *  set (graphInstance.ts). */
+export async function forgetUnlessHeld(
   recent: Pick<RecentRepos, "forget">,
   repo: string,
-  held: (repo: string) => boolean,
+  held: (repo: string) => Promise<boolean>,
   logger: Pick<HostLogger, "log">
-): void {
-  if (held(repo)) {
+): Promise<void> {
+  if (await held(repo)) {
     logger.log(`recent: ${repo} is open in a Tab, kept on the list`);
     return;
   }

@@ -32,7 +32,7 @@ import { getNonce } from "@ging/core/backend/utils/nonce";
 import { createRepoCloneCommand } from "@ging/core/extension/repoCloneCommand";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { createRepoInitCommand } from "@ging/core/extension/repoInitCommand";
-import { identifyRepository, worktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import { identifyRepository, storedWorktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import type { WebviewChannel } from "@ging/core/extension/webviewBridge";
 import { createWorktreeRemoval } from "@ging/core/extension/worktreeRemoval";
 import type { ExtensionState } from "@ging/core/extensionState";
@@ -702,10 +702,14 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       (e: unknown) => logger.logError(`tabs: opening ${repo} failed: ${String(e)}`)
     );
 
-  /** Take `repo` off the recent list — unless a Tab is on it. */
+  /** Take `repo` off the recent list — unless a Tab is on it, once the
+   *  Tabs being opened or brought back are (#607). */
   const forgetRecent = (repo: string) => {
     if (recent === null) return;
-    forgetUnlessHeld(recent, repo, (held) => tabWindow?.holds(held) ?? false, logger);
+    const held = tabWindow?.holds ?? (async () => false);
+    void forgetUnlessHeld(recent, repo, held, logger).catch((e: unknown) =>
+      logger.logError(`recent: forgetting ${repo} failed: ${String(e)}`)
+    );
   };
 
   /** What the window's own page posted: the strip's requests. */
@@ -1313,8 +1317,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         return identity === null ? null : { key: identity.key, main: identity.main };
       },
       // Whether a stored worktree is one to show when the Tabs come back (#607).
-      worktreeUnusable: (entry, repository) =>
-        worktreeUnusable(entry, repository, desktopGitPath()),
+      storedWorktreeUnusable: (entry, repository) =>
+        storedWorktreeUnusable(entry, repository, desktopGitPath()),
       makeView: () => {
         const view = new WebContentsView({ webPreferences: WEB_PREFERENCES });
         view.setBackgroundColor(currentTheme().background);
