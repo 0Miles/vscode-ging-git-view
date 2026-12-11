@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createWorktreeRemoval,
   findDirectoryLinks,
+  type LinkScanFs,
   nodeWorktreeDisk,
   type WorktreeRemovalDisk,
   type WorktreeRemovalRequest
@@ -186,6 +187,108 @@ describe("findDirectoryLinks", () => {
     gone.abort(new Error("page closed"));
 
     await expect(findDirectoryLinks(root, gone.signal)).rejects.toThrow("page closed");
+  });
+
+  it("stops at once when the page that asked is gone, though a folder's read never returns (#618)", async () => {
+    const root = path.join(path.sep, "scan");
+    const count = { reads: 0 };
+    const scanFs: LinkScanFs = {
+      readdir: async (dir) => {
+        count.reads++;
+        // `hang` is on a mount that answers nothing; the others take a while.
+        if (path.basename(dir) === "hang") return new Promise(() => {});
+        if (dir !== root) await new Promise((resolve) => setTimeout(resolve, 20));
+        return (dir === root ? ["hang", "f1", "f2"] : ["g"]).map((name) => ({
+          name,
+          isDirectory: () => true,
+          isSymbolicLink: () => false
+        }));
+      },
+      lstat: async () => ({ isDirectory: () => true, isSymbolicLink: () => false }),
+      stat: async () => ({ isDirectory: () => true }),
+      readlink: async () => "/elsewhere"
+    };
+    const gone = new AbortController();
+    setTimeout(() => gone.abort(new Error("page closed")), 5);
+
+    const settled = await Promise.race([
+      findDirectoryLinks(root, gone.signal, scanFs).then(
+        () => "resolved",
+        (e: unknown) => `rejected: ${(e as Error).message}`
+      ),
+      new Promise((resolve) => setTimeout(() => resolve("still pending"), 500))
+    ]);
+    const readsAtAbort = count.reads;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(settled).toBe("rejected: page closed");
+    // The root and its three folders, read before it was gone; none after.
+    expect(readsAtAbort).toBe(4);
+    expect(count.reads).toBe(4);
+  });
+
+  it("reads no folder once it fails, and settles only once none is read, so a scan after it runs alone (#618)", async () => {
+    // A tree on no disk: `bad` holds a link whose target cannot be read; each
+    // `a` folder is read a while later, and holds folders of its own.
+    const root = path.join(path.sep, "scan");
+    const tree = new Map<string, string[] | "link">([
+      [root, ["bad", "a1", "a2", "a3", "a4"]],
+      [path.join(root, "bad"), ["link"]],
+      [path.join(root, "bad", "link"), "link"]
+    ]);
+    for (const a of ["a1", "a2", "a3", "a4"]) {
+      tree.set(path.join(root, a), ["c1", "c2"]);
+      tree.set(path.join(root, a, "c1"), []);
+      tree.set(path.join(root, a, "c2"), []);
+    }
+    const isLink = (entry: string) => tree.get(entry) === "link";
+    /** A scan's disk: how many folders it read, and reads now. */
+    const disk = (readlink: (link: string) => Promise<string>) => {
+      const count = { reads: 0, reading: 0 };
+      const scanFs: LinkScanFs = {
+        readdir: async (dir) => {
+          count.reads++;
+          count.reading++;
+          if (path.basename(dir).startsWith("a")) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+          count.reading--;
+          const names = tree.get(dir);
+          if (!Array.isArray(names)) throw new Error(`no folder ${dir}`);
+          return names.map((name) => ({
+            name,
+            isDirectory: () => !isLink(path.join(dir, name)),
+            isSymbolicLink: () => isLink(path.join(dir, name))
+          }));
+        },
+        lstat: async (entry) => ({
+          isDirectory: () => !isLink(entry),
+          isSymbolicLink: () => isLink(entry)
+        }),
+        stat: async () => ({ isDirectory: () => true }),
+        readlink
+      };
+      return { count, scanFs };
+    };
+    const first = disk(() => Promise.reject(new Error("cannot read link")));
+    let atReject = { reads: -1, reading: -1 };
+
+    await expect(
+      findDirectoryLinks(root, new AbortController().signal, first.scanFs).catch((e: unknown) => {
+        atReject = { ...first.count };
+        throw e;
+      })
+    ).rejects.toThrow("cannot read link");
+    // Tried again at once: the first reads nothing meanwhile, nor after.
+    const retry = disk(async () => "/elsewhere");
+    const links = await findDirectoryLinks(root, new AbortController().signal, retry.scanFs);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(atReject.reading).toBe(0);
+    expect(first.count).toEqual({ reads: atReject.reads, reading: 0 });
+    // The retry read every folder: the root, `bad`, four `a`s and theirs.
+    expect(retry.count.reads).toBe(14);
+    expect(links).toEqual([{ path: path.join(root, "bad", "link"), target: "/elsewhere" }]);
   });
 });
 
@@ -630,6 +733,43 @@ describe("remove", () => {
     expect(h.questions()).toEqual([]);
     expect(h.errors()).toEqual([]);
     expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  it("says another removal is under way where the second was asked, starting nothing (#618)", async () => {
+    const { main, linked } = repoWithWorktree();
+    const scan: { resolve: (links: []) => void } = { resolve: () => {} };
+    const scanning = new Promise<[]>((resolve) => {
+      scan.resolve = resolve;
+    });
+    const h = harness(main, { findLinks: () => scanning });
+    h.answer(undefined);
+
+    const first = h.removal.remove(h.request(linked));
+    const second = await h.removal.remove(h.request(linked));
+    scan.resolve([]);
+    await first;
+
+    expect(second).toBe("busy");
+    expect(h.errors()).toEqual([["worktree.remove.busy"]]);
+    expect(h.questions()).toHaveLength(1);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  it("says it could not remove a worktree whose folder was deleted while the user was asked, git unable to look in it (#618)", async () => {
+    const { main, linked } = repoWithWorktree();
+    const kept = sentinel();
+    linkFolder(kept, path.join(linked, "node_modules"));
+    ignore(main, "node_modules");
+    // Deleted from outside once asked: no git client is made for it.
+    const h = harness(main, {}, () => fs.rmSync(linked, { recursive: true, force: true }));
+    h.answer("worktree.remove.action");
+
+    const outcome = await h.removal.remove(h.request(linked));
+
+    expect(outcome).toBe("failed");
+    expect(h.errors()).toEqual([[expect.stringMatching(`^worktree.remove.failed\\|${linked}`)]]);
+    expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+    expect(h.removal.busy()).toBe(false);
   });
 
   it("starts no second removal while one scans", async () => {

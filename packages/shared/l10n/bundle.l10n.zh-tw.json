@@ -732,6 +732,7 @@
   "worktree.remove.forceDetail": "仍要移除的話，它們會被刪除。",
   "worktree.remove.forceAction": "仍要移除",
   "worktree.remove.failed": "無法移除 worktree {0}",
+  "worktree.remove.busy": "另一個 worktree 正在移除，等它完成再試一次。",
   "worktree.remove.unlinkNeedsForce": "無法移除 worktree {0}：GING 拆掉它裡面的 symlink 後，Git 要求強制移除，因為其間它裡面有其他變更",
   "worktree.remove.notRelinked": "這些連結無法重建：",
   "worktree.remove.folderLeft": "worktree {0} 已移除，但它的資料夾無法刪除，可能有程式正在使用它(例如終端機)。",
