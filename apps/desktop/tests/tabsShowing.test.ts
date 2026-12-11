@@ -79,7 +79,7 @@ describe("which Tab shows a worktree (#613)", () => {
 
     await showing.learn([real]);
 
-    expect(showing.asking(real, (t) => t.content.page.asking)).toBe(true);
+    expect(showing.asking(real, (t) => (t as unknown as FakeTab).content.page.asking)).toBe(true);
     expect(showing.asking(real, () => false)).toBe(false);
   });
 });
