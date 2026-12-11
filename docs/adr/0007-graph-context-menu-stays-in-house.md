@@ -36,3 +36,15 @@ status: accepted
 - **cherry-pick 與 rebase 是手繪的。** Octicons 和 Codicons 都沒有這兩個圖示,而它們是核心 git 操作。手繪的兩個沿用 Octicons 的 git 語彙(垂直線是分支、實心圓是 commit),所以看起來像那一家的成員。新增同類圖示時請照這個語彙走,不要混入別套的筆法。
 - **stash 的 apply 與 pop 沒有圖示。** 兩者的差別只在「是否保留 stash」,那不是圖形性質;給它們同一個圖示會誤導,而誤導比留白更糟。這是 `icon?` 刻意可省的原因,不是漏標。
 - **[ADR-0005](0005-menu-labels-lead-with-the-action.md) 仍然有效。** 那條規則(中文選單文案第一個 token 必須是動作)是為了讓眼睛沿左邊界掃視。圖示加在文字**前面**,看似取代了那個錨點——但沒有圖示的項目(檢查冗餘、開啟原始檔控制檢視、stash apply/pop)仍然只能靠文字掃。而且有無圖示的項目文字都從同一個 x 開始,左邊界照樣對齊。不要因為「現在有圖示了」就把文案改回自然語序。
+
+## 補記(2026-12-11,#642)
+
+**圖形裡有一個圖示是 Codicons:分支標籤上的 `worktree`。** 本地分支被別的 worktree checkout 時,它在圖形分支標籤開頭的 branch 圖示換成 Codicons 的 `worktree`([gitGraphView.ts](../../packages/webview/src/gitGraphView.ts) 的 `otherWorktreeOf` 那段,#508);path data 原樣取自 `@vscode/codicons` 的 `src/icons/worktree.svg`,放在 [icons.ts](../../packages/webview/src/utils/icons.ts) 的 `CODICON` 表。它是 CC-BY-4.0,LICENSE 的 Third-party notices 已有 Codicons 一段列出它。
+
+這一處例外的理由,和正文否決 Codicons 的理由不衝突:
+
+- **Octicons 沒有 worktree 的圖示。** 正文選 Octicons 是因為它在 git 領域的覆蓋率最好,但這一個它沒有;要嘛手繪,要嘛借別家。
+- **這個標示的意義就是「VS Code 那個 worktree 圖示」。** VS Code 的 Source Control Repositories 清單用 codicon `worktree` 標 worktree,Worktrees 側檢視(#506)與兩個 host 的 Branches 段也用同一個;圖形若手繪一個長得不一樣的,同一件事在相鄰兩處就有兩個圖示。
+- **交付形式沒變。** 它和 Octicons 一樣是內嵌 SVG,沒有 bundle codicon 字型,也沒有在 CSP 開 `font-src`——正文那條「不引入第二套機制」仍然成立。代價只剩授權:多一段 CC-BY-4.0 的標註。
+
+**其他圖示仍照正文用 Octicons。** 這不是「Codicons 也可以用」的先例:只有在 Octicons 沒有對應圖示、而 VS Code 本身已經用某個 codicon 畫同一件事時,才比照這一處借用,並把它加進 `CODICON` 表與 LICENSE 的 Codicons 清單。Octicons 有的圖示,不要因為 Codicons 那一版比較像 VS Code 就換掉。
