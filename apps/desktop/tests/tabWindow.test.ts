@@ -8,6 +8,7 @@ import { ExtensionState } from "@ging/core/extensionState";
 import { TabStates } from "@ging/core/tabStates";
 import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
+import { createRecentRepos, forgetUnlessHeld } from "@ging/desktop/recentRepos";
 import {
   createTabWindow,
   isRepoTab,
@@ -1861,6 +1862,82 @@ describe("a Tab changed all or nothing", () => {
     expect([tab.content.standalone, standalone.content.standalone]).toEqual([false, true]);
     expect([back.content.standalone, backStandalone.content.standalone]).toEqual([false, true]);
     expect([back.content.repository, backStandalone.content.repository]).toEqual([main, main]);
+  });
+});
+
+// #607: what the Welcome page's Forget leaves on the recent list — the
+// repository of a Tab open, or of one a restore is bringing back.
+describe("forgetting a repository a Tab is on", () => {
+  it("keeps one a Tab is being brought back on while git is asked, and shows its graph after", async () => {
+    /** Git's answers, held from `hold` until `answer`. */
+    let holding = false;
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    let asked!: () => void;
+    const askedOnce = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const { folder, session } = setUp(async (target) => {
+      if (holding) {
+        asked();
+        await answered;
+      }
+      return folderIdentity(target);
+    });
+    const repo = folder();
+    const first = session();
+    await first.window.openRepo(repo);
+    const firstRecent = createRecentRepos({
+      store: first.storage.workspace,
+      repoSource: first.repoSource
+    });
+    firstRecent.opened(repo);
+    firstRecent.dispose();
+    await first.storage.flush();
+
+    holding = true;
+    const second = session();
+    const recent = createRecentRepos({
+      store: second.storage.workspace,
+      repoSource: second.repoSource
+    });
+    onTestFinished(() => recent.dispose());
+    const restoring = second.window.restore();
+    await askedOnce;
+
+    // Forget, from a Welcome page, while the Tab waits on git.
+    forgetUnlessHeld(recent, repo, second.window.holds, {
+      log: (line) => second.logged.push(line)
+    });
+
+    expect(Object.keys(second.repoSource.getRepos())).toContain(repo);
+    expect(recent.list().map((entry) => entry.path)).toEqual([repo]);
+    expect(second.logged).toContain(`recent: ${repo} is open in a Tab, kept on the list`);
+    answer();
+    await restoring;
+    expect(second.shown()).toEqual([{ repo, page: "graph", focused: true }]);
+  });
+
+  it("keeps one a Tab is open on, and forgets one no Tab is on", async () => {
+    const { folder, session } = setUp();
+    const [open, closed] = [folder(), folder()];
+    const { window, repoSource, storage, logged } = session();
+    await window.openRepo(open);
+    repoSource.addRepo(closed);
+    const recent = createRecentRepos({ store: storage.workspace, repoSource });
+    onTestFinished(() => recent.dispose());
+    recent.opened(closed);
+    recent.opened(open);
+    const logger = { log: (line: string) => logged.push(line) };
+
+    forgetUnlessHeld(recent, open, window.holds, logger);
+    forgetUnlessHeld(recent, closed, window.holds, logger);
+
+    expect(recent.list().map((entry) => entry.path)).toEqual([open]);
+    expect(Object.keys(repoSource.getRepos())).toEqual([open]);
+    expect(logged).toContain(`recent: forgetting ${closed}`);
   });
 });
 

@@ -237,8 +237,9 @@ export type TabWindow<V, P extends TabPageLike, W extends TabPageLike = P> = {
    *  (#619): the Tabs as they leave them, nothing changed of its own. */
   settled(): Promise<void>;
   /** Whether a repository's Tab — standalone or not — is on `repository`,
-   *  as the recent list names it (`RepoTabContent.repository`): what the
-   *  Welcome page's Forget leaves on the list (#607). */
+   *  as the recent list names it (`RepoTabContent.repository`), or a restore
+   *  under way is bringing one back on it: what the Welcome page's Forget
+   *  leaves on the list (#607). */
   holds(repository: string): boolean;
   /** Bring back the Tabs the app was left with, in their order, the one in
    *  front again in front: each on its current worktree, or — that one not
@@ -853,8 +854,12 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
 
   const settled = () => inTurn(async () => {});
 
+  /** The repositories of the stored Tabs a restore under way is bringing
+   *  back, as stored, while git is asked of them (#607). */
+  let restoring: ReadonlySet<string> = new Set();
+
   const holds = (repository: string) =>
-    repoTabs().some((tab) => tab.content.repository === repository);
+    restoring.has(repository) || repoTabs().some((tab) => tab.content.repository === repository);
 
   /** What a stored Tab shows now: its worktree, or — a repository's Tab —
    *  its repository's main worktree when the worktree's folder is not there
@@ -996,6 +1001,12 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     inTurn(async () => {
       try {
         const { tabs: states, active } = tabStates.restore();
+        restoring = new Set(
+          states.flatMap((state) => {
+            const repository = tabStates.repositoryOf(state) ?? state.getPersistedRepoPath();
+            return repository === null ? [] : [repository];
+          })
+        );
         // Every Tab asked about at once: git for each, not one after another.
         const planned = await Promise.all(
           states.map(async (state): Promise<Restoring | null> => {
@@ -1065,6 +1076,9 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
           keepStored = false;
         }
         throw e;
+      } finally {
+        // Each in a Tab now, or not coming back.
+        restoring = new Set();
       }
       // Nothing to bring back: the Welcome page, in a new tab of its own.
       byStep(() => tabs.ensureOne());
