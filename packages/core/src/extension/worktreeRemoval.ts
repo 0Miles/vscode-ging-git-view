@@ -42,13 +42,30 @@ export type WorktreeRemovalDisk = {
 /** How many folders a scan reads at once. */
 const SCAN_WIDTH = 16;
 
+/** What a scan reads of the disk: a seam the tests take. */
+export type LinkScanFs = {
+  /** The entries of `dir`, each typed. */
+  readdir(dir: string): Promise<Pick<fs.Dirent, "name" | "isDirectory" | "isSymbolicLink">[]>;
+  lstat(entry: string): Promise<Pick<fs.Stats, "isDirectory" | "isSymbolicLink">>;
+  stat(entry: string): Promise<Pick<fs.Stats, "isDirectory">>;
+  readlink(link: string): Promise<string>;
+};
+
+/** The disk as it is, for a scan. */
+const nodeScanFs: LinkScanFs = {
+  readdir: (dir) => fs.promises.readdir(dir, { withFileTypes: true }),
+  lstat: (entry) => fs.promises.lstat(entry),
+  stat: (entry) => fs.promises.stat(entry),
+  readlink: (link) => fs.promises.readlink(link)
+};
+
 /** Whether `entry` is a link to a folder: by `lstat`, not by how the folder
  *  listing typed it — a platform may type a junction as a folder. */
-async function linkToFolder(entry: string): Promise<"link" | "folder" | null> {
-  const stat = await fs.promises.lstat(entry).catch(() => null);
+async function linkToFolder(scanFs: LinkScanFs, entry: string): Promise<"link" | "folder" | null> {
+  const stat = await scanFs.lstat(entry).catch(() => null);
   if (stat === null) return null;
   if (stat.isSymbolicLink()) {
-    const to = await fs.promises.stat(entry).catch(() => null);
+    const to = await scanFs.stat(entry).catch(() => null);
     return to?.isDirectory() === true ? "link" : null;
   }
   return stat.isDirectory() ? "folder" : null;
@@ -58,19 +75,27 @@ async function linkToFolder(entry: string): Promise<"link" | "folder" | null> {
  * Every link to a folder under `root` — a junction or a symlink to a folder —
  * however deep, in ignored folders too, none of them followed. A folder that
  * cannot be read is passed over: git cannot go into it either. `root` not
- * there has none. Rejects with the signal's reason once `signal` aborts.
+ * there has none. Rejects with the signal's reason once `signal` aborts, or
+ * with what failed — a link whose target cannot be read; either way no folder
+ * is read from then on, and it settles only once none is being read, so a
+ * scan started after it never runs alongside it.
  */
 export async function findDirectoryLinks(
   root: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  scanFs: LinkScanFs = nodeScanFs
 ): Promise<WorktreeLink[]> {
   const found: WorktreeLink[] = [];
   const pending: string[] = [root];
   let reading = 0;
+  /** Why the scan stopped: no folder is read once it is set. */
+  let stopped: { reason: unknown } | null = null;
   await new Promise<void>((resolve, reject) => {
     const next = () => {
-      if (signal.aborted) {
-        reject(signal.reason);
+      if (stopped === null && signal.aborted) stopped = { reason: signal.reason };
+      if (stopped !== null) {
+        // Rejected once the folders being read are: nothing reads on after.
+        if (reading === 0) reject(stopped.reason);
         return;
       }
       while (reading < SCAN_WIDTH && pending.length > 0) {
@@ -81,30 +106,38 @@ export async function findDirectoryLinks(
             reading--;
             next();
           },
-          (e: unknown) => reject(e)
+          (e: unknown) => {
+            reading--;
+            stopped ??= { reason: e };
+            next();
+          }
         );
       }
       if (reading === 0 && pending.length === 0) resolve();
     };
     const readOne = async (dir: string) => {
-      let entries: fs.Dirent[];
+      let entries: Awaited<ReturnType<LinkScanFs["readdir"]>>;
       try {
-        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+        entries = await scanFs.readdir(dir);
       } catch {
         return;
       }
-      await Promise.all(
+      // Every entry looked at before it settles, one failing or not: none is
+      // still being read once it has.
+      const looked = await Promise.allSettled(
         entries
           .filter((entry) => entry.isSymbolicLink() || entry.isDirectory())
           .map(async (entry) => {
             const full = path.join(dir, entry.name);
-            const kind = await linkToFolder(full);
+            const kind = await linkToFolder(scanFs, full);
             if (kind === "folder") pending.push(full);
             else if (kind === "link") {
-              found.push({ path: full, target: await fs.promises.readlink(full) });
+              found.push({ path: full, target: await scanFs.readlink(full) });
             }
           })
       );
+      const failed = looked.find((result) => result.status === "rejected");
+      if (failed !== undefined) throw failed.reason;
     };
     next();
   });
@@ -215,11 +248,17 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   /** What `worktree` has to lose: each path changed or untracked — what
    *  `git worktree remove` itself refuses to delete without `--force` — as
    *  git spells it from the worktree's root. Null when git cannot say. */
-  const changes = (worktree: string): Promise<string[] | null> =>
-    deps
-      .gitClientFor(worktree)
-      .raw(["status", "--porcelain", "-z", "--ignore-submodules=none"])
-      .then(changedPaths, () => null);
+  const changes = async (worktree: string): Promise<string[] | null> => {
+    try {
+      // A client is not made for a folder no longer there: git cannot say.
+      const out = await deps
+        .gitClientFor(worktree)
+        .raw(["status", "--porcelain", "-z", "--ignore-submodules=none"]);
+      return changedPaths(out);
+    } catch {
+      return null;
+    }
+  };
 
   /** Whether `worktree` has anything to lose; null when git cannot say. */
   const dirty = async (worktree: string): Promise<boolean | null> => {
@@ -228,11 +267,14 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   };
 
   /** Whether git lists `worktree` among `repo`'s; null when it cannot say. */
-  const registered = (repo: string, worktree: string): Promise<boolean | null> =>
-    listWorktrees(deps.gitClientFor(repo)).then(
-      (listed) => listed.some((entry) => entry.path === worktree),
-      () => null
-    );
+  const registered = async (repo: string, worktree: string): Promise<boolean | null> => {
+    try {
+      const listed = await listWorktrees(deps.gitClientFor(repo));
+      return listed.some((entry) => entry.path === worktree);
+    } catch {
+      return null;
+    }
+  };
 
   /** `git worktree remove`; what it threw, or null. */
   const runRemove = async (repo: string, worktree: string, force: boolean) => {
@@ -411,10 +453,13 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
      * found, the user asked, the worktree let go of, then git run. Resolves
      * to what came of it, which was said where `request.prompts` asks —
      * except a removal that went through, which says nothing. While one
-     * runs, another does nothing.
+     * runs, another does nothing but say so where it was asked.
      */
     async remove(request: WorktreeRemovalRequest): Promise<WorktreeRemovalOutcome> {
-      if (running) return "busy";
+      if (running) {
+        void request.prompts.showError(l10n.t("worktree.remove.busy"));
+        return "busy";
+      }
       running = true;
       try {
         let links: WorktreeLink[];
