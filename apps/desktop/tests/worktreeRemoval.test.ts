@@ -269,9 +269,9 @@ describe("removing a worktree from a repository's Tab", () => {
     answer("worktree.remove.action");
 
     expect(await remover.remove(tab.id, linked, main, signal())).toBe("failed");
-    // Opened in turn, as the Tabs' opens are: settled once this one is,
-    // which — the Tab already there — focuses nothing either.
-    await window.openStandalone(linked, main, { background: true });
+    // Opened again in turn, as the Tabs' opens are: there once they have
+    // settled. Nothing here opens it but the removal (#620).
+    await window.settled();
 
     expect(shown()).toEqual([
       { shows: main, focused: true, standalone: false },
