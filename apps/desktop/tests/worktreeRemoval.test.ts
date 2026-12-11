@@ -298,6 +298,31 @@ describe("removing a worktree from a repository's Tab", () => {
     expect(asked.at(-1)).toMatchObject({ page: main, kind: "showError" });
   });
 
+  it("says in another Tab that asks meanwhile that a removal is under way, removing nothing there (#618)", async () => {
+    const { main, linked, window, remover, asked, onAsk } = setUp();
+    const other = toRepoPath(makeRepo());
+    const otherLinked = `${other}-linked`;
+    git(["worktree", "add", otherLinked, "-b", "linked"], other);
+    onTestFinished(() => [otherLinked, other].forEach(rmrf));
+    const tab = await window.openRepo(main);
+    const otherTab = await window.openRepo(other);
+    /** What the other Tab's removal came to, asked while the first asks. */
+    let second: Promise<unknown> = Promise.resolve();
+    onAsk(() => {
+      second = remover.remove(otherTab.id, otherLinked, other, signal());
+    });
+
+    // The first is dismissed once the other Tab has asked.
+    expect(await remover.remove(tab.id, linked, main, signal())).toBe("cancelled");
+
+    expect(await second).toBe("busy");
+    expect(asked).toEqual([
+      expect.objectContaining({ page: main, kind: "choose" }),
+      { page: other, kind: "showError", message: "worktree.remove.busy" }
+    ]);
+    expect(worktreePaths(other)).toEqual([other, otherLinked]);
+  });
+
   it("removes nothing, saying why in the Tab that asked, while the main worktree it would go back to is open in another Tab", async () => {
     const { main, linked, window, remover, asked, shown } = setUp();
     const tab = await window.openRepo(linked);

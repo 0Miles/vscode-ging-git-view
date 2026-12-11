@@ -10,7 +10,7 @@ GING 有了第二個宿主([#291](https://github.com/0Miles/vscode-ging-git-view
 - **webview E2E**:`scripts/webview-harness.js` 加上 Playwright 的 Chromium(#389)。管的是 webview 在真的瀏覽器裡的版面與互動,host 是手寫的假 host。
 - **Electron E2E**:Playwright 的 `_electron`,只跑**未打包**的建置(`apps/desktop/out/`),只管 **main process 的整合路徑** —— 視窗開得起來、preload 接得上、single-instance 轉得過去、askpass 與 interactive rebase 真的經過 Electron 跑完(#392)。測試在 `apps/desktop/e2e/`,CI 的 `desktop-e2e` job 在 ubuntu 上用 `xvfb-run` 跑,每個 PR 都跑。
 
-三層都不做像素截圖比對。
+三層都不做像素截圖比對。(2026-12-11,#643 修訂,裁決 599-1:例外是對已繪製的捲軸做 1x1 的顏色探測,見文末 #643 補記。)
 
 ## 為什麼未來的讀者會困惑
 
@@ -31,7 +31,7 @@ GING 有了第二個宿主([#291](https://github.com/0Miles/vscode-ging-git-view
 ## 考慮過但否決的方案
 
 - **一開始就用 `@wdio/electron-service`。** 它對 Electron 的支援不是 experimental,但 webview E2E 已經選了 Playwright,兩套工具要各自維護設定、各自學一次;#383 的 smoke 也證明 Playwright 夠用。真的換時影響範圍是上面那四張票。
-- **像素截圖比對。** 字型、抗鋸齒在 CI 與開發機上都不同,門檻調鬆就抓不到東西、調緊就天天紅。版面要驗的部分由 webview E2E 讀計算後的樣式與位置。
+- **像素截圖比對。** 字型、抗鋸齒在 CI 與開發機上都不同,門檻調鬆就抓不到東西、調緊就天天紅。版面要驗的部分由 webview E2E 讀計算後的樣式與位置。(2026-12-11,#643:對已繪製的捲軸做 1x1 的顏色探測不是這種比對,見文末 #643 補記。)
 - **E2E 測打包後的安裝包。** 打包流程在階段 E 才存在;現在測只能測一個沒有人會發佈的半成品。
 - **在 main process 裡掛測試用的全域,讓 E2E 讀內部狀態。** 例如 #383 的 smoke 用過的 `globalThis.smoke`。它讓測試耦合到實作細節,而且會跟著出貨。見上面「只讀產品本來就有的東西」。
 
@@ -225,12 +225,14 @@ GING 有了第二個宿主([#291](https://github.com/0Miles/vscode-ging-git-view
 
 ## 補記(2026-11-19,#461)
 
-**clone 不再限定沒有 Tab。** `ging.cloneRepository` 不論前面是什麼都 enabled,只在 clone 正在問或在跑時(`AppMenuState.cloning`)disabled;appMenu.test.ts 的表把它的 `enabledIn` 改成全部焦點。Open Folder、Open Recent、Initialize Repository 與第二次啟動的排隊照 #395 補記不變。
+(2026-12-11,#640:這個補記由 ADR-0036 取代,只剩「clone 不再限定沒有 Tab」與 `ging.cloneRepository` 在每個焦點都 enabled 仍然成立。clone 在發起它的新分頁裡進行,選單的 Clone 不再因為有 clone 在跑而 disabled;`AppMenuState.cloning`、`focusWelcome` / `returnTo` / `restoreFocus` 與分頁列的暫時項目都拿掉了。下面各條在該處標明。)
 
-- **Welcome page 帶到前面。** `Tabs` 多一個「有 Tab 但沒有聚焦」的狀態:`focusWelcome()` 讓 `focused()` 回 `null`、記下原本聚焦的 Tab(`returnTo()`;那個 Tab 關掉時改記 `close` 會選的鄰居),`restoreFocus()` 回到它。main.ts 的 Welcome page 顯示與 `welcomeContent` 改以「沒有聚焦的 Tab」判斷。開始 clone 時帶到前面:所有 Tab 的 view 移出視窗(`layoutTabs`),分頁列沒有 Tab 是 `focused`。clone 沒開出 Tab(URL 或資料夾那一步取消、失敗、取消 clone)就 `restoreFocus()`;使用者這期間點過 Tab,就留在那個 Tab。成功照 #395 開新 Tab 並聚焦。
-- **分頁列的暫時項目。** 有 Tab 時,clone 進行中分頁列最後多一個項目(`ClonePanel.title`,不含帳密的 `shownUrl`;下緣是進度條;沒有關閉鈕,取消只在 clone 面板上)。沒有 Tab 聚焦時它標成 focused;點它送 `showClone`,Welcome page 回到前面。點任何一個 Tab 只是把那個 Tab 帶到前面,clone 在背景繼續。沒有 Tab 時分頁列整條是藏的,不畫這個項目。
-- **帳密時自動帶回。** clone 的 askpass route 包一層:收到請求就先 `focusWelcome()` 再問;回答後留在 Welcome page,直到 clone 結束或使用者點 Tab。
-- **關窗。** Tab 照舊以清單存下;Welcome page 在前面時,存成 active 的是 `returnTo()` 的 Tab。暫時項目不是 Tab,不會存。
+**clone 不再限定沒有 Tab。** `ging.cloneRepository` 不論前面是什麼都 enabled,只在 clone 正在問或在跑時(`AppMenuState.cloning`)disabled(2026-12-11,#640:這一段與 `AppMenuState.cloning` 由 ADR-0036 取代:好幾個新分頁可以各自 clone,選單的 Clone 一直 enabled。);appMenu.test.ts 的表把它的 `enabledIn` 改成全部焦點。Open Folder、Open Recent、Initialize Repository 與第二次啟動的排隊照 #395 補記不變。
+
+- **Welcome page 帶到前面。** `Tabs` 多一個「有 Tab 但沒有聚焦」的狀態:`focusWelcome()` 讓 `focused()` 回 `null`、記下原本聚焦的 Tab(`returnTo()`;那個 Tab 關掉時改記 `close` 會選的鄰居),`restoreFocus()` 回到它。main.ts 的 Welcome page 顯示與 `welcomeContent` 改以「沒有聚焦的 Tab」判斷。開始 clone 時帶到前面:所有 Tab 的 view 移出視窗(`layoutTabs`),分頁列沒有 Tab 是 `focused`。clone 沒開出 Tab(URL 或資料夾那一步取消、失敗、取消 clone)就 `restoreFocus()`;使用者這期間點過 Tab,就留在那個 Tab。成功照 #395 開新 Tab 並聚焦。(2026-12-11,#640:這一條由 ADR-0036 取代:新分頁是 Tab,沒有「有 Tab 但沒有聚焦」的狀態,`focusWelcome` / `returnTo` / `restoreFocus` 拿掉了;clone 完成時,發起它的新分頁原地變成那個存放庫的 Tab。)
+- **分頁列的暫時項目。** 有 Tab 時,clone 進行中分頁列最後多一個項目(`ClonePanel.title`,不含帳密的 `shownUrl`;下緣是進度條;沒有關閉鈕,取消只在 clone 面板上)。沒有 Tab 聚焦時它標成 focused;點它送 `showClone`,Welcome page 回到前面。點任何一個 Tab 只是把那個 Tab 帶到前面,clone 在背景繼續。沒有 Tab 時分頁列整條是藏的,不畫這個項目。(2026-12-11,#640:這一條由 ADR-0036 取代:分頁列沒有 clone 的暫時項目,也沒有 `showClone`;clone 在新分頁裡,切到別的 Tab 時在背景繼續。)
+- **帳密時自動帶回。** clone 的 askpass route 包一層:收到請求就先 `focusWelcome()` 再問;回答後留在 Welcome page,直到 clone 結束或使用者點 Tab。(2026-12-11,#640:這一條由 ADR-0036 取代:帳密提示問在發起 clone 的新分頁的 view 裡,等待時那個新分頁照 ADR-0031 #393 補記的規則帶 `.tabAsking`,不把誰帶到前面。)
+- **關窗。** Tab 照舊以清單存下;Welcome page 在前面時,存成 active 的是 `returnTo()` 的 Tab。暫時項目不是 Tab,不會存。(2026-12-11,#640:由 ADR-0036 取代:新分頁不存、不還原,新分頁在前面時存成 active 的是 `null`。)
 - **E2E 的兩個做法。** 401 server 可以先 hold(`startUnauthorizedRemote({ hold: true })`):git 停在第一個請求上，測試先點 Tab、點暫時項目、再點 Tab,`release()` 之後才收到 401,證明帳密提示把 Welcome page 帶回前面。鍵盤交給視窗頁面這件事讀的是 `WebContents.focus()` 這個呼叫(測試在 main process 包一層記下最後被交鍵盤的頁面):Playwright 經 CDP 打字，不管哪頁有鍵盤都打得進去，而 quietWindows.js 的視窗不能 focus,`isFocused()` 永遠是 false。
 - **驗法。** tabs.test.ts 驗 `focusWelcome` / `returnTo` / `restoreFocus`;tabWindow.test.ts 驗 Welcome page 在前面時 `layoutTabViews` 沒有 view 在視窗內、`tabStripEntries` 每個都 `focused: false`,以及下次啟動恢復的 Tab;jsdom 驗暫時項目的畫法與 `showClone`。clone.spec.ts 新增兩條:先開一個 Tab 再 clone `file://` bare repo(新 Tab 在原 Tab 之後、原 Tab 還在);先開一個 Tab 再 clone 401 server(Username 提示在 Welcome page 上、視窗內沒有 view、分頁列只有暫時項目是 focused,失敗後回到原 Tab)。兩條都先讀 `enabled` 再 `click()`。phaseC.spec.ts 的 known gap annotation 拿掉,斷言翻成 `true`。
 
@@ -244,3 +246,16 @@ GING 有了第二個宿主([#291](https://github.com/0Miles/vscode-ging-git-view
 - **Windows 不適用:** Playwright 在 Windows 經 shell 啟動 Electron,shell 不會隨 worker 結束,parent 一直在。
 - **驗法:** [exitWithRunner.spec.ts](../../apps/desktop/e2e/exitWithRunner.spec.ts) 讓另一個 node 行程照 `launchApp` 的參數用 Playwright 啟動 app,等視窗出現後對那個行程送 SIGKILL,斷言 app 在 20 秒內結束。拿掉 exitWithRunner.js 時這條紅(20 秒後 app 還在),放回去後整條 2.4 秒。
 - **`spawn(ELECTRON, ...)` 啟動的第二個 instance 不載入它:** 它把參數交給第一個 instance 後立刻結束,而且是 worker 的一般子行程。
+
+## 補記(2026-12-11,#643)
+
+**桌面 E2E 的兩個具名時間預算 `FIRST_GRAPH_BUDGET_MS`、`GIT_PROMPT_BUDGET_MS` 與 app 的 `firstGraph step` log 行;以及「三層都不做像素截圖比對」的一個例外:對已繪製的捲軸做 1x1 的顏色探測(裁決 599-1)。**
+
+- **`FIRST_GRAPH_BUDGET_MS`(30 秒,[tabPages.ts](../../apps/desktop/e2e/tabPages.ts)):一個 Tab 的第一個圖形畫出來的期限**,從 app 啟動或 clone 結束算起:頁面啟動,再加上它的第一批 git(`loadBranches`,然後 `loadCommits` 與它的 `git log`)。`focusedTabPage` 等分頁列出現那個存放庫 Tab、拿到它的頁面,`firstGraphDrawn` 等第一列 commit(或指定的列數)畫出,都用它(#490、#633)。不沿用 Playwright 的 5 秒預設:Windows 11 所有核心忙碌時,60 條測試裡有 5 條過了 5 秒頁面還在 Loading…(#490)。30 秒約是 Windows 上重新載入最壞值(`AMEND_DRAWN_BUDGET_MS` 那次量到的 8.5 秒)的三倍半,與頁面第一個 diff 的 `FIRST_DIFF_BUDGET` 相同。
+- **`GIT_PROMPT_BUDGET_MS`(30 秒,同一個檔案):git 開始之後問的問題(帳密、ssh 的 host key)出現在頁面上的期限**:git 啟動、連到 remote、啟動 askpass helper(app 自己的 binary 以 Node 執行)、helper 傳到頁面。[clone.spec.ts](../../apps/desktop/e2e/clone.spec.ts) 與 [tabs.spec.ts](../../apps/desktop/e2e/tabs.spec.ts) 等問題出現(含分頁列上的 `.tabAsking`)時用它。原本沒寫,沿用了 5 秒預設(#490,來自 #470 的審查);量的是和 #401 補記的 `GIT_WORK` 同一件事(Windows 85% CPU 下一個 askpass 問題 2 秒才出現,5 秒預設 10 次紅 4 次),所以預算也相同。
+- **`firstGraph step` log 行。** [firstGraphTimes.ts](../../apps/desktop/src/firstGraphTimes.ts)(#490)把一個 Tab 頁面第一個圖形的每一步寫進 app 的 log,一步一行,形式照 phaseC 的 step 時間:`firstGraph step <秒>s: <step>`。step 依序是 `page to loadBranches asked`、`loadBranches`、`loadCommits`、`git log`、`page to first commit row`(最後一步是頁面自己量的,經 `firstCommitRowDrawn` 送來);每次頁面載入各記一次。[launch.ts](../../apps/desktop/e2e/launch.ts) 的 `launchApp` 從 app 的 stdout 讀出這些行、印到測試輸出(CI 留著它),不論上面的等待過了沒有。這照本 ADR「只讀產品本來就有的東西」:log 本來就是給維護者看的,測試只是轉印。等第一個圖形逾時時,從這些行看時間花在哪一步。
+- **對已繪製的捲軸做 1x1 的顏色探測(裁決 599-1)。** [scrollbars.spec.ts](../../e2e/webview/scrollbars.spec.ts) 的 `pixelAt` 對頁面截一個 1x1 像素的圖、讀回 `#rrggbb`,驗桌面入口的捲軸(#500)滑塊在平常、hover、按下時是主題的三種顏色,軌道透出頁面自己的背景。這是「三層都不做像素截圖比對」唯一允許的例外,`scrollbars.spec.ts` 不改:
+  - **捲軸是瀏覽器畫的。** 計算後的樣式只說明 CSS 寫了什麼,證明不了瀏覽器真的照它畫出捲軸(Playwright 預設的 `--hide-scrollbars` 下根本不畫);滑塊 hover 與按下時的顏色也只有畫出來才看得到。
+  - **不和基準圖比對。** 比的是測試自己設在頁面上、預設值不可能撞到的純色(`#ff0000`、`#00ff00`、`#0000ff`,背景 `#123456`),取樣點在滑塊與軌道裡面,沒有字也沒有邊緣,所以上面否決像素截圖比對的理由(字型、抗鋸齒在各機器上不同)不適用。
+  - **只在畫捲軸的 project 跑**(`DRAWS_SCROLLBARS` 的 `@scrollbars` tag,`chromium-scrollbars` 不帶 `--hide-scrollbars`,[playwright.config.ts](../../e2e/webview/playwright.config.ts))。
+  - 其他版面照舊讀計算後的樣式與位置。之後要再加像素探測,必須同樣是瀏覽器畫的、計算後的樣式證明不了、比的是測試自己設的純色的 1x1 取樣;否則仍然不做。
