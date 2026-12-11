@@ -4,7 +4,7 @@ status: accepted
 
 # Welcome page 是新分頁的內容，視窗永遠至少有一個 Tab
 
-_取代 ADR-0031 的 #393 補記中「視窗自己的頁面是分頁列加上它底下的 Welcome page」「Welcome page 裝了 host prompt 的 listener」與 `windowState` 帶 Welcome page 說明的部分、#394 / #395 補記中 `windowState` 的 `welcome` / `clone` 兩欄,以及 ADR-0031 與 ADR-0032 的 #461 補記(Welcome page 帶到 Tab 前面、分頁列的 clone 暫時項目、`focusWelcome` / `returnTo` / `restoreFocus`、`AppMenuState.cloning`)。其餘仍然成立。_
+_取代 ADR-0031 的 #393 補記中「視窗自己的頁面是分頁列加上它底下的 Welcome page」「Welcome page 裝了 host prompt 的 listener」與 `windowState` 帶 Welcome page 說明的部分、#394 / #395 補記中 `windowState` 的 `welcome` / `clone` 兩欄,以及 ADR-0031 與 ADR-0032 的 #461 補記(Welcome page 帶到 Tab 前面、分頁列的 clone 暫時項目、`focusWelcome` / `returnTo` / `restoreFocus`、`AppMenuState.cloning`),以及 ADR-0034「開啟資料夾走同一條路」那一條裡「沒有就開一個新的存放庫 Tab」的部分:從新分頁開啟(在新分頁裡的 Open Folder、最近使用清單、Clone、Init,或新分頁在前且空著時從選單、命令列開啟)時,新分頁原地變成那個存放庫的 Tab,不另開;那個存放庫已有 Tab 時聚焦它,並關掉這個新分頁(見下面第三、第七點)。其餘仍然成立。_
 
 桌面版原本的 Welcome page 畫在視窗自己的頁面上，分頁列底下:沒有 Tab 時看得到它,clone 期間把所有 Tab 的 view 移出視窗來露出它(#461)。它不是 Tab,所以同一時間只有一個，在它裡面 clone 時其他事都得等，而「有 Tab 但沒有聚焦」成了 `Tabs` 要特別記住的狀態。[#501](https://github.com/0Miles/vscode-ging-git-view/issues/501) 把它改成瀏覽器那樣的**新分頁**(GLOSSARY.md 的 **新分頁**、**Tab**、**Welcome page**):
 
