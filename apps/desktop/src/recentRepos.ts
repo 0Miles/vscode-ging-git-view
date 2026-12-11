@@ -11,7 +11,7 @@
 import path from "node:path";
 
 import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
-import type { StateStore } from "@ging/core/host/ports";
+import type { HostLogger, StateStore } from "@ging/core/host/ports";
 import type { DesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import type { RecentRepoEntry } from "@ging/webview/desktop/welcome/protocol";
 
@@ -87,6 +87,24 @@ function pathList(value: unknown): string[] | null {
   return Array.isArray(value)
     ? [...new Set(value.filter((p): p is string => typeof p === "string"))]
     : null;
+}
+
+/** Take `repo` off `recent` as the Welcome page's Forget asks — unless a
+ *  Tab is on it (`held`, `TabWindow.holds`, which waits for the Tabs being
+ *  brought back): the Tab's graph is shown its repository from the known
+ *  set (graphInstance.ts). */
+export async function forgetUnlessHeld(
+  recent: Pick<RecentRepos, "forget">,
+  repo: string,
+  held: (repo: string) => Promise<boolean>,
+  logger: Pick<HostLogger, "log">
+): Promise<void> {
+  if (await held(repo)) {
+    logger.log(`recent: ${repo} is open in a Tab, kept on the list`);
+    return;
+  }
+  logger.log(`recent: forgetting ${repo}`);
+  recent.forget(repo);
 }
 
 export function createRecentRepos({
