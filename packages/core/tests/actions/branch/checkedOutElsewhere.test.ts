@@ -9,7 +9,9 @@ import {
   checkedOutElsewhereFacts,
   checkoutAndPullBranch,
   checkoutBranch,
+  createBranch,
   deleteBranch,
+  deleteBranches,
   moveBranch
 } from "@ging/core/backend/actions/branch";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
@@ -114,6 +116,42 @@ describe("a checkout, move or delete of a branch another worktree has checked ou
     expect(rev(repo, "taken")).toBe(base);
   });
 
+  it("a batch delete fails that branch naming that worktree, and deletes the others", async () => {
+    git(["branch", "spare", base], repo);
+    const results = await deleteBranches(simpleGit(repo), {
+      refs: ["taken", "spare"],
+      forceDelete: true,
+      deleteOnRemotes: false
+    });
+    expect(results).toEqual([
+      {
+        ref: "taken",
+        status: expect.any(String),
+        notFullyMerged: false,
+        checkedOutElsewhere: { worktreePath: elsewhere }
+      },
+      { ref: "spare", status: null, notFullyMerged: false, checkedOutElsewhere: null }
+    ]);
+    expect(rev(repo, "taken")).toBe(base);
+  });
+
+  it.each([
+    ["branch -f", false],
+    ["checkout -B", true]
+  ])("create with force (%s) fails naming that worktree", async (_how, checkout) => {
+    const error = await rejection(
+      createBranch(simpleGit(repo), {
+        branchName: "taken",
+        commitHash: rev(repo, "main"),
+        checkout,
+        force: true
+      })
+    );
+    expect(reported(error)).toEqual({ worktreePath: elsewhere });
+    expect(rev(repo, "taken")).toBe(base);
+    expect(rev(repo, "HEAD"), "nothing was checked out").toBe(rev(repo, "main"));
+  });
+
   it("keeps git's own line in the message, so the status shown under it is unchanged", async () => {
     const error = await rejection(
       checkoutBranch(simpleGit(repo), { branchName: "taken", remoteBranch: null, force: false })
@@ -162,6 +200,35 @@ describe("a checkout, move or delete that fails for any other reason", () => {
   it("never names a worktree when creating a branch whose name another worktree holds", async () => {
     const error = await rejection(
       checkoutBranch(simpleGit(repo), { branchName: "taken", remoteBranch: "free", force: false })
+    );
+    expect(reported(error)).toBeNull();
+  });
+
+  // Without force a create fails only because the name is taken.
+  it.each([false, true])(
+    "never names a worktree for a create without force (checkout: %s)",
+    async (checkout) => {
+      const error = await rejection(
+        createBranch(simpleGit(repo), {
+          branchName: "taken",
+          commitHash: rev(repo, "main"),
+          checkout,
+          force: false
+        })
+      );
+      expect(reported(error)).toBeNull();
+    }
+  );
+
+  // `branch -f` refuses the branch checked out here; that is not another one.
+  it("never names this worktree for a forced create of the branch checked out here", async () => {
+    const error = await rejection(
+      createBranch(simpleGit(repo), {
+        branchName: "main",
+        commitHash: base,
+        checkout: false,
+        force: true
+      })
     );
     expect(reported(error)).toBeNull();
   });

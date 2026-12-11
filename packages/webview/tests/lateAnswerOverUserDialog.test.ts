@@ -305,8 +305,13 @@ describe("a host answer arriving over a dialog of the user's", () => {
     receive({
       command: "deleteBranches",
       results: [
-        { ref: "feature-a", status: null, notFullyMerged: false },
-        { ref: "feature-b", status: "error: not fully merged", notFullyMerged: true }
+        { ref: "feature-a", status: null, notFullyMerged: false, checkedOutElsewhere: null },
+        {
+          ref: "feature-b",
+          status: "error: not fully merged",
+          notFullyMerged: true,
+          checkedOutElsewhere: null
+        }
       ]
     });
 

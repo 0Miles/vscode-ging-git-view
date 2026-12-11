@@ -107,10 +107,13 @@ type ActionPayloads = {
  *  one per ref. */
 export type BatchRefResult = { ref: string; status: GitCommandStatus };
 
-/** A batch delete result, plus a classification the host can make more
+/** A batch delete result, plus the classifications the host can make more
  *  reliably than the webview: `notFullyMerged` is read off the *raw* git error,
- *  before `formatGitError` narrows it to its first line. */
-export type BatchDeleteResult = BatchRefResult & { notFullyMerged: boolean };
+ *  before `formatGitError` narrows it to its first line, and
+ *  `checkedOutElsewhere` off the worktree list read after the refusal — what a
+ *  single delete reports beside its status, one per ref. */
+export type BatchDeleteResult = BatchRefResult &
+  BranchCheckedOutElsewhereFacts & { notFullyMerged: boolean };
 
 /** A batch push result, plus the facts a single push reports alongside its
  *  status (`ActionResponseExtras["pushBranch"]`), read off the raw git error
@@ -183,6 +186,7 @@ type ActionResponseExtras = {
   popStash: StashApplyFacts;
   dropStash: StashRefusalFacts;
   renameStash: StashRefusalFacts;
+  createBranch: BranchCheckedOutElsewhereFacts;
   checkoutBranch: BranchCheckedOutElsewhereFacts;
   checkoutAndPullBranch: BranchCheckedOutElsewhereFacts;
   moveBranch: BranchCheckedOutElsewhereFacts;
@@ -219,7 +223,8 @@ export type BranchCheckedOutElsewhere = {
   worktreePath: string;
 };
 
-/** What checkout, move and delete report beside their status. */
+/** What checkout, move, delete and a forced create report beside their
+ *  status. */
 export type BranchCheckedOutElsewhereFacts = {
   /** The failure came while another worktree has the branch checked out, or
    *  null for any other outcome. */

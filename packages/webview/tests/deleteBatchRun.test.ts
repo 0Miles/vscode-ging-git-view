@@ -139,8 +139,13 @@ describe("batch delete delegated from the Branches side-view", () => {
     receive({
       command: "deleteBranches",
       results: [
-        { ref: "feature-a", status: null, notFullyMerged: false },
-        { ref: "feature-b", status: "error: not fully merged", notFullyMerged: true }
+        { ref: "feature-a", status: null, notFullyMerged: false, checkedOutElsewhere: null },
+        {
+          ref: "feature-b",
+          status: "error: not fully merged",
+          notFullyMerged: true,
+          checkedOutElsewhere: null
+        }
       ]
     });
 
@@ -162,7 +167,9 @@ describe("batch delete delegated from the Branches side-view", () => {
     mock.clearMessages();
     receive({
       command: "deleteBranches",
-      results: [{ ref: "feature-b", status: null, notFullyMerged: false }]
+      results: [
+        { ref: "feature-b", status: null, notFullyMerged: false, checkedOutElsewhere: null }
+      ]
     });
     expect(mock.sentMessages.some((m) => m.command === "loadBranches")).toBe(true);
     expect(dialogText()).not.toContain("failed");
@@ -175,8 +182,13 @@ describe("batch delete delegated from the Branches side-view", () => {
     receive({
       command: "deleteBranches",
       results: [
-        { ref: "feature-a", status: null, notFullyMerged: false },
-        { ref: "feature-b", status: "error: not fully merged", notFullyMerged: true }
+        { ref: "feature-a", status: null, notFullyMerged: false, checkedOutElsewhere: null },
+        {
+          ref: "feature-b",
+          status: "error: not fully merged",
+          notFullyMerged: true,
+          checkedOutElsewhere: null
+        }
       ]
     });
     expect(dialogText()).toContain("not fully merged");
@@ -188,6 +200,33 @@ describe("batch delete delegated from the Branches side-view", () => {
     expect(dialogText()).toContain("1 succeeded, 1 failed");
     expect(dialogText()).toContain("feature-b");
     dismissDialog(); // dismissing the summary refreshes the graph
+    settleRefresh();
+  });
+
+  it("names the worktree that has a refused branch checked out, beneath the summary", () => {
+    receiveBatchDelete(["feature-a", "feature-b"]);
+    confirmDialog();
+    receive({
+      command: "deleteBranches",
+      results: [
+        { ref: "feature-a", status: null, notFullyMerged: false, checkedOutElsewhere: null },
+        {
+          ref: "feature-b",
+          status: "git refused it",
+          notFullyMerged: false,
+          checkedOutElsewhere: { worktreePath: "/work/<b>held</b>" }
+        }
+      ]
+    });
+
+    // No force round: forcing does not get past another worktree's checkout.
+    expect(dialogText()).toContain("1 succeeded, 1 failed");
+    expect(dialogText()).toContain("feature-b: git refused it");
+    // An English literal, and the path escaped: the file system's, not markup.
+    expect(dialogText()).toContain(
+      "feature-b: The branch is checked out in another worktree: /work/<b>held</b>"
+    );
+    dismissDialog();
     settleRefresh();
   });
 
@@ -206,7 +245,9 @@ describe("batch delete delegated from the Branches side-view", () => {
     mock.clearMessages();
     receive({
       command: "deleteBranches",
-      results: [{ ref: "feature-a", status: null, notFullyMerged: false }]
+      results: [
+        { ref: "feature-a", status: null, notFullyMerged: false, checkedOutElsewhere: null }
+      ]
     });
     expect(mock.sentMessages.some((m) => m.command === "loadBranches")).toBe(true);
     settleRefresh();

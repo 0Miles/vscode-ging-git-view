@@ -161,8 +161,13 @@ function offerRetry() {
   receive({
     command: "deleteBranches",
     results: [
-      { ref: "feature-a", status: null, notFullyMerged: false },
-      { ref: "feature-b", status: "error: not fully merged", notFullyMerged: true }
+      { ref: "feature-a", status: null, notFullyMerged: false, checkedOutElsewhere: null },
+      {
+        ref: "feature-b",
+        status: "error: not fully merged",
+        notFullyMerged: true,
+        checkedOutElsewhere: null
+      }
     ]
   });
   expect(dialogText()).toContain("not fully merged");
@@ -176,7 +181,10 @@ function runOneCleanBatch(mock: ReturnType<typeof createVscodeMock>, ref: string
   confirmDialog();
   const sent = mock.sentMessages.some((m) => m.command === "deleteBranches");
   if (sent) {
-    receive({ command: "deleteBranches", results: [{ ref, status: null, notFullyMerged: false }] });
+    receive({
+      command: "deleteBranches",
+      results: [{ ref, status: null, notFullyMerged: false, checkedOutElsewhere: null }]
+    });
     settleRefresh();
   }
   return sent;
@@ -243,7 +251,9 @@ describe("a batch retry offer whose dialog is taken away", () => {
     // here the reload that closes the progress dialog it was waiting on.
     receive({
       command: "deleteBranches",
-      results: [{ ref: "feature-a", status: null, notFullyMerged: false }]
+      results: [
+        { ref: "feature-a", status: null, notFullyMerged: false, checkedOutElsewhere: null }
+      ]
     });
     settleRefresh();
     await flushMicrotasks();
@@ -281,14 +291,26 @@ describe("a batch retry offer whose dialog is taken away", () => {
     receive({
       command: "deleteBranches",
       results: [
-        { ref: "feature-a", status: "error: not fully merged", notFullyMerged: true },
-        { ref: "feature-b", status: null, notFullyMerged: false }
+        {
+          ref: "feature-a",
+          status: "error: not fully merged",
+          notFullyMerged: true,
+          checkedOutElsewhere: null
+        },
+        { ref: "feature-b", status: null, notFullyMerged: false, checkedOutElsewhere: null }
       ]
     });
     confirmDialog(); // force round for feature-a
     receive({
       command: "deleteBranches",
-      results: [{ ref: "feature-a", status: "error: still not fully merged", notFullyMerged: true }]
+      results: [
+        {
+          ref: "feature-a",
+          status: "error: still not fully merged",
+          notFullyMerged: true,
+          checkedOutElsewhere: null
+        }
+      ]
     });
     expect(dialogText()).toContain("1 succeeded, 1 failed");
     expect(dialogText()).toContain("feature-a");
@@ -328,7 +350,9 @@ describe("a batch retry offer whose dialog is taken away", () => {
     });
     receive({
       command: "deleteBranches",
-      results: [{ ref: "feature-a", status: null, notFullyMerged: false }]
+      results: [
+        { ref: "feature-a", status: null, notFullyMerged: false, checkedOutElsewhere: null }
+      ]
     });
     settleRefresh();
   });
@@ -424,8 +448,13 @@ describe("a batch retry offer whose dialog is taken away", () => {
       receive({
         command: "deleteBranches",
         results: [
-          { ref: "feature-a", status: null, notFullyMerged: false },
-          { ref: "feature-b", status: "error: not fully merged", notFullyMerged: true }
+          { ref: "feature-a", status: null, notFullyMerged: false, checkedOutElsewhere: null },
+          {
+            ref: "feature-b",
+            status: "error: not fully merged",
+            notFullyMerged: true,
+            checkedOutElsewhere: null
+          }
         ]
       });
       expect(document.getElementById("batchRetryOffer"), "the second offer").not.toBeNull();
@@ -462,8 +491,13 @@ describe("a batch retry offer whose dialog is taken away", () => {
     receive({
       command: "deleteBranches",
       results: [
-        { ref: "feature-a", status: null, notFullyMerged: false },
-        { ref: "feature-b", status: "error: run one", notFullyMerged: true }
+        { ref: "feature-a", status: null, notFullyMerged: false, checkedOutElsewhere: null },
+        {
+          ref: "feature-b",
+          status: "error: run one",
+          notFullyMerged: true,
+          checkedOutElsewhere: null
+        }
       ]
     });
     receiveBatchDelete(["feature-a", "feature-b"]);
@@ -476,8 +510,13 @@ describe("a batch retry offer whose dialog is taken away", () => {
     receive({
       command: "deleteBranches",
       results: [
-        { ref: "feature-a", status: "error: run two", notFullyMerged: true },
-        { ref: "feature-b", status: null, notFullyMerged: false }
+        {
+          ref: "feature-a",
+          status: "error: run two",
+          notFullyMerged: true,
+          checkedOutElsewhere: null
+        },
+        { ref: "feature-b", status: null, notFullyMerged: false, checkedOutElsewhere: null }
       ]
     });
     expect(document.getElementById("batchRetryOffer"), "run two's offer").not.toBeNull();

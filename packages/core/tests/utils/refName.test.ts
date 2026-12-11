@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import * as refName from "@ging/shared/backend/utils/refName";
 import { isRefNameInvalid } from "@ging/shared/backend/utils/refName";
 
 // The ref name rule the host and the page share (#509), from git's
@@ -38,5 +39,27 @@ describe("isRefNameInvalid", () => {
     ]) {
       expect(isRefNameInvalid(name), name).toBe(true);
     }
+  });
+});
+
+describe("the rule's one entry point (#616)", () => {
+  // The page's dialogs and the host's prompts ask the same question —
+  // "empty, or not a ref name" — so the module answers only that: no pattern
+  // of its own for a caller to test half of.
+  it("is all the module offers", () => {
+    expect(Object.keys(refName)).toEqual(["isRefNameInvalid"]);
+  });
+
+  it("refuses the empty name and an invalid one alike, asked in any order", () => {
+    expect([isRefNameInvalid(""), isRefNameInvalid("a b"), isRefNameInvalid("ok")]).toEqual([
+      true,
+      true,
+      false
+    ]);
+    expect([isRefNameInvalid("ok"), isRefNameInvalid(""), isRefNameInvalid("a b")]).toEqual([
+      false,
+      true,
+      true
+    ]);
   });
 });

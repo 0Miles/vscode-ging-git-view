@@ -94,7 +94,8 @@ describe("a checkout, move or delete refused while another worktree has the bran
   const cases = [
     { command: "checkoutBranch", header: () => L.unableToCheckoutBranch },
     { command: "checkoutAndPullBranch", header: () => L.unableToCheckoutAndPullBranch },
-    { command: "moveBranch", header: () => L.unableToMoveBranch }
+    { command: "moveBranch", header: () => L.unableToMoveBranch },
+    { command: "createBranch", header: () => L.unableToCreateBranch }
   ] as const;
 
   for (const { command, header } of cases) {

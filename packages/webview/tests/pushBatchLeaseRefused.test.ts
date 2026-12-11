@@ -232,8 +232,13 @@ describe("a batch delete summary", () => {
     receive({
       command: "deleteBranches",
       results: [
-        { ref: "feature-a", status: null, notFullyMerged: false },
-        { ref: "feature-b", status: "error: cannot lock ref", notFullyMerged: false }
+        { ref: "feature-a", status: null, notFullyMerged: false, checkedOutElsewhere: null },
+        {
+          ref: "feature-b",
+          status: "error: cannot lock ref",
+          notFullyMerged: false,
+          checkedOutElsewhere: null
+        }
       ]
     });
 

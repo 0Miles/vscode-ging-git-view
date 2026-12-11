@@ -375,6 +375,7 @@
   "worktree.add.pathPrompt": "{0} 的 worktree 資料夾：空資料夾或新資料夾的絕對路徑",
   "worktree.add.invalidName": "「{0}」不是有效的 branch 名稱。",
   "worktree.add.branchExists": "已經有名為 {0} 的本地 branch。請換一個名稱，或改為在那個 branch 上新增 worktree。",
+  "worktree.add.branchCheckedOutHere": "branch {0} 已經在這裡 checked out：git 一次只在一個 worktree checkout 同一個 branch。",
   "worktree.add.pathNotAbsolute": "請輸入絕對路徑。",
   "worktree.add.pathNotEmpty": "{0} 不是空資料夾。",
   "worktree.add.branchLeft": "worktree 沒有建立，但 branch {0} 已經建立，仍然留著。",

@@ -690,7 +690,9 @@ export function createGraphInstance(
             listed: worktreesListed,
             remove: (folder, main) => tabWorktrees.remove(folder, main, disposed.signal),
             asking: tabWorktrees.asking,
-            add: (branch) => worktreeCommands.add(repo, branch),
+            // The branch the page named, made a Checkout by the local
+            // branches core reads (#616).
+            add: (branch) => worktreeCommands.addNamed(repo, branch),
             addAtCommit: (commit) => worktreeCommands.addAtCommit(repo, commit),
             lock: (folder) => worktreeCommands.lock(repo, folder),
             unlock: (folder) => worktreeCommands.unlock(repo, folder),
