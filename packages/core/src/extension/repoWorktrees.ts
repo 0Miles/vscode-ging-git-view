@@ -123,16 +123,23 @@ export async function loadWorktrees(git: SimpleGit): Promise<WorktreeEntry[]> {
   return worktrees;
 }
 
-/** Why a listed worktree is not one to switch to: it has no working tree
- *  (bare), git would prune it, its folder is not there now, the folder is
- *  there but is no longer the top of a working tree, or it is the top of
- *  another repository's (the folder replaced since it was listed). */
+/** Why a worktree is not one to switch to: it has no working tree (bare),
+ *  git would prune it, its folder is not there now, the folder is there but
+ *  is no longer the top of a working tree, it is the top of another
+ *  repository's (the folder replaced since it was listed), or — a working
+ *  tree of the repository all the same, moved or copied by hand — git does
+ *  not list it among the repository's worktrees (#610). */
 export type WorktreeUnusable =
   | "bare"
   | "prunable"
   | "missing"
   | "notWorkingTree"
-  | "otherRepository";
+  | "otherRepository"
+  | "notListed";
+
+/** What the disk and git tell of a folder without the repository's list:
+ *  every reason but `notListed`. */
+export type FolderUnusable = Exclude<WorktreeUnusable, "notListed">;
 
 /** Why `entry`, as git listed it, is not one to switch to, by the listing
  *  alone: bare, or prunable; null when the listing lets it be. The one rule
@@ -161,11 +168,23 @@ export async function worktreeUnusable(
   entry: WorktreeEntry,
   repository: string,
   gitPath: string
-): Promise<WorktreeUnusable | null> {
+): Promise<FolderUnusable | null> {
+  return unusableOf(entry, repository, gitPath);
+}
+
+/** `worktreeUnusable`, `repository` null when git cannot say which
+ *  repository it is: a folder that is a working tree's top is then taken as
+ *  another repository's — after every check that tells it is none (#610). */
+async function unusableOf(
+  entry: WorktreeEntry,
+  repository: string | null,
+  gitPath: string
+): Promise<FolderUnusable | null> {
   const listed = listedWorktreeUnusable(entry);
   if (listed !== null) return listed;
   if (!(await isUsableRepoPathAsync(entry.path))) return "missing";
   if ((await gitFolderPlaceFor(entry.path, gitPath)) !== "workTreeTop") return "notWorkingTree";
+  if (repository === null) return "otherRepository";
   return (await commonDirOf(entry.path, gitPath)) === repository ? null : "otherRepository";
 }
 
@@ -187,9 +206,12 @@ const unlisted = (folder: string): WorktreeEntry => ({
  * `repository` (`RepoIdentity.key`) to show now; null when it is: the
  * checks before a Tab shows it (#610). The repository's worktrees are listed
  * from its common dir — not from a folder of it, which may be gone — and
- * `worktree` is told by its entry there (`worktreeUnusable`); one git does
- * not list, or cannot list in time, is told by the disk and its common dir
- * alone, which tells any folder git would not list as the repository's.
+ * `worktree` is told by its entry there (`worktreeUnusable`). One git does
+ * not list — spelled as listed or resolved to a listed folder — is refused:
+ * as the disk and its common dir tell it, or, a working tree of the
+ * repository all the same (moved or copied by hand), as `notListed`. Git
+ * that cannot list them in time leaves the disk and the common dir alone
+ * to tell.
  */
 export async function worktreeUnusableIn(
   worktree: string,
@@ -202,8 +224,9 @@ export async function worktreeUnusableIn(
     deadline: Date.now() + IDENTIFY_TIMEOUT_MS
   };
   const listed = await runWithin(run, run.deadline, ["worktree", "list", "--porcelain"]);
+  const read = listed?.kind === "ok" && listed.exitCode === 0;
   let entries: WorktreeEntry[] = [];
-  if (listed?.kind === "ok" && listed.exitCode === 0) {
+  if (read) {
     ({ worktrees: entries } = await withMainWorkingTree(
       parseWorktreeList(listed.stdout.toString()),
       async (at, args) => {
@@ -219,9 +242,11 @@ export async function worktreeUnusableIn(
   if (entry === undefined) {
     const spelled = await resolved(worktree);
     const each = await Promise.all(entries.map((one) => resolved(one.path)));
-    entry = entries[each.indexOf(spelled)] ?? unlisted(worktree);
+    entry = entries[each.indexOf(spelled)];
   }
-  return worktreeUnusable(entry, repository, gitPath);
+  if (entry !== undefined) return worktreeUnusable(entry, repository, gitPath);
+  const why = await worktreeUnusable(unlisted(worktree), repository, gitPath);
+  return why === null && read ? "notListed" : why;
 }
 
 /** Whether the linked worktree at `folder` was pruned: its `.git` file names
@@ -252,8 +277,9 @@ async function prunedWorktree(folder: string): Promise<boolean> {
 
 /** Why `entry` — a worktree a host kept, not one git lists now, so neither
  *  bare nor prunable — is not one of `repository`'s (a working tree of it)
- *  to show now, as `worktreeUnusable` says — "otherRepository" while git
- *  cannot say which repository `repository` is; "unknown" when that cannot be told now: git that
+ *  to show now, as `worktreeUnusable` says — a working tree's top taken as
+ *  another repository's while git cannot say which repository `repository`
+ *  is; "unknown" when that cannot be told now: git that
  *  cannot run, refuses the folder for its owner or ends otherwise, or a Git
  *  folder it needs not reachable (`repoPresence`). A linked worktree git
  *  pruned while its folder stayed is no working tree (#607). */
@@ -261,12 +287,11 @@ export async function storedWorktreeUnusable(
   entry: WorktreeEntry,
   repository: string,
   gitPath: string
-): Promise<WorktreeUnusable | "unknown" | null> {
+): Promise<FolderUnusable | "unknown" | null> {
   if (!(await isUsableRepoPathAsync(entry.path))) return "missing";
   if (await prunedWorktree(entry.path)) return "notWorkingTree";
   const presence = await repoPresence(entry.path, gitPath);
   if (presence.kind === "unknown") return "unknown";
   if (presence.kind === "notRepo") return "notWorkingTree";
-  const key = await commonDirOf(repository, gitPath);
-  return key === null ? "otherRepository" : worktreeUnusable(entry, key, gitPath);
+  return unusableOf(entry, await commonDirOf(repository, gitPath), gitPath);
 }

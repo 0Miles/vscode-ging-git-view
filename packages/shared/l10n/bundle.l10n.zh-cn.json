@@ -716,6 +716,7 @@
   "desktop.worktree.cannotOpen.missing": "无法在新标签页中打开 {0}：找不到这个文件夹，它所在的磁盘可能没有连接。",
   "desktop.worktree.cannotOpen.notWorkingTree": "无法在新标签页中打开 {0}：这个文件夹已经不是 working tree 的顶端。",
   "desktop.worktree.cannotOpen.otherRepository": "无法在新标签页中打开 {0}：这个文件夹现在是另一个仓库的 working tree。",
+  "desktop.worktree.cannotOpen.notListed": "无法在新标签页中打开 {0}：它已经不是这个仓库的 worktree。",
   "desktop.sideView.removeWorktree": "移除",
   "desktop.worktree.cannotRemove.main": "主 worktree 无法移除",
   "desktop.worktree.cannotRemove.locked": "已锁定：先解除锁定才能移除",

@@ -38,10 +38,12 @@ _取代 ADR-0027 #393 補記中「每個 Tab 交給圖形的 `RepoSource` 只有
 
 **「切換之前先問」的第一件事從側檢視移到 Tab:上面那一條說 core 的 `worktreeUnusable` 比對資料夾的 common dir 與 Tab 的存放庫，現在比對的是 Tab 的鍵，而且由 [tabWindow.ts](../../apps/desktop/src/tabWindow.ts) 自己問;其餘仍然成立。**
 
-- **`switchWorktree` 與 `openStandalone` 自己確認。** 兩者都經注入的 `unusable`(core 的 `worktreeUnusableIn`):從存放庫的 common dir 列出它的 worktree,確認資料夾列在其中、不是 bare、不是 prunable、還在、是 working tree 的頂端、common dir 等於 Tab 的鍵。不是就回 `{ unusable: 原因 }`,Tab 不動、不開新 Tab;呼叫端(側檢視、圖形、移除 worktree)不再各自先檢查。原因到訊息的對應只有側檢視一處(切換與開新 Tab 各一句)。
+- **`switchWorktree` 與 `openStandalone` 自己確認。** 兩者都經注入的 `unusable`(core 的 `worktreeUnusableIn`):從存放庫的 common dir 列出它的 worktree,確認資料夾列在其中、不是 bare、不是 prunable、還在、是 working tree 的頂端、common dir 等於 Tab 的鍵。不是就回 `{ unusable: 原因 }`,Tab 不動、不開新 Tab;呼叫端(側檢視、圖形、移除 worktree)不再各自先檢查。git 列得出清單卻沒有列它(手動搬走或複製的 worktree,common dir 仍相同)時，原因是新增的 `notListed`。原因到訊息的對應只有側檢視一處(切換與開新 Tab 各一句)。
+- **確認有時限。** 它在開啟、切換、還原的同一列裡跑，消失的網路磁碟上的資料夾可能永遠不回答，所以與還原的檢查一樣等 `STORED_CHECK_MS`(5 秒);時間到或失敗都當成資料夾不在(`missing`),後面排隊的動作照常進行。
 - **以 Tab 的鍵比對，不從 Tab 顯示的資料夾重新找 common dir。** 顯示的資料夾可能已被刪除，那時找不到 common dir,舊的比對會把同存放庫的其他 worktree 說成「屬於另一個存放庫」。git 當初說不出存放庫(以路徑為鍵)的 Tab,改問 git 它顯示的資料夾或存放庫;都說不出來時視為另一個存放庫的。
 - **「可切換」只有一條規則。** core 的 `listedWorktreeUnusable`(非 bare、非 prunable)是交給圖形的 worktree、側檢視的 `switchable` 欄位與切換前檢查共用的第一步。
-- **開啟資料夾時，顯示著它的 Tab 若是另一個存放庫的(git 現在給的鍵不同),不重用那個 Tab。** 資料夾開在它真正存放庫的 Tab(沒有就新開),原 Tab 的鍵與存放庫不變。
+- **開啟資料夾時，顯示著它的 Tab 若是另一個存放庫的(git 現在給的鍵不同),不重用那個 Tab。** 資料夾開在它真正存放庫的 Tab(沒有就新開),原 Tab 的鍵與存放庫不變。獨立 worktree Tab 的鍵是 `standalone:<路徑>`,不是存放庫的，所以以它記下的存放庫比對：名稱相同就是同一個，不同時再問 git 那個存放庫的鍵。
+- **這是「同一個 working tree 同一時間至多由一個 Tab 顯示」的例外。** 原 Tab 仍顯示著那個資料夾(它的圖形是舊存放庫的),新 Tab 也顯示它，兩個 Tab 以同一個路徑為 `branchFilterStore` 的鍵。驗收要求原 Tab 不變，所以接受這個例外;原 Tab 下一次切換或關閉後就不再重疊。
 
 ## 為什麼未來的讀者會困惑
 

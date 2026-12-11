@@ -13,7 +13,7 @@
  * factories handed in — Electron's in main.ts, fakes in the tests. */
 
 import { resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
-import type { WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import type { FolderUnusable, WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import type { ExtensionState } from "@ging/core/extensionState";
 import type { HostLogger, L10n } from "@ging/core/host/ports";
 import type { TabStates } from "@ging/core/tabStates";
@@ -152,7 +152,7 @@ export type TabWindowDeps<V, P extends TabPageLike, W extends TabPageLike = P> =
   storedWorktreeUnusable(
     entry: WorktreeEntry,
     repository: string
-  ): Promise<WorktreeUnusable | "unknown" | null>;
+  ): Promise<FolderUnusable | "unknown" | null>;
   /** Whether to let `tab`, busy (`TabPageLike.busy`), go all the same —
    *  switched to `worktree` (#506), or closed (`null`, #589): what is under
    *  way there stops (`leaveQuestion`). */
@@ -360,7 +360,8 @@ const standaloneKey = (worktree: string) => `standalone:${worktree}`;
 
 /** How long a restore waits to be told whether a stored worktree can be
  *  shown, as long as `identify` may take: a git that never answers leaves
- *  it as stored (#607). */
+ *  it as stored (#607). As long, too, as a Tab waits to be told whether a
+ *  worktree is one to switch to or open: untold, it is not (#610). */
 const STORED_CHECK_MS = 5000;
 
 /** A stored worktree as `TabWindowDeps.storedWorktreeUnusable` is asked of it:
@@ -379,7 +380,7 @@ const storedWorktree = (path: string): WorktreeEntry => ({
 });
 
 /** What the log says of a stored worktree that cannot be shown, and why. */
-const UNUSABLE_SAID: Record<Exclude<WorktreeUnusable, "bare" | "prunable">, string> = {
+const UNUSABLE_SAID: Record<Exclude<FolderUnusable, "bare" | "prunable">, string> = {
   missing: "is not there",
   notWorkingTree: "is no longer a working tree",
   otherRepository: "is another repository's working tree now"
@@ -572,13 +573,31 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
   /** Why `worktree` is not one of the repository keyed `key`'s worktrees to
    *  show now (`TabWindowDeps.unusable`), said in the log; null when it is.
    *  A repository git cannot say which it is has none to tell it by: the
-   *  folder is taken as another's. The one check before a Tab is switched to
-   *  a worktree or opened standalone on it (#610). */
+   *  folder is taken as another's. The disk or git not telling within
+   *  `STORED_CHECK_MS` — a share gone away — or failing to, it is taken as
+   *  not there: in turn with every open and switch, it must not hold them
+   *  back. The one check before a Tab is switched to a worktree or opened
+   *  standalone on it (#610). */
   const refusedFor = async (
     key: string | null,
     worktree: string
   ): Promise<WorktreeRefusal | null> => {
-    const why = key === null ? "otherRepository" : await deps.unusable(worktree, key);
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const timeUp = new Promise<"untold">((answer) => {
+      late = setTimeout(() => answer("untold"), STORED_CHECK_MS);
+    });
+    const told =
+      key === null
+        ? "otherRepository"
+        : await Promise.race([deps.unusable(worktree, key), timeUp])
+            .catch(() => "untold" as const)
+            .finally(() => clearTimeout(late));
+    if (told === "untold") {
+      logger.log(
+        `tabs: git cannot tell now whether ${worktree} is a worktree to show, taken as not there`
+      );
+    }
+    const why = told === "untold" ? "missing" : told;
     if (why === null) return null;
     logger.log(`tabs: ${worktree} is not a worktree to show now: ${why}`);
     return { unusable: why };
@@ -728,17 +747,25 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     // say which repository it is when it opened — so that one working tree
     // is in one Tab only; or its repository's Tab; or, git saying nothing,
     // a Tab whose repository's main worktree this folder is.
-    const keyed = tabs.find(key);
     const shownIn = repoTabs().find((tab) => tab.content.worktree === worktree);
-    /** The repository's Tab that showed it while it was its own: git says
-     *  now that it is another repository's working tree, and that Tab keeps
-     *  its repository and key (#610). */
+    /** The Tab that showed it while it was its repository's — the
+     *  repository's Tab, or a standalone one beside it: git says now that it
+     *  is another repository's working tree, and that Tab keeps its
+     *  repository and key (#610). A standalone Tab is keyed by its folder,
+     *  not by its repository: its repository is told apart by name, or else
+     *  by git. */
     const before =
       shownIn !== undefined &&
       identified &&
-      !shownIn.content.standalone &&
       shownIn.content.identified &&
-      shownIn.repo !== key;
+      (shownIn.content.standalone
+        ? !sameFolder(shownIn.content.repository, repository) &&
+          (await deps.identify(shownIn.content.repository).then(
+            (its) => its !== null && its.key !== key,
+            () => false
+          ))
+        : shownIn.repo !== key);
+    const keyed = tabs.find(key);
     if (before) {
       logger.log(`tabs: ${worktree} is ${key}'s now, not the repository of the Tab that shows it`);
     }
@@ -933,6 +960,8 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
           : await repositoryKeyOf(repositoryTab);
       const refused = await refusedFor(key, worktree);
       if (refused !== null) return refused;
+      // The window went while git was asked: nothing opens, nothing is known.
+      if (tabs.disposed()) throw new Error(`tabs: the window is gone, not opening ${worktree}`);
       const shownIn = repoTabs().find((tab) => tab.content.worktree === worktree);
       if (shownIn !== undefined) {
         logger.log(`tabs: ${worktree} is shown in a Tab already, focusing it`);

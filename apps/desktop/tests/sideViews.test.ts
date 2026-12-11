@@ -893,7 +893,14 @@ describe("the desktop Worktrees view's host half", () => {
     ]);
   });
 
-  it.each(["bare", "prunable", "missing", "notWorkingTree", "otherRepository"] as const)(
+  it.each([
+    "bare",
+    "prunable",
+    "missing",
+    "notWorkingTree",
+    "otherRepository",
+    "notListed"
+  ] as const)(
     "says the Tab's refusal of a worktree %s alike: asked by the graph, switched to in the view, or opened in a Tab of its own (#610)",
     async (why) => {
       const { views, sent, switched, openedInNewTab, asked } = setUp(

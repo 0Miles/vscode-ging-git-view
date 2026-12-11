@@ -255,6 +255,10 @@ const REFUSED_SAYS: Record<WorktreeUnusable, Record<"switch" | "open", string>> 
   otherRepository: {
     switch: "desktop.worktree.cannotSwitch.otherRepository",
     open: "desktop.worktree.cannotOpen.otherRepository"
+  },
+  notListed: {
+    switch: "desktop.worktree.cannotSwitch.notListed",
+    open: "desktop.worktree.cannotOpen.notListed"
   }
 };
 

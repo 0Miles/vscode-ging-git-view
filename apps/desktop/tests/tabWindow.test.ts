@@ -114,7 +114,8 @@ async function standaloneTab<T>(opening: Promise<T | WorktreeRefusal>): Promise<
 /** A user data folder, and the Tabs of one session of the app over it. */
 function setUp(
   identify: (folder: string) => Promise<TabRepoIdentity | null> = folderIdentity,
-  unusable: StoredUnusable = diskUnusable
+  unusable: StoredUnusable = diskUnusable,
+  worktreeUnusable: TabWindowDeps<FakeView, FakePage>["unusable"] = diskWorktreeUnusable
 ) {
   const userData = makeTempDir("ging-tab-window-");
   const folders: string[] = [userData];
@@ -154,7 +155,7 @@ function setUp(
       },
       identify: (target) => (gitSilent ? Promise.resolve(null) : identify(target)),
       storedWorktreeUnusable: unusable,
-      unusable: diskWorktreeUnusable,
+      unusable: worktreeUnusable,
       confirmLeave: (_tab, target) => {
         leaveAsked.push(target);
         if (holding) return new Promise<boolean>((answer) => heldAnswers.push(answer));
@@ -2111,6 +2112,71 @@ describe("the checks before a Tab shows a worktree", () => {
     expect(await window.switchWorktree(tab.id, main)).toBe("switched");
     expect(tab.content.worktree).toBe(main);
     expect(logged.filter((line) => line.includes("not a worktree to show"))).toEqual([]);
+  });
+
+  it("refuses to switch a Tab to a working tree of its repository moved by hand, which git does not list", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const moved = `${linked}-moved`;
+    onTestFinished(() => rmrf(moved));
+    const { window, shown } = session();
+    const tab = await window.openRepo(main);
+
+    fs.renameSync(linked, moved);
+
+    expect(await window.switchWorktree(tab.id, moved)).toEqual({ unusable: "notListed" });
+    expect(await window.openStandalone(moved, main)).toEqual({ unusable: "notListed" });
+    expect(shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
+  });
+
+  it("opens a folder git says is another repository's now apart from the standalone Tab that showed it, which keeps its key and repository", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window } = session();
+    const repositoryTab = await window.openRepo(main);
+    const standalone = await standaloneTab(window.openStandalone(linked, main));
+    // Still its repository's: the standalone Tab showing it is the one.
+    expect(await window.openRepo(linked)).toBe(standalone);
+
+    replaceWithRepository(linked);
+    const opened = await window.openRepo(linked);
+
+    expect([opened === standalone, opened === repositoryTab]).toEqual([false, false]);
+    expect(opened.repo).toBe((await identifyRepository(linked, "git"))!.key);
+    expect(standalone.repo).toBe(`standalone:${linked}`);
+    expect(standalone.content).toMatchObject({ repository: main, standalone: true });
+    expect(repositoryTab.content).toMatchObject({ worktree: main, repository: main });
+  });
+
+  it("settles a switch, and the opens after it, when the disk or git never tells whether the worktree is one to show", async () => {
+    let asked!: () => void;
+    const askedOnce = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const { folder, session } = setUp(folderIdentity, diskUnusable, () => {
+      asked();
+      // A folder on a share gone away: nothing ever answers.
+      return new Promise(() => {});
+    });
+    const [repo, gone, other] = [folder(), folder(), folder()];
+    const { window, shown, logged } = session();
+    const tab = await window.openRepo(repo);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    const switching = window.switchWorktree(tab.id, gone);
+    const opening = window.openRepo(other);
+    await askedOnce;
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(await switching).toEqual({ unusable: "missing" });
+    expect((await opening).content.worktree).toBe(other);
+    expect(shown().map((one) => one.repo)).toEqual([repo, other]);
+    expect(logged).toContain(
+      `tabs: git cannot tell now whether ${gone} is a worktree to show, taken as not there`
+    );
   });
 
   /** A worktree of `main` that is not one to show now, for `why`. */
