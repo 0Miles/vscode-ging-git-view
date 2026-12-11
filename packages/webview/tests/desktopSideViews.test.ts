@@ -266,6 +266,20 @@ const remoteStops = () =>
 /** Tab into the Remotes tree: the keyboard lands on its tab stop. */
 const tabIntoRemotes = () =>
   document.querySelector<HTMLElement>('#remotesView .sideViewRow[tabindex="0"]')!.focus();
+/** The Stash tree's file rows, of the stashes open (#678). */
+const stashFiles = () =>
+  Array.from(document.querySelectorAll<HTMLElement>("#stashView .sideViewRow.stashFile"));
+/** Which of the Stash tree's rows hold its tab stop, as `tabindex` says (#678). */
+const stashStops = () =>
+  Array.from(document.querySelectorAll<HTMLElement>("#stashView .sideViewRow")).map((r) =>
+    r.getAttribute("tabindex")
+  );
+/** Tab into the Stash tree: the keyboard lands on its tab stop. */
+const tabIntoStashes = () =>
+  document.querySelector<HTMLElement>('#stashView .sideViewRow[tabindex="0"]')!.focus();
+/** Tab into the Worktrees tree: the keyboard lands on its tab stop. */
+const tabIntoWorktrees = () =>
+  document.querySelector<HTMLElement>('#worktreesView .sideViewRow[tabindex="0"]')!.focus();
 
 describe("the desktop side views", () => {
   let mock: ReturnType<typeof createVscodeMock>;
@@ -649,6 +663,52 @@ describe("the desktop side views", () => {
     collapseStashes();
   });
 
+  describe("a stash's file clicked or right-clicked takes the Stash tree's tab stop (#678)", () => {
+    beforeEach(() => {
+      collapseStashes();
+      // Opened: the tab stop on the stash, its two files after it.
+      clickElem(stashRow("aaa111"));
+      hear({
+        command: "sideViewStashFiles",
+        repo: DEFAULT_REPO,
+        id: "aaa111",
+        files: [
+          { path: "src/a.ts", name: "a.ts", dir: "src", badge: "M", tooltip: "src/a.ts" },
+          { path: "new.txt", name: "new.txt", dir: "", badge: "U", tooltip: "new.txt" }
+        ]
+      });
+      mock.clearMessages();
+    });
+    afterEach(() => {
+      collapseStashes();
+    });
+
+    it("on a click, and the keys go on from there", () => {
+      // aaa111, its two files, bbb222.
+      expect(stashStops()).toEqual(["0", "-1", "-1", "-1"]);
+      clickElem(stashFiles()[1]);
+
+      expect(stashStops()).toEqual(["-1", "-1", "0", "-1"]);
+      expect(sideViewPosts()).toEqual([
+        { command: "sideViewStashDiff", id: "aaa111", path: "new.txt" }
+      ]);
+      tabIntoStashes();
+      pressKey("ArrowUp");
+      expect(document.activeElement).toBe(stashFiles()[0]);
+    });
+
+    it("on a right-click, with no menu, and the keys go on from there", () => {
+      rightClick(stashFiles()[0]);
+
+      expect(menuItemLabels()).toEqual([]);
+      expect(stashStops()).toEqual(["-1", "0", "-1", "-1"]);
+      expect(sideViewPosts()).toEqual([]);
+      tabIntoStashes();
+      pressKey("ArrowDown");
+      expect(document.activeElement).toBe(stashFiles()[1]);
+    });
+  });
+
   it("asks the host to read the stashes again from its heading", () => {
     clickElem(document.querySelector('#stashView .sideViewActions [data-action="refresh"]')!);
     expect(sideViewPosts()).toEqual([{ command: "sideViewRefresh" }]);
@@ -741,6 +801,56 @@ describe("the desktop side views", () => {
     expect(sideViewPosts()).toEqual([
       { command: "sideViewWorktree", action: "switch", path: "/wt/feature" }
     ]);
+  });
+
+  describe("a worktree clicked or right-clicked takes the Worktrees tree's tab stop (#678)", () => {
+    /** Which of the main, feature and gone rows holds the Worktrees tree's
+     *  tab stop, as `tabindex` says. */
+    const worktreeStops = () =>
+      [DEFAULT_REPO, "/wt/feature", "/wt/gone"].map((path) =>
+        worktreeRow(path).getAttribute("tabindex")
+      );
+
+    beforeEach(() => {
+      // The tab stop on the main row, wherever an earlier test left it.
+      clickElem(worktreeRow(DEFAULT_REPO));
+      hear(state());
+      mock.clearMessages();
+    });
+
+    it("on a click, and the keys go on from there", () => {
+      expect(worktreeStops()).toEqual(["0", "-1", "-1"]);
+      clickElem(worktreeRow("/wt/feature"));
+
+      expect(worktreeStops()).toEqual(["-1", "0", "-1"]);
+      expect(sideViewPosts()).toEqual([
+        { command: "sideViewWorktree", action: "switch", path: "/wt/feature" }
+      ]);
+      tabIntoWorktrees();
+      pressKey("ArrowDown");
+      expect(document.activeElement).toBe(worktreeRow("/wt/gone"));
+    });
+
+    it("on a click on a row offered no switch, asking nothing", () => {
+      clickElem(worktreeRow("/wt/gone"));
+
+      expect(worktreeStops()).toEqual(["-1", "-1", "0"]);
+      expect(sideViewPosts()).toEqual([]);
+      tabIntoWorktrees();
+      pressKey("ArrowUp");
+      expect(document.activeElement).toBe(worktreeRow("/wt/feature"));
+    });
+
+    it("on a right-click, and the keys go on from there", () => {
+      rightClick(worktreeRow("/wt/gone"));
+      expect(menuItemLabels()).not.toEqual([]);
+      hideMenu();
+
+      expect(worktreeStops()).toEqual(["-1", "-1", "0"]);
+      tabIntoWorktrees();
+      pressKey("ArrowUp");
+      expect(document.activeElement).toBe(worktreeRow("/wt/feature"));
+    });
   });
 
   it("offers Reveal and Copy Path, Reveal greyed out and doing nothing where the folder is not there", () => {

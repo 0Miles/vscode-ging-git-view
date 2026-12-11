@@ -33,6 +33,7 @@ import type {
 import {
   isMenuKey,
   keyboardMenuEvent,
+  moveTabStop,
   redrawTree,
   rowKeyed,
   rowOf,
@@ -185,15 +186,21 @@ export function createStashView(
 
   body.addEventListener("click", (e) => {
     const row = rowOf(e.target);
-    if (row !== null) activate(row);
+    if (row === null) return;
+    // The keys go on from the row clicked, before any state comes (#678).
+    moveTabStop(body, row);
+    activate(row);
   });
   body.addEventListener("contextmenu", (e) => {
     const row = rowOf(e.target);
-    if (row === null || row.dataset.path !== undefined || row.dataset.stash === undefined) return;
+    if (row === null || row.dataset.stash === undefined) return;
+    focusKey = row.dataset.key!;
+    moveTabStop(body, row);
+    // A file has no menu: it takes the tab stop all the same (#678).
+    if (row.dataset.path !== undefined) return;
     e.preventDefault();
     // Not on to the document, whose listener closes the menu just raised.
     e.stopPropagation();
-    focusKey = row.dataset.key!;
     openMenu(e, row);
   });
 
