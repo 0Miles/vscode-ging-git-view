@@ -716,6 +716,7 @@
   "desktop.worktree.cannotOpen.missing": "Cannot open {0} in a new Tab: the folder is not there. Its disk may not be connected.",
   "desktop.worktree.cannotOpen.notWorkingTree": "Cannot open {0} in a new Tab: the folder is no longer the top of a working tree.",
   "desktop.worktree.cannotOpen.otherRepository": "Cannot open {0} in a new Tab: the folder is now another repository's working tree.",
+  "desktop.worktree.cannotOpen.notListed": "Cannot open {0} in a new Tab: it is no longer a worktree of this repository.",
   "desktop.sideView.removeWorktree": "Remove",
   "desktop.worktree.cannotRemove.main": "The main worktree cannot be removed",
   "desktop.worktree.cannotRemove.locked": "Locked: unlock it before removing it",

@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { GitSpawnOptions, GitSpawnResult } from "@ging/core/backend/gitSpawn";
+import type { WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import { createGraphInstance } from "@ging/desktop/graphInstance";
 import { createRecentRepos } from "@ging/desktop/recentRepos";
 import { createSharedServices } from "@ging/desktop/sharedServices";
@@ -179,12 +180,15 @@ function setUp() {
     switches = true,
     {
       standalone = false,
-      elsewhere = new Set<string>()
+      elsewhere = new Set<string>(),
+      refuses = {}
     }: {
       /** A standalone worktree Tab's instance (#516). */
       standalone?: boolean;
       /** The worktrees another Tab shows. */
       elsewhere?: Set<string>;
+      /** Why its Tab refuses a worktree, by path (#610). */
+      refuses?: Record<string, WorktreeUnusable>;
     } = {}
   ) => {
     const page = fakeWebview();
@@ -207,9 +211,11 @@ function setUp() {
       tabWorktrees: standalone
         ? null
         : {
+            // The Tab refuses a worktree not to show now, by why (#610).
             switchTo: async (target) => {
+              if (refuses[target] !== undefined) return { unusable: refuses[target] };
               switched.push(target);
-              return switches;
+              return switches ? "switched" : "kept";
             },
             shownElsewhere: (target) => elsewhere.has(target),
             listed: () => {},
@@ -218,7 +224,11 @@ function setUp() {
             asking: () => false
           },
       // A standalone worktree Tab's too (ruling 592-1).
-      openInNewTab: async (target) => void openedInNewTab.push(target),
+      openInNewTab: async (target) => {
+        if (refuses[target] !== undefined) return { unusable: refuses[target] };
+        openedInNewTab.push(target);
+        return null;
+      },
       channel: page.webview,
       prompts: ports.prompts,
       postSideView: (message) => {
@@ -788,6 +798,50 @@ describe("a graph instance", () => {
     expect(logged).toContain(`tabs: the Tab on ${main} stays on it, not ${repos[1]}`);
   });
 
+  it("asks its Tab to switch to another worktree of its repository once its own folder was deleted, saying nothing (#610)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const linked = `${main}-linked`;
+    git(["worktree", "add", linked, "-b", "linked"], main);
+    onTestFinished(() => rmrf(linked));
+    const page = open(linked);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() =>
+      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked])
+    );
+
+    rmrf(linked);
+    await page.instance.sideView({ command: "sideViewWorktree", action: "switch", path: main });
+
+    expect(page.switched).toEqual([main]);
+    expect(page.asked.filter((call) => call[0] === "showError")).toEqual([]);
+  });
+
+  it("offers its graph, and marks switchable in its Worktrees view, the same worktrees of its own: none bare or prunable (#610)", async () => {
+    const { repos, open } = setUp();
+    const bare = `${repos[0]}-project.git`;
+    git(["clone", "-q", "--bare", repos[0], bare], repos[0]);
+    const [one, two] = [`${bare}-one`, `${bare}-two`];
+    git(["--git-dir", bare, "worktree", "add", "-q", one, "main"], repos[0]);
+    git(["--git-dir", bare, "worktree", "add", "-q", "-b", "two", two], repos[0]);
+    onTestFinished(() => [one, two, bare].forEach(rmrf));
+    // Gone: git would prune it.
+    rmrf(two);
+    const page = open(one);
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.worktrees).toHaveLength(3));
+
+    expect(page.sideViews.at(-1)?.worktrees?.map((w) => [w.path, w.switchable])).toEqual([
+      [bare, false],
+      [one, true],
+      [two, false]
+    ]);
+    expect(Object.keys(page.instance.pageViewState().repos)).toEqual([one]);
+    await page.receive({ command: "selectRepo", repo: bare });
+    await page.receive({ command: "selectRepo", repo: two });
+    expect(page.switched).toEqual([]);
+  });
+
   it("opens a worktree of its own in a Tab of its own, and marks one another Tab shows (#516)", async () => {
     const { repos, open } = setUp();
     const main = repos[0];
@@ -1121,7 +1175,8 @@ describe("a graph instance", () => {
     const dotGit = path.join(broken, ".git");
     fs.rmSync(dotGit);
     fs.writeFileSync(dotGit, "gitdir: /nowhere/at/all\n");
-    const page = open(main);
+    // Which its Tab refuses, by why (`TabWindow.switchWorktree`, #610).
+    const page = open(main, () => null, true, { refuses: { [broken]: "notWorkingTree" } });
     await page.instance.sideView({ command: "sideViewReady" });
     await vi.waitFor(() =>
       expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken])
@@ -1180,7 +1235,7 @@ describe("a graph instance", () => {
     const dotGit = path.join(broken, ".git");
     fs.rmSync(dotGit);
     fs.writeFileSync(dotGit, "gitdir: /nowhere/at/all\n");
-    const page = open(main);
+    const page = open(main, () => null, true, { refuses: { [broken]: "notWorkingTree" } });
     await page.instance.sideView({ command: "sideViewReady" });
     await vi.waitFor(() =>
       expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken])
@@ -1231,7 +1286,8 @@ describe("a graph instance", () => {
     const good = fs.readFileSync(dotGit, "utf8");
     fs.rmSync(dotGit);
     fs.writeFileSync(dotGit, "gitdir: /nowhere/at/all\n");
-    const page = open(main);
+    const refuses: Record<string, WorktreeUnusable> = { [broken]: "notWorkingTree" };
+    const page = open(main, () => null, true, { refuses });
     await page.instance.sideView({ command: "sideViewReady" });
     await vi.waitFor(() =>
       expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken])
@@ -1244,6 +1300,7 @@ describe("a graph instance", () => {
     // Repaired, then listed again by the Worktrees view.
     fs.rmSync(dotGit);
     fs.writeFileSync(dotGit, good);
+    delete refuses[broken];
     page.instance.refresh();
 
     await vi.waitFor(() => expect(shown()).toEqual([main, broken]));

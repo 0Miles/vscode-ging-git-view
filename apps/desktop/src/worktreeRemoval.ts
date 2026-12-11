@@ -28,7 +28,14 @@ import type { HostLogger, L10n } from "@ging/core/host/ports";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 
 import type { Tab } from "./tabs";
-import { isRepoTab, type TabContent, type TabPageLike, type TabWindow } from "./tabWindow";
+import {
+  isRefusal,
+  isRepoTab,
+  type TabContent,
+  type TabPageLike,
+  type TabWindow
+} from "./tabWindow";
+import { refusedMessage } from "./worktreeRefused";
 import {
   cannotRemove,
   cannotRemoveMessage,
@@ -178,10 +185,19 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           const opening = was.standalone
             ? window.openStandalone(was.worktree, was.repository, { background: true })
             : window.openRepo(was.worktree, { background: true });
-          opening.catch((e: unknown) =>
-            deps.logger.logError(
-              `worktree.remove: opening ${was.worktree} again failed: ${String(e)}`
-            )
+          opening.then(
+            (opened) => {
+              // Not one to show now, by the Tab's checks (#610).
+              if (isRefusal(opened)) {
+                deps.logger.logError(
+                  `worktree.remove: ${was.worktree} not opened again: ${opened.unusable}`
+                );
+              }
+            },
+            (e: unknown) =>
+              deps.logger.logError(
+                `worktree.remove: opening ${was.worktree} again failed: ${String(e)}`
+              )
           );
         }
       };
@@ -192,13 +208,24 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
         leaving: { switchBack: current, closeTab: said.some((t) => t !== tab) },
         signal,
         release: async () => {
-          if (refused()) return false;
           // In turn with the opens and switches asked before (#619): one on
-          // the main worktree, or on this one, is in the Tabs by then.
+          // the main worktree, or on this one, is in the Tabs by then — once
+          // git has told it a worktree to show (#610).
+          await window.settled();
+          if (refused()) return false;
           if (current) {
             const switched = await window.switchWorktree(tab.id, window.resolve(main));
             if (switched === "elsewhere") {
               refuse("mainElsewhere");
+              return false;
+            }
+            // The main worktree no working tree of the repository to show
+            // now: said by why, as the Worktrees view says it (#610).
+            if (isRefusal(switched)) {
+              deps.logger.log(
+                `worktree.remove: cannot go back to ${main}: ${switched.unusable}, ${worktree} kept`
+              );
+              void prompts.showError(refusedMessage(deps.l10n, main, switched, "switch"));
               return false;
             }
             if (switched !== "switched") {
@@ -207,8 +234,6 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
               );
               return false;
             }
-          } else {
-            await window.settled();
           }
           if (refused()) return false;
           for (const other of onWorktree().filter((t) => t !== tab)) {
