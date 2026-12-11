@@ -237,7 +237,9 @@ test("a Tab whose folder has gone comes back saying so, until it is closed", asy
 
   electronApp = await launch();
   window = await windowPage(electronApp);
-  expect((await stripTabs(window)).map(({ title }) => title)).toEqual([path.basename(kept.path)]);
+  await expect
+    .poll(async () => (await stripTabs(window)).map(({ title }) => title))
+    .toEqual([path.basename(kept.path)]);
 });
 
 test("a Tab whose folder is deleted while it is open stops watching it, says so once, and the app goes on (#515)", async () => {
