@@ -3,7 +3,6 @@ import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { identifyRepository } from "@ging/core/extension/repoWorktrees";
 import { ExtensionState } from "@ging/core/extensionState";
 import type { StateStore } from "@ging/core/host/ports";
 import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";

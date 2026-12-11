@@ -694,7 +694,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   ): Promise<boolean> =>
     tabTook(
       asked.open(window.resolve(repo)).then((tab) => {
-        recent?.opened(tab.content.repository);
+        // Keyed as its Tab is: a bare repository's worktrees are one entry (#608).
+        recent?.opened(tab.content.repository, tab.repo);
         // Open Recent's order changed after the Tabs' did, which rebuilt the menu.
         syncMenu();
       }),
@@ -1380,8 +1381,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       store: host.storage.workspace,
       repoSource: host.repoSource,
       // A linked worktree an earlier version listed stands for its repository
-      // (#506).
-      identify: (folder) => recentIdentity(folder, desktopGitPath(), (repo) => repo),
+      // (#506): its main worktree as the Tabs and the known set spell it
+      // (#608).
+      identify: (folder) =>
+        recentIdentity(folder, desktopGitPath(), (repo) => tabWindow?.resolve(repo) ?? repo),
       // A folder found otherwise than the list said, or the list otherwise
       // ordered: every new tab's Welcome page and Open Recent's menu say so.
       onChange: () => {
