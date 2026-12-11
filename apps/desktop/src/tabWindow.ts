@@ -236,6 +236,10 @@ export type TabWindow<V, P extends TabPageLike, W extends TabPageLike = P> = {
   /** Settles once every open, switch and restore asked before it has
    *  (#619): the Tabs as they leave them, nothing changed of its own. */
   settled(): Promise<void>;
+  /** Whether a repository's Tab — standalone or not — is on `repository`,
+   *  as the recent list names it (`RepoTabContent.repository`): what the
+   *  Welcome page's Forget leaves on the list (#607). */
+  holds(repository: string): boolean;
   /** Bring back the Tabs the app was left with, in their order, the one in
    *  front again in front: each on its current worktree, or — that one not
    *  there now — on its repository's main worktree, if that is. No two on one
@@ -849,6 +853,9 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
 
   const settled = () => inTurn(async () => {});
 
+  const holds = (repository: string) =>
+    repoTabs().some((tab) => tab.content.repository === repository);
+
   /** What a stored Tab shows now: its worktree, or — a repository's Tab —
    *  its repository's main worktree when the worktree's folder is not there
    *  and the main's is. A standalone worktree Tab shows its own or none. */
@@ -1075,6 +1082,7 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     switchWorktree,
     openStandalone,
     settled,
+    holds,
     restore
   };
 }

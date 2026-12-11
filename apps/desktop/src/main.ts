@@ -86,7 +86,7 @@ import {
 } from "./launchArgs";
 import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./page";
 import { keepPageInPlace } from "./pageGuard";
-import { createRecentRepos, type RecentRepos } from "./recentRepos";
+import { createRecentRepos, forgetUnlessHeld, type RecentRepos } from "./recentRepos";
 import { createRepoCloning, type RepoCloning } from "./repoCloning";
 import { type AskedRepoOpen, createRepoOpening, type RepoOpening } from "./repoOpening";
 import { type RepoToOpen, repoToOpen } from "./repoToOpen";
@@ -702,15 +702,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       (e: unknown) => logger.logError(`tabs: opening ${repo} failed: ${String(e)}`)
     );
 
-  /** Take `repo` off the recent list — unless a Tab has it open: the Tab's
-   *  graph is shown its repository from the known set (graphInstance.ts). */
+  /** Take `repo` off the recent list — unless a Tab is on it. */
   const forgetRecent = (repo: string) => {
-    if (tabList().some((tab) => isRepoTab(tab) && tab.content.repository === repo)) {
-      logger.log(`recent: ${repo} is open in a Tab, kept on the list`);
-      return;
-    }
-    logger.log(`recent: forgetting ${repo}`);
-    recent?.forget(repo);
+    if (recent === null) return;
+    forgetUnlessHeld(recent, repo, (held) => tabWindow?.holds(held) ?? false, logger);
   };
 
   /** What the window's own page posted: the strip's requests. */
