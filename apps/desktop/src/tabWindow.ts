@@ -307,6 +307,62 @@ export function tabStripEntries<C>(
   }));
 }
 
+/** The tooltips of the repositories' Tabs on the strip (`tabStripEntries`). */
+export type TabTooltips = {
+  /** A repository's Tab's tooltip: the worktree it shows. A standalone
+   *  worktree Tab's (#516) names its repository too: a bare repository by its
+   *  own folder, as git lists it first, once its worktrees are listed — not
+   *  `repository`, which names the worktree it was opened from for want of a
+   *  main worktree (#613). Only what is shown: `repository` stays, as the
+   *  recent list names it. */
+  tooltip(
+    l10n: Pick<L10n, "t">,
+    content: Pick<RepoTabContent<unknown, TabPageLike>, "worktree" | "repository" | "standalone">
+  ): string;
+};
+
+/** The strip's tooltips, a standalone worktree Tab's repository listed once
+ *  for each worktree such a Tab shows, off the caller's thread. */
+export function createTabTooltips(deps: {
+  /** Every worktree of the repository the working tree at `worktree`
+   *  belongs to, the main one first, as git lists them; throws or rejects
+   *  when git cannot. */
+  list(worktree: string): Promise<readonly WorktreeEntry[]>;
+  /** A standalone worktree Tab's repository was listed: the strip is told
+   *  its tooltips again. */
+  onLearned(): void;
+}): TabTooltips {
+  /** By worktree: its bare repository's folder, or null when its repository
+   *  has a main worktree — or git could not list it, `repository` then named
+   *  as before. */
+  const bareOf = new Map<string, string | null>();
+  const listing = new Set<string>();
+  const learn = (worktree: string) => {
+    listing.add(worktree);
+    // A list that throws at once — simple-git's client made on a folder not
+    // there — fails as one that rejects: the strip is drawn all the same.
+    void Promise.resolve()
+      .then(() => deps.list(worktree))
+      .then(
+        ([first]) => (first?.bare === true ? first.path : null),
+        () => null
+      )
+      .then((bare) => {
+        listing.delete(worktree);
+        bareOf.set(worktree, bare);
+        deps.onLearned();
+      });
+  };
+  return {
+    tooltip: (l10n, { worktree, repository, standalone }) => {
+      if (!standalone) return worktree;
+      const bare = bareOf.get(worktree);
+      if (bare === undefined && !listing.has(worktree)) learn(worktree);
+      return l10n.t("desktop.tab.worktreeTooltip", worktree, bare ?? repository);
+    }
+  };
+}
+
 /** What the user is asked before a busy Tab is let go of
  *  (`TabWindowDeps.confirmLeave`): switched to `worktree` (#506), or closed
  *  (`null`, #589) — a new tab's `clone` running (`RepoCloning.cloneRunning`)

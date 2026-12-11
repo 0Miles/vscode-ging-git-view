@@ -4,8 +4,6 @@
  * (#388, #393), and a new one each time it switches to another of its
  * repository's worktrees (#506). */
 
-import path from "node:path";
-
 import { type GitClient, gitClientFactory } from "@ging/core/backend/gitClient";
 import { type NetworkGit, stoppableNetworkCommands } from "@ging/core/backend/gitRun";
 import { repoPresence } from "@ging/core/backend/utils/repoPresence";
@@ -80,6 +78,11 @@ type GraphInstanceOptions = {
    *  view lists (#506); null in a standalone worktree Tab (#516), which shows
    *  `repo` and no other worktree, with no Worktrees view. */
   tabWorktrees: TabWorktrees | null;
+  /** Open `path`, a worktree of its repository, in a standalone worktree Tab
+   *  — or bring the Tab showing it to the front (#516): one its Worktrees
+   *  view listed, or — in a standalone worktree Tab — one its branch menus'
+   *  Checkout in New Worktree… added (ruling 592-1). */
+  openInNewTab: (path: string) => Promise<void>;
   /** Its page. */
   channel: WebviewChannel;
   /** Asks in its own page: a prompt git raises comes back here. */
@@ -109,11 +112,13 @@ export type TabWorktrees = {
    *  another on it. Settles on whether it did: a busy Tab may be kept where
    *  it is. */
   switchTo: (path: string) => Promise<boolean>;
-  /** Open `path`, a worktree its Worktrees view listed, in a standalone
-   *  worktree Tab — or bring the Tab showing it to the front (#516). */
-  openInNewTab: (path: string) => Promise<void>;
-  /** Whether a Tab other than its own shows the worktree at `path` (#516). */
+  /** Whether a Tab other than its own shows the worktree at `path` (#516):
+   *  asked of every row its Worktrees view sends, so never of the disk on
+   *  the main process's thread (#613). */
   shownElsewhere: (path: string) => boolean;
+  /** Told the worktrees each listing that landed lists, as git spells them:
+   *  their real paths are learned off the main process's thread (#613). */
+  listed: (paths: readonly string[]) => void;
   /** Remove `path`, a linked worktree its Worktrees view listed (#510) in
    *  `listed` — git's listing, the main worktree first, git run there (a
    *  bare repository's folder included). `signal` aborts once the instance
@@ -191,6 +196,7 @@ export function createGraphInstance(
   {
     repo,
     tabWorktrees,
+    openInNewTab,
     channel: pageChannel,
     prompts,
     postSideView: postSideViewToPage,
@@ -569,6 +575,7 @@ export function createGraphInstance(
     const before = paths(listedWorktrees);
     refused.clear();
     listedWorktrees = entries;
+    tabWorktrees?.listed(entries.map((entry) => entry.path));
     if (paths(entries) !== before) postRepos(shared.repoSource.getRepos());
   };
 
@@ -685,9 +692,10 @@ export function createGraphInstance(
             list: () => loadWorktrees(gitClients.gitClientFor(repo)),
             unusable: (entry) => worktreeUnusable(entry, repo, shared.gitPath()),
             switchTo: tabWorktrees.switchTo,
-            openInNewTab: tabWorktrees.openInNewTab,
+            openInNewTab,
             shownElsewhere: tabWorktrees.shownElsewhere,
-            reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
+            // Spelled as the system spells it by the view (#613).
+            reveal: (folder) => shared.os.showItemInFolder(folder),
             listed: worktreesListed,
             remove: (folder, listed) => tabWorktrees.remove(folder, listed, disposed.signal),
             asking: tabWorktrees.asking,
@@ -699,6 +707,12 @@ export function createGraphInstance(
             unlock: (folder) => worktreeCommands.unlock(repo, folder),
             prune: () => worktreeCommands.prune(repo)
           },
+    // A standalone worktree Tab adds one from its branch menus all the same,
+    // opened in a Tab of its own (ruling 592-1).
+    standaloneAdd:
+      tabWorktrees === null
+        ? { add: (branch) => worktreeCommands.addNamed(repo, branch), openInNewTab }
+        : null,
     formatDate: (unixSec) => new Date(unixSec * 1000).toLocaleString(),
     logger,
     nowMs: () => Date.now()

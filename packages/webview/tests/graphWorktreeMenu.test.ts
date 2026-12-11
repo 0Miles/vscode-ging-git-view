@@ -209,11 +209,22 @@ describe("the graph's worktree items in the desktop entry", () => {
     expect(posted()).toEqual([{ command: "sideViewAddWorktreeAtCommit", commit: BASE }]);
   });
 
-  it("are not there in a standalone worktree Tab (#516)", () => {
+  it("put Checkout in New Worktree… in a standalone worktree Tab too, adding as the Branches view does (ruling 592-1)", () => {
     hear(sideViewState(false));
-    expect(entriesOn(chip("head", "feature"))).toEqual(own.feature);
-    expect(entriesOn(chip("head", "main"))).toEqual(own.main);
-    expect(entriesOn(chip("remote", "origin/topic"))).toEqual(own.remote);
+    expect(entriesOn(chip("head", "feature"))).toEqual(
+      withAfter(own.feature, "Checkout Branch", WORDS.checkoutInNewWorktree)
+    );
+    expect(entriesOn(chip("remote", "origin/topic"))).toEqual(
+      withAfter(own.remote, "Checkout Branch…", WORDS.checkoutInNewWorktree)
+    );
+    rightClick(chip("head", "feature"));
+    clickElem(item(WORDS.checkoutInNewWorktree)!);
+
+    expect(posted()).toEqual([{ command: "sideViewAddWorktree", branch: "feature" }]);
+  });
+
+  it("leave the worktree from a commit out of a standalone worktree Tab (#516)", () => {
+    hear(sideViewState(false));
     expect(entriesOn(graphRow(BASE))).toEqual(own.commit);
   });
 });

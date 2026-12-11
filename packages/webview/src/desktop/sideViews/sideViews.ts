@@ -642,20 +642,19 @@ export function startSideViews(
         : singleBranchMenu(leaf, menuContext(), {
             run: (action) => runOn(action, leaf),
             cleanup: () => graph.openCleanup(repo),
-            // The desktop host's own (#509), where the Tab has a Worktrees
-            // view: a standalone worktree Tab has none (#516).
-            newWorktree: state.worktreesShown
-              ? checkoutInNewWorktreeItem(
-                  leaf.branch,
-                  leaf,
-                  {
-                    label: strings.checkoutInNewWorktree,
-                    head: strings.checkoutInNewWorktreeHead,
-                    elsewhere: strings.checkoutInNewWorktreeElsewhere
-                  },
-                  () => post({ command: "sideViewAddWorktree", branch: leaf.branch })
-                )
-              : undefined
+            // The desktop host's own (#509), in every Tab: a standalone
+            // worktree Tab's opens the worktree added in a Tab of its own
+            // (ruling 592-1).
+            newWorktree: checkoutInNewWorktreeItem(
+              leaf.branch,
+              leaf,
+              {
+                label: strings.checkoutInNewWorktree,
+                head: strings.checkoutInNewWorktreeHead,
+                elsewhere: strings.checkoutInNewWorktreeElsewhere
+              },
+              () => post({ command: "sideViewAddWorktree", branch: leaf.branch })
+            )
           });
     graph.showContextMenu(e, items, row);
   };

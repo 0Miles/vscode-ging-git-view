@@ -3,13 +3,19 @@ import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { identifyRepository, storedWorktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
+import {
+  identifyRepository,
+  loadWorktrees,
+  storedWorktreeUnusable
+} from "@ging/core/extension/repoWorktrees";
 import { ExtensionState } from "@ging/core/extensionState";
 import { TabStates } from "@ging/core/tabStates";
 import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
 import { createRecentRepos, forgetUnlessHeld, recentIdentity } from "@ging/desktop/recentRepos";
 import {
+  createTabTooltips,
   createTabWindow,
   isRepoTab,
   layoutTabViews,
@@ -1854,18 +1860,91 @@ describe("new tabs", () => {
   });
 });
 
+/** A bare repository (`git clone --bare`) and two worktrees of it. */
+const bareWithWorktrees = () => {
+  const source = toRepoPath(makeRepo());
+  const bare = `${source}-bare.git`;
+  git(["clone", "--bare", source, bare], source);
+  const [w1, w2] = [`${source}-w1`, `${source}-w2`];
+  git(["worktree", "add", w1, "-b", "w1"], bare);
+  git(["worktree", "add", w2, "-b", "w2"], bare);
+  onTestFinished(() => [w1, w2, bare, source].forEach(rmrf));
+  return { bare, w1, w2 };
+};
+
+describe("a standalone worktree Tab's tooltip (#516, #613)", () => {
+  const l10n = { t: (key: string, ...args: unknown[]) => [key, ...args].join("|") };
+  /** The worktrees as the main process lists them: real git. */
+  const list = (worktree: string) =>
+    loadWorktrees(createRepoGitClients({ gitPath: () => "git" }).gitClientFor(worktree));
+
+  it("names a bare repository by its own folder, as git lists it first, not the worktree it was opened from", async () => {
+    const { session } = setUp(gitIdentity);
+    const { bare, w1, w2 } = bareWithWorktrees();
+    const { window } = session();
+    const first = await window.openRepo(window.resolve(w1));
+    const alone = await window.openStandalone(window.resolve(w2), first.content.repository);
+    let learned = 0;
+    const tooltips = createTabTooltips({ list, onLearned: () => (learned += 1) });
+
+    tooltips.tooltip(l10n, alone.content);
+    await vi.waitFor(() => expect(learned).toBe(1));
+
+    expect(tooltips.tooltip(l10n, alone.content)).toBe(`desktop.tab.worktreeTooltip|${w2}|${bare}`);
+    // Only what is shown (the #613 expansion's ruling 1): the Tab's
+    // repository, as the recent list names it, stays.
+    expect(alone.content.repository).toBe(w1);
+    // A repository's Tab's is its worktree alone.
+    expect(tooltips.tooltip(l10n, first.content)).toBe(w1);
+  });
+
+  it("names its repository as before when listing its worktrees throws at once: a folder gone (#613)", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window } = session();
+    const first = await window.openRepo(window.resolve(main));
+    const alone = await window.openStandalone(window.resolve(linked), first.content.repository);
+    let learned = 0;
+    let listed = 0;
+    const tooltips = createTabTooltips({
+      // As simple-git's client throws when made on a folder not there.
+      list: () => {
+        listed += 1;
+        throw new Error(`cannot use simple-git on a directory that does not exist`);
+      },
+      onLearned: () => (learned += 1)
+    });
+
+    expect(tooltips.tooltip(l10n, alone.content)).toBe(
+      `desktop.tab.worktreeTooltip|${linked}|${main}`
+    );
+    await vi.waitFor(() => expect(learned).toBe(1));
+
+    expect(tooltips.tooltip(l10n, alone.content)).toBe(
+      `desktop.tab.worktreeTooltip|${linked}|${main}`
+    );
+    expect(listed).toBe(1);
+  });
+
+  it("names a repository with a main worktree by it, as before", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window } = session();
+    const first = await window.openRepo(window.resolve(main));
+    const alone = await window.openStandalone(window.resolve(linked), first.content.repository);
+    let learned = 0;
+    const tooltips = createTabTooltips({ list, onLearned: () => (learned += 1) });
+
+    tooltips.tooltip(l10n, alone.content);
+    await vi.waitFor(() => expect(learned).toBe(1));
+
+    expect(tooltips.tooltip(l10n, alone.content)).toBe(
+      `desktop.tab.worktreeTooltip|${linked}|${main}`
+    );
+  });
+});
+
 describe("the recent list, told of the Tabs as the main process tells it (#608)", () => {
-  /** A bare repository (`git clone --bare`) and two worktrees of it. */
-  const bareWithWorktrees = () => {
-    const source = toRepoPath(makeRepo());
-    const bare = `${source}-bare.git`;
-    git(["clone", "--bare", source, bare], source);
-    const [w1, w2] = [`${source}-w1`, `${source}-w2`];
-    git(["worktree", "add", w1, "-b", "w1"], bare);
-    git(["worktree", "add", w2, "-b", "w2"], bare);
-    onTestFinished(() => [w1, w2, bare, source].forEach(rmrf));
-    return { w1, w2 };
-  };
   /** One session's window and recent list; `open` opens a folder as the
    *  main process does (`openAsked`): its Tab's repository goes first. */
   const withRecent = (session: ReturnType<typeof setUp>["session"]) => {

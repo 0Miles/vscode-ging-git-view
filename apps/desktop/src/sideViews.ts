@@ -14,6 +14,8 @@
  * core's own (`LISTED_STASH_ACTIONS`), asked in the page's host prompt
  * overlay, on the stash as it was listed here. */
 
+import * as nodePath from "node:path";
+
 import { formatGitError } from "@ging/core/backend/utils/gitError";
 import { resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import { relativeAge } from "@ging/core/extension/branchActivity";
@@ -142,7 +144,8 @@ export type SideViewsDeps = {
     openInNewTab(path: string): Promise<void>;
     /** Whether another Tab shows the worktree at `path` now (#516). */
     shownElsewhere(path: string): boolean;
-    /** Show the folder at `path` in the system's file manager. */
+    /** Show the folder at `path`, spelled as the system spells it
+     *  (`systemPath`), in the system's file manager. */
     reveal(path: string): void;
     /** Told each listing that landed: what the Tab may switch to. */
     listed(entries: readonly WorktreeEntry[]): void;
@@ -173,8 +176,26 @@ export type SideViewsDeps = {
     unlock(path: string): Promise<boolean>;
     prune(): Promise<boolean>;
   } | null;
+  /** A standalone worktree Tab's (#516), which has no Worktrees view: the
+   *  branch menus' Checkout in New Worktree… adds a worktree all the same,
+   *  as #509 has it, and the worktree added is opened in a standalone
+   *  worktree Tab of its own, this Tab keeping its own (ruling 592-1). Null
+   *  in a repository's Tab, whose Worktrees view adds and switches to it
+   *  (`worktrees`). */
+  standaloneAdd: {
+    /** As `worktrees.add`. */
+    add(branch: string | null): Promise<string | null>;
+    /** Open the worktree at `path`, just added, in a standalone worktree Tab
+     *  of its own, in front — or bring the Tab showing it to the front. */
+    openInNewTab(path: string): Promise<void>;
+  } | null;
   logger: Pick<HostLogger, "logError">;
   nowMs(): number;
+  /** The system's path module: a worktree's path, as git lists it, is
+   *  handed to the system — Reveal — and to the clipboard — Copy Path — in
+   *  its spelling (`normalize`), the same for both (#613). The host's own
+   *  unless a test says. */
+  systemPath?: Pick<typeof nodePath, "normalize">;
 };
 
 export type SideViews = {
@@ -254,6 +275,8 @@ const CANNOT_OPEN: Record<WorktreeUnusable, string> = {
 
 export function createSideViews(deps: SideViewsDeps): SideViews {
   const { repo, l10n, config } = deps;
+  /** A listed worktree's path as the system spells it (#613). */
+  const systemSpelling = (folder: string) => (deps.systemPath ?? nodePath).normalize(folder);
 
   let listening = false;
   /** Disposed of: its Tab closed, or switched to another worktree (#615). */
@@ -708,8 +731,22 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     branchFacts.branches.includes(branch) &&
     worktreeRefusedOn(branch, branchFacts.head, branchFacts.checkedOutElsewhere) === null;
 
+  /** Add a worktree through `alone`, a standalone worktree Tab's, then open
+   *  it in a Tab of its own (ruling 592-1): this Tab is never switched
+   *  (#516). One that failed was said, and nothing opens; nor does anything
+   *  once this is disposed of meanwhile, as `addThenSwitch` (#615). */
+  const addThenOpen = async (
+    alone: NonNullable<SideViewsDeps["standaloneAdd"]>,
+    branch: string | null
+  ): Promise<void> => {
+    const added = await alone.add(branch);
+    if (added === null || disposed) return;
+    await alone.openInNewTab(added);
+  };
+
   /** Add a worktree on `branch` (#509), one {@link addableOn}, or on one
-   *  asked for; then switch the Tab to it. */
+   *  asked for; then switch the Tab to it — or, a standalone worktree Tab,
+   *  open it in a Tab of its own (ruling 592-1). */
   const addWorktree = async (branch: string | null): Promise<void> => {
     // A page is not to be taken at its word. Nor is the branches read last:
     // the graph's own Refresh reads the branches anew without them, so one it
@@ -718,7 +755,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       await readBranches(true);
       if (!addableOn(branch)) return;
     }
-    await addThenSwitch((view) => view.add(branch));
+    const alone = deps.worktrees === null ? deps.standaloneAdd : null;
+    if (alone !== null) await addThenOpen(alone, branch);
+    else await addThenSwitch((view) => view.add(branch));
   };
 
   /** Add a worktree on a new branch made at `commit` (#513), a full hash —
@@ -759,9 +798,10 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     openInNewTab,
     // A folder git says is not there has nothing to show.
     reveal: (entry) => {
-      if (!entry.prunable) deps.worktrees?.reveal(entry.path);
+      if (!entry.prunable) deps.worktrees?.reveal(systemSpelling(entry.path));
     },
-    copyPath: (entry) => deps.clipboard.writeText(entry.path),
+    // What is pasted names the folder Reveal shows (#613).
+    copyPath: (entry) => deps.clipboard.writeText(systemSpelling(entry.path)),
     // The main worktree is neither locked nor unlocked, as the menu greys
     // both out; nor is one locked already locked again, nor one not locked
     // unlocked.

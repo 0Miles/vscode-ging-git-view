@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { WatchPath } from "@ging/core/backend/queries/gitDirs";
+import { type Realpath, resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import type { BranchFactsResult } from "@ging/core/extension/branchFacts";
 import { createBranchFilterStore } from "@ging/core/extension/branchFilterStore";
 import type { CommitDiffRequest } from "@ging/core/extension/commitDiff";
@@ -13,7 +14,9 @@ import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { loadWorktrees, type WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import type { ListedStashHost } from "@ging/core/extension/stashList";
 import { createSideViewLayoutStore } from "@ging/desktop/sideViewLayout";
-import { createSideViews } from "@ging/desktop/sideViews";
+import { createSideViews, type SideViews } from "@ging/desktop/sideViews";
+import { createTabsShowing } from "@ging/desktop/tabsShowing";
+import type { TabWindow } from "@ging/desktop/tabWindow";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 import type { GitRepoSet, GitRepoState } from "@ging/shared/types";
 import {
@@ -28,6 +31,7 @@ import {
   fakeStorage,
   git,
   makeRepo,
+  makeTempDir,
   pushTwoStashes,
   rmrf,
   toRepoPath
@@ -145,8 +149,23 @@ function setUp(
     asking = new Set<string>(),
     standalone = false,
     checkedOutElsewhere = {},
-    adds = () => null
+    adds = () => null,
+    systemPath,
+    shownElsewhere = (target) => elsewhere.has(target),
+    askingOn = (target) => asking.has(target),
+    onListed = () => {}
   }: {
+    /** Whether another Tab shows the worktree at a path (#516), in place of
+     *  `elsewhere`. */
+    shownElsewhere?: (path: string) => boolean;
+    /** Whether a Tab on the worktree at a path waits for an answer (#510),
+     *  in place of `asking`. */
+    askingOn?: (path: string) => boolean;
+    /** Told each listing that landed, as the Tab is. */
+    onListed?: (entries: readonly WorktreeEntry[]) => void;
+    /** The system's path module, for the spelling a path is handed to the
+     *  system in (#613): the host's own by default. */
+    systemPath?: Pick<typeof path, "normalize">;
     /** Branches another worktree has checked out, with its path. */
     checkedOutElsewhere?: Record<string, string>;
     /** What adding a worktree on a branch (null: one asked for) makes: the
@@ -213,6 +232,14 @@ function setUp(
   /** The app's column layout, over storage kept in memory. */
   const layoutStorage = fakeStorage();
   const layout = createSideViewLayoutStore(layoutStorage.open().global);
+  /** Add a worktree on `branch` as git would: listed from then on. */
+  const addOn = async (branch: string | null) => {
+    addAsked.push(branch);
+    const entry = await adds(branch);
+    if (entry === null) return null;
+    worktrees.push(entry);
+    return entry.path;
+  };
   const views = createSideViews({
     repo: stashRepo ?? REPO,
     post: (message) => {
@@ -315,18 +342,15 @@ function setUp(
             return true;
           },
           openInNewTab: async (target) => void openedInNewTab.push(target),
-          shownElsewhere: (target) => elsewhere.has(target),
+          shownElsewhere,
           reveal: (target) => void revealed.push(target),
-          listed: (entries) => void listings.push(entries),
-          remove: async (target, listed) => void removed.push([target, listed[0]?.path ?? null]),
-          asking: (target) => asking.has(target),
-          add: async (branch) => {
-            addAsked.push(branch);
-            const entry = await adds(branch);
-            if (entry === null) return null;
-            worktrees.push(entry);
-            return entry.path;
+          listed: (entries) => {
+            listings.push(entries);
+            onListed(entries);
           },
+          remove: async (target, listed) => void removed.push([target, listed[0]?.path ?? null]),
+          asking: askingOn,
+          add: addOn,
           addAtCommit: async (commit) => {
             addAsked.push(`commit ${commit}`);
             const entry = await adds(commit);
@@ -360,9 +384,15 @@ function setUp(
             return true;
           }
         },
+    // A standalone worktree Tab's add, opened in a Tab of its own (ruling
+    // 592-1).
+    standaloneAdd: standalone
+      ? { add: addOn, openInNewTab: async (target) => void openedInNewTab.push(target) }
+      : null,
     formatDate: (unixSec) => `date ${unixSec}`,
     logger: { logError: (line) => told.push(`ERROR: ${line}`) },
-    nowMs: () => NOW_SEC * 1000
+    nowMs: () => NOW_SEC * 1000,
+    ...(systemPath === undefined ? {} : { systemPath })
   });
   // Its watch's timer goes with it.
   onTestFinished(() => views.dispose());
@@ -917,8 +947,28 @@ describe("the desktop Worktrees view's host half", () => {
     await views.receive({ command: "sideViewWorktree", action: "reveal", path: GONE });
     await views.receive({ command: "sideViewWorktree", action: "copyPath", path: GONE });
 
-    expect(revealed).toEqual([LINKED]);
-    expect(copied).toEqual([GONE]);
+    // As the host's system spells them: backslashes on Windows (#613).
+    expect(revealed).toEqual([path.normalize(LINKED)]);
+    expect(copied).toEqual([path.normalize(GONE)]);
+  });
+
+  it("copies a worktree's path in the spelling Reveal hands the system: git's C:/x/y as C:\\x\\y (#613)", async () => {
+    const listedAs = "C:/x/y";
+    const { views, sent, revealed, copied } = setUp(
+      {},
+      {
+        worktrees: [worktree("C:/x/main", { branch: "main" }), worktree(listedAs)],
+        systemPath: path.win32
+      }
+    );
+    await views.receive({ command: "sideViewReady" });
+    await vi.waitFor(() => expect(sent.at(-1)?.worktrees).toHaveLength(2));
+
+    await views.receive({ command: "sideViewWorktree", action: "copyPath", path: listedAs });
+    await views.receive({ command: "sideViewWorktree", action: "reveal", path: listedAs });
+
+    expect(copied).toEqual(["C:\\x\\y"]);
+    expect(revealed).toEqual(["C:\\x\\y"]);
   });
 
   it("marks each worktree another Tab shows, told again whenever the Tabs change (#516)", async () => {
@@ -949,6 +999,63 @@ describe("the desktop Worktrees view's host half", () => {
 
     expect(sent.length).toBe(before + 1);
     expect(sent.at(-1)?.worktrees?.map((w) => w.elsewhere)).toEqual([false, false, true, false]);
+  });
+
+  it("marks a worktree another Tab shows under a link's spelling, resolving no spelling on the main process's thread as it sends (#613)", async () => {
+    const parent = makeTempDir("ging-side-views-showing-");
+    onTestFinished(() => rmrf(parent));
+    // As git lists it: the folder's own spelling.
+    const linked = toRepoPath(fs.realpathSync.native(makeTempDir("ging-side-views-linked-")));
+    onTestFinished(() => rmrf(linked));
+    // The other Tab was opened on it through a link, and keeps that spelling.
+    const alias = toRepoPath(path.join(parent, "alias"));
+    fs.symlinkSync(linked, alias, "junction");
+    /** The main process's own resolving of a spelling, on its thread: what
+     *  the window's `resolve` asks. Never to run as the view sends. */
+    let resolvedOnThread = 0;
+    const onThread: Realpath = () => {
+      resolvedOnThread += 1;
+      throw new Error("a spelling resolved on the main process's thread");
+    };
+    type FakeTab = { id: number; repo: string; content: { worktree: string; page: object } };
+    const own: FakeTab = { id: 1, repo: "own", content: { worktree: REPO, page: {} } };
+    const other: FakeTab = { id: 2, repo: "other", content: { worktree: alias, page: {} } };
+    const window = {
+      tabs: { list: () => [own, other] },
+      resolve: (folder: string) =>
+        resolveToKnownRepo(
+          folder,
+          [own, other].map((tab) => tab.content.worktree),
+          onThread
+        ) ?? folder
+    } as unknown as Pick<TabWindow<unknown, never, never>, "tabs" | "resolve">;
+    let views: SideViews | undefined;
+    const showing = createTabsShowing({
+      window: () => window,
+      known: () => [],
+      onLearned: () => views?.tabsChanged()
+    });
+    const set = setUp(
+      {},
+      {
+        worktrees: [worktree(REPO, { branch: "main" }), worktree(linked, { branch: "x" })],
+        shownElsewhere: (target) =>
+          showing.shownElsewhere(target, (tab) => tab === (own as unknown)),
+        askingOn: (target) => showing.asking(target, () => false),
+        onListed: (entries) => void showing.learn(entries.map((entry) => entry.path))
+      }
+    );
+    views = set.views;
+
+    await views.receive({ command: "sideViewReady" });
+
+    await vi.waitFor(() =>
+      expect(set.sent.at(-1)?.worktrees?.map((w) => [w.path, w.elsewhere])).toEqual([
+        [REPO, false],
+        [linked, true]
+      ])
+    );
+    expect(resolvedOnThread).toBe(0);
   });
 
   it("never marks its own worktree as shown by another Tab, even when told so (#654)", async () => {
@@ -1342,18 +1449,40 @@ describe("the desktop Worktrees view's host half", () => {
       }
     );
 
-    it("adds none in a standalone worktree Tab (#516)", async () => {
-      const { views, settled, switched, addAsked } = setUp(
+    it.each([null, "old"])(
+      "adds one on %s in a standalone worktree Tab, then opens it in a Tab of its own, this one kept on its own (ruling 592-1)",
+      async (branch) => {
+        const { views, settled, switched, addAsked, openedInNewTab, listings } = setUp(
+          {},
+          { standalone: true, worktrees: listed(), adds: added }
+        );
+        await views.receive({ command: "sideViewReady" });
+        await settled();
+
+        await views.receive({ command: "sideViewAddWorktree", branch });
+
+        expect(addAsked).toEqual([branch]);
+        expect(openedInNewTab).toEqual([ADDED]);
+        // No Worktrees view to list it in, nor to switch this Tab with.
+        expect(switched).toEqual([]);
+        expect(listings).toEqual([]);
+      }
+    );
+
+    it("adds none in a standalone worktree Tab on HEAD, nor opens a Tab, when none was added (ruling 592-1)", async () => {
+      const { views, settled, addAsked, openedInNewTab } = setUp(
         {},
-        { standalone: true, worktrees: listed(), adds: added }
+        { standalone: true, worktrees: listed(), adds: () => null }
       );
       await views.receive({ command: "sideViewReady" });
       await settled();
 
-      await views.receive({ command: "sideViewAddWorktree", branch: null });
-
+      await views.receive({ command: "sideViewAddWorktree", branch: "main" });
       expect(addAsked).toEqual([]);
-      expect(switched).toEqual([]);
+      await views.receive({ command: "sideViewAddWorktree", branch: "old" });
+
+      expect(addAsked).toEqual(["old"]);
+      expect(openedInNewTab).toEqual([]);
     });
 
     describe("from a commit (#513)", () => {
