@@ -44,6 +44,7 @@ export function createGraphWorktreeMenu(
         if (strings === null) return [];
         return [
           checkoutInNewWorktreeItem(
+            target.ref,
             target,
             {
               label: strings.checkoutInNewWorktree,

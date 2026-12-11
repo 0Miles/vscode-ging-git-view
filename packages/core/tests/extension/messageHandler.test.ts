@@ -313,7 +313,11 @@ describe("actions", () => {
       checkout: false,
       force: false
     } as RequestMessage);
-    expect(h.posted).toEqual([{ command: "createBranch", status: null }]);
+    // A create reports, beside its status, which worktree held the branch
+    // when a forced one was refused (#616): none here.
+    expect(h.posted).toEqual([
+      { command: "createBranch", status: null, checkedOutElsewhere: null }
+    ]);
   });
 
   it("names the selector of a stash action refused because the stack moved", async () => {

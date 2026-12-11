@@ -72,7 +72,9 @@ describe("deleteBranches", () => {
       deleteOnRemotes: false
     });
 
-    expect(results).toEqual([{ ref: "unmerged", status: null, notFullyMerged: false }]);
+    expect(results).toEqual([
+      { ref: "unmerged", status: null, notFullyMerged: false, checkedOutElsewhere: null }
+    ]);
     expect(listed("unmerged")).toBe("");
   });
 
