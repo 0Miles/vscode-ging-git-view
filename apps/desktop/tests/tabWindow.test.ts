@@ -117,8 +117,9 @@ function setUp(
     const revealed: number[] = [];
     /** No graph's page can be made, while set. */
     let pagesFail = false;
+    const tabStates = new TabStates(storage);
     const window = createTabWindow<FakeView, FakePage>({
-      tabStates: new TabStates(storage),
+      tabStates,
       repoSource,
       logger: {
         log: (line) => logged.push(line),
@@ -174,6 +175,7 @@ function setUp(
       views,
       shown,
       storage,
+      tabStates,
       tabOn,
       repoTabs,
       revealed,
@@ -1777,6 +1779,27 @@ describe("new tabs", () => {
       { repo: a, page: "graph", focused: true },
       { repo: b, page: "graph", focused: false }
     ]);
+  });
+
+  it("save no Tab closed since as the one to bring back in front while a new tab is (#655)", async () => {
+    const { folder, session } = setUp();
+    const [a, b] = [folder(), folder()];
+    const first = session();
+    const tabA = await first.window.openRepo(a);
+    const tabB = await first.window.openRepo(b);
+    first.window.tabs.focus(tabA.id);
+    first.window.emptyNewTab();
+    const save = vi.spyOn(first.tabStates, "save");
+
+    // A, the repository's Tab last in front, closed with the new tab in front.
+    first.window.tabs.close(tabA.id);
+
+    // What the window hands its Tab States: B's Tab alone, none in front.
+    expect(save).toHaveBeenLastCalledWith([tabB.content.state], null);
+    await first.storage.flush();
+    const second = session();
+    await second.window.restore();
+    expect(second.shown()).toEqual([{ repo: b, page: "graph", focused: true }]);
   });
 
   it("open one in place of the last Tab closed", async () => {
