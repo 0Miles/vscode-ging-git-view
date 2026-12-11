@@ -8,6 +8,7 @@ import { ExtensionState } from "@ging/core/extensionState";
 import { TabStates } from "@ging/core/tabStates";
 import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
+import { createRecentRepos, recentIdentity } from "@ging/desktop/recentRepos";
 import {
   createTabWindow,
   isRepoTab,
@@ -1658,6 +1659,62 @@ describe("new tabs", () => {
     expect(opened).not.toBe(blank);
     expect(window.tabs.list().map((tab) => tab.id)).toEqual([repoTab.id, blank.id, opened.id]);
     expect(window.tabs.focused()).toBe(opened);
+  });
+});
+
+describe("the recent list, told of the Tabs as the main process tells it (#608)", () => {
+  it("lists a bare repository once: the worktree of it opened last, across a restart", async () => {
+    const { folder, session } = setUp(gitIdentity);
+    const source = toRepoPath(makeRepo());
+    const bare = `${source}-bare.git`;
+    git(["clone", "--bare", source, bare], source);
+    const [w1, w2] = [`${source}-w1`, `${source}-w2`];
+    git(["worktree", "add", w1, "-b", "w1"], bare);
+    git(["worktree", "add", w2, "-b", "w2"], bare);
+    onTestFinished(() => [w1, w2, bare, source].forEach(rmrf));
+    const other = folder();
+    /** One session's window and recent list; `open` opens a folder as the
+     *  main process does (`openAsked`): its Tab's repository goes first. */
+    const withRecent = () => {
+      const { window, repoSource, storage } = session();
+      const recent = createRecentRepos({ store: storage.workspace, repoSource });
+      onTestFinished(() => recent.dispose());
+      const open = async (worktree: string) => {
+        const tab = await window.openRepo(window.resolve(worktree));
+        recent.opened(tab.content.repository, tab.repo);
+      };
+      const listed = () => recent.list().map((entry) => entry.path);
+      return { open, listed, storage };
+    };
+
+    const first = withRecent();
+    await first.open(w1);
+    await first.open(other);
+    await first.open(w2);
+    expect(first.listed()).toEqual([w2, other]);
+    await first.open(w1);
+    expect(first.listed()).toEqual([w1, other]);
+    await first.storage.flush();
+
+    const second = withRecent();
+    await second.open(w2);
+    expect(second.listed()).toEqual([w2, other]);
+  });
+
+  it("is told an earlier version's linked worktree stands for its main worktree as the window spells it", async () => {
+    const { folder, session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    // Known under a link's spelling; git spells it by its real path.
+    const alias = `${folder()}/main`;
+    fs.symlinkSync(main, alias, "junction");
+    const { window, repoSource } = session();
+    repoSource.addRepo(alias);
+
+    // What the main process asks for it (main.ts's `createRecentRepos`).
+    const identity = await recentIdentity(linked, "git", window.resolve);
+
+    expect(identity?.main).toBe(alias);
+    expect(identity?.worktrees).toEqual([main, linked]);
   });
 });
 

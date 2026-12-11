@@ -86,7 +86,7 @@ import {
 } from "./launchArgs";
 import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./page";
 import { keepPageInPlace } from "./pageGuard";
-import { createRecentRepos, type RecentRepos } from "./recentRepos";
+import { createRecentRepos, type RecentRepos, recentIdentity } from "./recentRepos";
 import { createRepoCloning, type RepoCloning } from "./repoCloning";
 import { type AskedRepoOpen, createRepoOpening, type RepoOpening } from "./repoOpening";
 import { type RepoToOpen, repoToOpen } from "./repoToOpen";
@@ -1381,8 +1381,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       repoSource: host.repoSource,
       // A linked worktree an earlier version listed stands for its repository
       // (#506).
-      repositoryOf: async (folder) =>
-        (await identifyRepository(folder, desktopGitPath()))?.main ?? null,
+      identify: (folder) => recentIdentity(folder, desktopGitPath(), (repo) => repo),
       // A folder found otherwise than the list said, or the list otherwise
       // ordered: every new tab's Welcome page and Open Recent's menu say so.
       onChange: () => {

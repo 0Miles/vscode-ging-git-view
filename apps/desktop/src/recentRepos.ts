@@ -11,6 +11,7 @@
 import path from "node:path";
 
 import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
+import { identifyRepository } from "@ging/core/extension/repoWorktrees";
 import type { StateStore } from "@ging/core/host/ports";
 import type { DesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import type { RecentRepoEntry } from "@ging/webview/desktop/welcome/protocol";
@@ -65,6 +66,23 @@ export type RecentRepos = {
   dispose(): void;
 };
 
+/** What git says of a folder, as the list asks it (`identify`): its
+ *  repository's main worktree — null when it has none (bare) — and every
+ *  worktree git lists for that repository, those it would prune included. */
+export type RecentIdentity = { main: string | null; worktrees: string[] };
+
+/** `identify` as the main process answers it: git's answer for `folder`;
+ *  null when git cannot say. */
+export async function recentIdentity(
+  folder: string,
+  gitPath: string,
+  _resolve: (repo: string) => string
+): Promise<RecentIdentity | null> {
+  const identity = await identifyRepository(folder, gitPath);
+  if (identity === null) return null;
+  return { main: identity.main, worktrees: identity.worktrees.map((entry) => entry.path) };
+}
+
 type RecentReposDeps = {
   store: StateStore;
   repoSource: Pick<DesktopRepoSource, "getRepos" | "addRepo" | "dropRepo" | "onDidChangeRepos">;
@@ -72,7 +90,7 @@ type RecentReposDeps = {
    *  spells it; null when git cannot say, or the repository has none (bare).
    *  Asked once, of the list a version before #506 left: it opened each
    *  linked worktree as a repository of its own. */
-  repositoryOf?: (folder: string) => Promise<string | null>;
+  identify?: (folder: string) => Promise<RecentIdentity | null>;
   /** Whether a folder is there to open: `resolveCurrentRepo`'s test, the one
    *  a Current repository is held to (GLOSSARY.md's Known repository). */
   isUsable?: (folder: string) => Promise<boolean>;
@@ -93,7 +111,7 @@ export function createRecentRepos({
   store,
   repoSource,
   isUsable = isUsableRepoPathAsync,
-  repositoryOf = async () => null,
+  identify = async () => null,
   onChange = () => {}
 }: RecentReposDeps): RecentRepos {
   /** The paths under `key`, each once; null when it holds no list (nothing
@@ -167,7 +185,14 @@ export function createRecentRepos({
   // every one of them was known already and the set did not change.
   if (remapping) {
     mark();
-    void Promise.all(startedFrom.map((p) => repositoryOf(p).catch(() => null))).then((mains) => {
+    void Promise.all(
+      startedFrom.map((p) =>
+        identify(p).then(
+          (identity) => identity?.main ?? null,
+          () => null
+        )
+      )
+    ).then((mains) => {
       if (disposed) return;
       remapping = false;
       const known = repoSource.getRepos();
