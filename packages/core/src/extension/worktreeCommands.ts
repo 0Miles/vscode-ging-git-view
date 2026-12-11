@@ -32,8 +32,9 @@ import { formatGitError, isGitAborted } from "@ging/core/backend/utils/gitError"
 import type { CommandKitDeps, MutationDeps } from "@ging/core/extension/commandKit";
 import type { PickItem, Prompts } from "@ging/core/host/ports";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
-import { REMOTE_PREFIX, splitRemoteRef } from "@ging/shared/backend/utils/branchRef";
+import { REMOTE_PREFIX } from "@ging/shared/backend/utils/branchRef";
 import { isRefNameInvalid } from "@ging/shared/backend/utils/refName";
+import { worktreeRefusedOn } from "@ging/shared/backend/utils/worktreeBranch";
 
 export type WorktreeCommandsDeps = Pick<CommandKitDeps, "l10n" | "gitClientFor" | "logger"> &
   MutationDeps & {
@@ -47,9 +48,16 @@ export type WorktreeCommandsDeps = Pick<CommandKitDeps, "l10n" | "gitClientFor" 
 
 export type WorktreeCommands = ReturnType<typeof createWorktreeCommands>;
 
-/** What the new worktree checks out: a local branch as it is, a new branch
- *  made at `startPoint` (`-b`). */
-type Checkout = { branch: string } | { newBranch: string; startPoint: string };
+/** The branch a worktree is asked to be added on (#509, #616): a local
+ *  branch, checked out as it is, or a remote one — `<remote>/<name>`, as git
+ *  names its tracking ref — from which a local branch is made, its name
+ *  asked. Told apart by kind, never by a `remotes/` prefix, which a local
+ *  branch's name may begin with too. */
+export type Checkout = { local: string } | { remote: string };
+
+/** What `git worktree add` is run for: a local branch as it is, or a new
+ *  branch made at `startPoint` (`-b`). */
+type Plan = { branch: string } | { newBranch: string; startPoint: string };
 
 /** The branches a worktree could be added on, as git has them now. */
 type Branches = {
@@ -57,12 +65,25 @@ type Branches = {
   local: string[];
   /** Remote branches, in the branch-list format (`remotes/origin/x`). */
   remote: string[];
-  /** Local branches a worktree has checked out, this one's among them. */
-  checkedOut: Set<string>;
+  /** Local branch → the path of the other worktree that has it checked out
+   *  (never `head`). */
+  checkedOutElsewhere: Record<string, string>;
   /** The branch checked out here, or null when detached. */
   head: string | null;
   worktrees: WorktreeEntry[];
 };
+
+/** The {@link Checkout} a branch the page names is (#616): the name as the
+ *  Branches view lists it, `remotes/<remote>/<name>` for a remote branch.
+ *  Read against the local branches git has — `local` — not off the prefix: a
+ *  local branch listed under that name is the local one, whatever its name
+ *  begins with. One listed nowhere is taken as local, for git to refuse. */
+export function checkoutNamed(local: readonly string[], name: string): Checkout {
+  if (!local.includes(name) && name.startsWith(REMOTE_PREFIX)) {
+    return { remote: name.slice(REMOTE_PREFIX.length) };
+  }
+  return { local: name };
+}
 
 /** The characters a folder name cannot hold on Windows, `/` and control
  *  characters too: each becomes `-` in the folder offered. */
@@ -190,8 +211,13 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
         remote.push(REMOTE_PREFIX + ref.slice("refs/remotes/".length));
       }
     }
-    const checkedOut = new Set(worktrees.flatMap((w) => (w.branch === null ? [] : [w.branch])));
-    return { local, remote, checkedOut, head: head === "" ? null : head, worktrees };
+    const here = head === "" ? null : head;
+    // As the branch facts read it (`loadBranches`): this worktree's own is
+    // left out by name, so no path is compared with another spelling of it.
+    const checkedOutElsewhere = Object.fromEntries(
+      worktrees.flatMap((w) => (w.branch !== null && w.branch !== here ? [[w.branch, w.path]] : []))
+    );
+    return { local, remote, checkedOutElsewhere, head: here, worktrees };
   };
 
   /** Why `name` cannot be the new worktree's new branch, or undefined when
@@ -220,13 +246,15 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     return text.trim();
   };
 
-  /** A local branch made from `remoteRef`: asked its name, starting from the
-   *  remote's own; one taken already is refused, never reset (`-B`). */
-  const fromRemote = async (branches: Branches, remoteRef: string): Promise<Checkout | null> => {
-    const short = splitRemoteRef(remoteRef)?.name ?? remoteRef;
+  /** A local branch made from `remote` (`<remote>/<name>`): asked its name,
+   *  starting from the remote's own; one taken already is refused, never
+   *  reset (`-B`). */
+  const fromRemote = async (branches: Branches, remote: string): Promise<Plan | null> => {
+    const slash = remote.indexOf("/");
+    const short = slash === -1 ? remote : remote.slice(slash + 1);
     const name = await askNewName(branches, l10n.t("worktree.add.localNamePrompt", short), short);
     if (name === undefined) return null;
-    return { newBranch: name, startPoint: remoteRef.slice(REMOTE_PREFIX.length) };
+    return { newBranch: name, startPoint: remote };
   };
 
   /** A new branch, and where it starts: `from` unless told otherwise —
@@ -234,7 +262,7 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
   const newBranch = async (
     branches: Branches,
     from: string = branches.head ?? "HEAD"
-  ): Promise<Checkout | null> => {
+  ): Promise<Plan | null> => {
     const name = await askNewName(branches, l10n.t("worktree.add.newBranchPrompt"));
     if (name === undefined) return null;
     const start = await prompts.input({
@@ -247,11 +275,23 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     return { newBranch: name, startPoint: start.trim() };
   };
 
+  /** Why no worktree can be added on local branch `name`, said, or
+   *  undefined when one can (#616). */
+  const branchRefused = (branches: Branches, name: string): string | undefined => {
+    const refusal = worktreeRefusedOn(name, branches.head, branches.checkedOutElsewhere);
+    if (refusal === null) return undefined;
+    return refusal.kind === "head"
+      ? l10n.t("worktree.add.branchCheckedOutHere", name)
+      : l10n.t("dialog.branchCheckedOutElsewhere", refusal.worktreePath);
+  };
+
   /** What the new worktree checks out, picked: a local branch no worktree
    *  has, a new one, or a local one made from a remote branch. */
-  const pickCheckout = async (branches: Branches): Promise<Checkout | null> => {
-    type Choice = { local: string } | { remote: string } | "new";
-    const free = branches.local.filter((name) => !branches.checkedOut.has(name));
+  const pickCheckout = async (branches: Branches): Promise<Plan | null> => {
+    type Choice = Checkout | "new";
+    const free = branches.local.filter(
+      (name) => worktreeRefusedOn(name, branches.head, branches.checkedOutElsewhere) === null
+    );
     const choice = await prompts.pick<Choice>(
       [
         { label: l10n.t("worktree.add.newBranch"), value: "new" },
@@ -262,7 +302,7 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
         ...underRule<Choice>(
           branches.remote.map((ref) => ({
             label: ref.slice(REMOTE_PREFIX.length),
-            value: { remote: ref }
+            value: { remote: ref.slice(REMOTE_PREFIX.length) }
           })),
           l10n.t("worktree.add.remoteBranches")
         )
@@ -271,16 +311,21 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     );
     if (choice === undefined) return null;
     if (choice === "new") return newBranch(branches);
-    if ("remote" in choice) return fromRemote(branches, choice.remote);
-    return { branch: choice.local };
+    return planOf(branches, choice);
   };
 
-  /** What `start` — a branch the page named, as the Branches view lists it
-   *  — checks out: a local branch as it is, a remote one made a local one. */
-  const checkoutOf = (branches: Branches, start: string): Promise<Checkout | null> =>
-    start.startsWith(REMOTE_PREFIX)
-      ? fromRemote(branches, start)
-      : Promise.resolve({ branch: start });
+  /** What `checkout` is run as: a local branch as it is — unless no worktree
+   *  can be added on it, which is said, and nothing is asked or run (#616) —
+   *  a remote one made a local one. */
+  const planOf = (branches: Branches, checkout: Checkout): Promise<Plan | null> => {
+    if ("remote" in checkout) return fromRemote(branches, checkout.remote);
+    const refused = branchRefused(branches, checkout.local);
+    if (refused !== undefined) {
+      void prompts.showError(l10n.t("worktree.add.failed") + ": " + refused);
+      return Promise.resolve(null);
+    }
+    return Promise.resolve({ branch: checkout.local });
+  };
 
   /** Run `git worktree add` for `checkout` at `folder`, and read off the
    *  repository whether it went through: the new worktree as git lists it —
@@ -291,7 +336,7 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     git: SimpleGit,
     repo: string,
     folder: string,
-    checkout: Checkout,
+    checkout: Plan,
     localBefore: readonly string[]
   ): Promise<string | null> => {
     // What git listed before: a worktree it had registered at `folder`
@@ -351,7 +396,7 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
    *  a worktree command runs. */
   const addWith = (
     repo: string,
-    choose: (branches: Branches) => Promise<Checkout | null>
+    choose: (branches: Branches) => Promise<Plan | null>
   ): Promise<string | null> =>
     alone<string | null>(null, async () => {
       const clientFor = deps.addGitClientFor ?? deps.gitClientFor;
@@ -564,16 +609,27 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
       }),
 
     /**
-     * Add a worktree to `repo`: on `start`, a branch as the Branches view
-     * lists it (`remotes/<remote>/<name>` for a remote one), or — none named
-     * — one picked. Resolves to the new worktree's path as git lists it (the
-     * folder given, when git cannot list them afterwards), or null when none
-     * was added: dismissed, refused or failed, which is said.
-     * While a worktree command runs, it does nothing.
+     * Add a worktree to `repo`: on `on`, or — none given — one picked. A
+     * local branch HEAD is on, or another worktree has, is refused before
+     * anything is asked or run (#616). Resolves to the new worktree's path as
+     * git lists it (the folder given, when git cannot list them afterwards),
+     * or null when none was added: dismissed, refused or failed, which is
+     * said. While a worktree command runs, it does nothing.
      */
-    add: (repo: string, start: string | null = null): Promise<string | null> =>
+    add: (repo: string, on: Checkout | null = null): Promise<string | null> =>
+      addWith(repo, (branches) => (on === null ? pickCheckout(branches) : planOf(branches, on))),
+
+    /**
+     * {@link add} on `name`, a branch as the page names it — as the Branches
+     * view lists it, `remotes/<remote>/<name>` for a remote one — made a
+     * {@link Checkout} by the local branches read here ({@link checkoutNamed}),
+     * or one picked when none is named.
+     */
+    addNamed: (repo: string, name: string | null): Promise<string | null> =>
       addWith(repo, (branches) =>
-        start === null ? pickCheckout(branches) : checkoutOf(branches, start)
+        name === null
+          ? pickCheckout(branches)
+          : planOf(branches, checkoutNamed(branches.local, name))
       ),
 
     /**

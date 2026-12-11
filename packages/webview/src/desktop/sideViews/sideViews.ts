@@ -646,6 +646,7 @@ export function startSideViews(
             // view: a standalone worktree Tab has none (#516).
             newWorktree: state.worktreesShown
               ? checkoutInNewWorktreeItem(
+                  leaf.branch,
                   leaf,
                   {
                     label: strings.checkoutInNewWorktree,

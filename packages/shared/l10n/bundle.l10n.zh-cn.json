@@ -375,6 +375,7 @@
   "worktree.add.pathPrompt": "{0} 的 worktree 文件夹：空文件夹或新文件夹的绝对路径",
   "worktree.add.invalidName": "“{0}”不是有效的 branch 名称。",
   "worktree.add.branchExists": "已经有名为 {0} 的本地 branch。请换一个名称，或改为在该 branch 上添加 worktree。",
+  "worktree.add.branchCheckedOutHere": "branch {0} 已经在这里 checked out：git 一次只在一个 worktree checkout 同一个 branch。",
   "worktree.add.pathNotAbsolute": "请输入绝对路径。",
   "worktree.add.pathNotEmpty": "{0} 不是空文件夹。",
   "worktree.add.branchLeft": "worktree 没有创建，但 branch {0} 已经创建，仍然保留着。",

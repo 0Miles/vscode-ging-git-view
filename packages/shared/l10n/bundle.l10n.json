@@ -375,6 +375,7 @@
   "worktree.add.pathPrompt": "Folder for the worktree on {0}: an absolute path to an empty or new folder",
   "worktree.add.invalidName": "\"{0}\" is not a valid branch name.",
   "worktree.add.branchExists": "A local branch named {0} already exists. Choose another name, or add a worktree on that branch instead.",
+  "worktree.add.branchCheckedOutHere": "Branch {0} is checked out here already: git checks a branch out in one worktree at a time.",
   "worktree.add.pathNotAbsolute": "Enter an absolute path.",
   "worktree.add.pathNotEmpty": "{0} is not an empty folder.",
   "worktree.add.branchLeft": "The worktree was not created, but branch {0} was, and is still there.",

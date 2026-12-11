@@ -10,6 +10,7 @@ import { GitAbortedError } from "@ging/core/backend/utils/gitError";
 import {
   createWorktreeCommands,
   defaultWorktreePath,
+  type WorktreeCommands,
   type WorktreeCommandsDeps
 } from "@ging/core/extension/worktreeCommands";
 import type { Prompts } from "@ging/core/host/ports";
@@ -183,9 +184,82 @@ describe("add", () => {
     const h = harness(r);
     h.answer(target);
 
-    expect(await h.commands.add(r, "feat")).toBe(toRepoPath(target));
+    expect(await h.commands.addNamed(r, "feat")).toBe(toRepoPath(target));
     expect(h.picks()).toEqual([]);
     expect(out(["symbolic-ref", "--short", "HEAD"], target)).toBe("feat");
+  });
+
+  // What the page names is read against the local branches git has now
+  // (#616): one listed there is local, whatever its name begins with.
+  describe("on a local branch named remotes/x", () => {
+    it.each([
+      ["named by the page", (c: WorktreeCommands, r: string) => c.addNamed(r, "remotes/x")],
+      ["as a local Checkout", (c: WorktreeCommands, r: string) => c.add(r, { local: "remotes/x" })]
+    ])("checks that branch out, %s, asking no new name", async (_how, add) => {
+      const r = repo();
+      git(["branch", "remotes/x"], r);
+      const target = path.join(place(), "rx");
+      const h = harness(r);
+      h.answer(target);
+
+      expect(await add(h.commands, r)).toBe(toRepoPath(target));
+      // Asked only where: no local name, as for a remote branch.
+      expect(h.inputs().map((options) => options.prompt)).toEqual([
+        "worktree.add.pathPrompt|remotes/x"
+      ]);
+      expect(out(["symbolic-ref", "HEAD"], target)).toBe("refs/heads/remotes/x");
+      expect(out(["for-each-ref", "--format=%(refname)", "refs/heads"], r).split("\n")).toEqual([
+        "refs/heads/main",
+        "refs/heads/remotes/x"
+      ]);
+    });
+  });
+
+  it("makes a local branch from a remote one given as a remote Checkout", async () => {
+    const r = repo();
+    git(["update-ref", "refs/remotes/origin/feature", "HEAD"], r);
+    const target = path.join(place(), "feature");
+    const h = harness(r);
+    h.answer("feature", target);
+
+    expect(await h.commands.add(r, { remote: "origin/feature" })).toBe(toRepoPath(target));
+    expect(h.inputs()[0]).toMatchObject({
+      prompt: "worktree.add.localNamePrompt|feature",
+      value: "feature"
+    });
+    expect(out(["symbolic-ref", "--short", "HEAD"], target)).toBe("feature");
+    expect(out(["rev-parse", "feature"], r)).toBe(out(["rev-parse", "origin/feature"], r));
+  });
+
+  // A named branch is checked before anything is asked or run (#616): git
+  // checks a branch out in one worktree at a time.
+  describe("on a local branch no worktree can be added on", () => {
+    it("refuses the branch checked out here, asking nothing and running nothing", async () => {
+      const r = repo();
+      const h = harness(r);
+
+      expect(await h.commands.add(r, { local: "main" })).toBeNull();
+      expect(h.errors()).toEqual(["worktree.add.failed: worktree.add.branchCheckedOutHere|main"]);
+      expect(h.inputs()).toEqual([]);
+      expect(h.mutated()).toBe(false);
+      expect(worktreePaths(r)).toHaveLength(1);
+    });
+
+    it("refuses one another worktree has, naming it, asking nothing and running nothing", async () => {
+      const r = repo();
+      git(["branch", "held"], r);
+      const other = path.join(place(), "other");
+      git(["worktree", "add", other, "held"], r);
+      const h = harness(r);
+
+      expect(await h.commands.addNamed(r, "held")).toBeNull();
+      expect(h.errors()).toEqual([
+        `worktree.add.failed: dialog.branchCheckedOutElsewhere|${toRepoPath(other)}`
+      ]);
+      expect(h.inputs()).toEqual([]);
+      expect(h.mutated()).toBe(false);
+      expect(worktreePaths(r)).toEqual([toRepoPath(r), toRepoPath(other)]);
+    });
   });
 
   it("makes a new branch from the start point given, HEAD's branch offered", async () => {
@@ -236,7 +310,7 @@ describe("add", () => {
       // Even answered with the name refused, as no host would, nothing is made.
       h.answer(...picked, "feature", path.join(place(), "feature"));
 
-      expect(await h.commands.add(r, start)).toBeNull();
+      expect(await h.commands.addNamed(r, start)).toBeNull();
       const asked = h.inputs()[0];
       expect(asked?.value).toBe("feature");
       // Why, said where the name is typed.
@@ -273,7 +347,7 @@ describe("add", () => {
       fs.mkdirSync(empty);
       const h = harness(r);
       h.answer(undefined);
-      await h.commands.add(r, "feat");
+      await h.commands.add(r, { local: "feat" });
       const validate = h.inputs()[0]?.validate;
 
       expect(validate?.("relative/feat")).toBe("worktree.add.pathNotAbsolute");
@@ -300,7 +374,7 @@ describe("add", () => {
       git(["branch", "feat"], r);
       const h = harness(r);
       h.answer(folder());
-      expect(await h.commands.add(r, "feat")).toBeNull();
+      expect(await h.commands.add(r, { local: "feat" })).toBeNull();
       expect(h.mutated()).toBe(false);
       expect(worktreePaths(r)).toHaveLength(1);
     });
@@ -312,7 +386,7 @@ describe("add", () => {
       fs.mkdirSync(empty);
       const h = harness(r);
       h.answer(empty);
-      expect(await h.commands.add(r, "feat")).toBe(toRepoPath(empty));
+      expect(await h.commands.add(r, { local: "feat" })).toBe(toRepoPath(empty));
     });
   });
 
@@ -377,7 +451,7 @@ describe("add", () => {
         const h = harness(r);
         h.answer(stale);
 
-        expect(await h.commands.add(r, "feat")).toBeNull();
+        expect(await h.commands.add(r, { local: "feat" })).toBeNull();
         const [message] = h.errors();
         expect(message).toMatch(/^worktree\.add\.failed: \S/);
         expect(String(message).split("\n")).toHaveLength(1);
@@ -395,7 +469,7 @@ describe("add", () => {
         );
         h.answer(stale);
 
-        expect(await h.commands.add(r, "feat")).toBeNull();
+        expect(await h.commands.add(r, { local: "feat" })).toBeNull();
         const [message] = h.errors();
         // Git's own line.
         expect(message).toMatch(/^worktree\.add\.failed: \S/);
@@ -405,16 +479,26 @@ describe("add", () => {
       });
     });
 
-    it("says which worktree has the branch, as #507 says it", async () => {
+    it("says which worktree has the branch, as #507 says it, when one took it meanwhile", async () => {
       const r = repo();
       git(["branch", "held"], r);
       const other = path.join(place(), "other");
-      git(["worktree", "add", other, "held"], r);
       const target = path.join(place(), "again");
-      const h = harness(r);
+      // Checked out by another worktree after the check, just before git runs.
+      const h = harness(r, (dir) => {
+        const client = simpleGit(dir ?? r);
+        const raw = client.raw.bind(client) as (args: string[]) => Promise<string>;
+        client.raw = ((args: string[]) => {
+          if (args[0] === "worktree" && args[1] === "add" && !fs.existsSync(other)) {
+            git(["worktree", "add", other, "held"], r);
+          }
+          return raw(args);
+        }) as typeof client.raw;
+        return client;
+      });
       h.answer(target);
 
-      expect(await h.commands.add(r, "held")).toBeNull();
+      expect(await h.commands.add(r, { local: "held" })).toBeNull();
       expect(h.errors()).toEqual([
         `worktree.add.failed: dialog.branchCheckedOutElsewhere|${toRepoPath(other)}`
       ]);
@@ -506,7 +590,7 @@ describe("add", () => {
     // Dismissed once the folder is offered.
     h.answer(undefined);
 
-    expect(await h.commands.add(inner, "feat")).toBeNull();
+    expect(await h.commands.add(inner, { local: "feat" })).toBeNull();
     expect(h.inputs()[0]).toMatchObject({
       prompt: "worktree.add.pathPrompt|feat",
       value: `${toRepoPath(superproject)}/inner-feat`
@@ -520,9 +604,9 @@ describe("add", () => {
     const h = harness(r);
     h.answer(target);
 
-    const first = h.commands.add(r, "feat");
+    const first = h.commands.add(r, { local: "feat" });
     expect(h.commands.busy()).toBe(true);
-    expect(await h.commands.add(r, "feat")).toBeNull();
+    expect(await h.commands.add(r, { local: "feat" })).toBeNull();
     expect(await first).toBe(toRepoPath(target));
     expect(h.commands.busy()).toBe(false);
     // One question asked, by the first.
@@ -586,7 +670,7 @@ describe("addAtCommit", () => {
     const h = harness(r);
     h.answer(path.join(place(), "feat"));
 
-    const running = h.commands.add(r, "feat");
+    const running = h.commands.add(r, { local: "feat" });
     expect(await h.commands.addAtCommit(r, first)).toBeNull();
     await running;
     expect(h.inputs()).toHaveLength(1);
@@ -867,7 +951,7 @@ describe("one worktree command at a time", () => {
     const h = harness(r);
     h.answer(undefined);
 
-    const adding = h.commands.add(r, "other");
+    const adding = h.commands.add(r, { local: "other" });
     expect(await h.commands.lock(r, wt)).toBe(false);
     expect(await h.commands.unlock(r, wt)).toBe(false);
     expect(await h.commands.prune(r)).toBe(false);
@@ -896,20 +980,18 @@ describe("after git ran, the worktrees not read again", () => {
     const h = failingAfter(r, listFailed);
     h.answer(target);
 
-    expect(await h.commands.add(r, "feat")).toBe(target);
+    expect(await h.commands.add(r, { local: "feat" })).toBe(target);
     expect(h.errors()).toEqual([]);
     expect(worktreePaths(r)).toContain(toRepoPath(target));
   });
 
   it("add says git's line when git refused", async () => {
     const r = repo();
-    git(["branch", "held"], r);
-    const other = path.join(place(), "other");
-    git(["worktree", "add", other, "held"], r);
     const h = failingAfter(r, listFailed);
     h.answer(path.join(place(), "again"));
 
-    expect(await h.commands.add(r, "held")).toBeNull();
+    // No such branch: git refuses it.
+    expect(await h.commands.add(r, { local: "nope" })).toBeNull();
     const [message] = h.errors();
     expect(message).toMatch(/^worktree\.add\.failed: \S/);
     expect(message).not.toContain("cannot list the worktrees");
@@ -979,7 +1061,7 @@ describe("after git ran, the worktrees not read again", () => {
           git(["branch", "feat"], r);
           return {
             answers: [path.join(place(), "feat")],
-            run: (c: ReturnType<typeof createWorktreeCommands>) => c.add(r, "feat"),
+            run: (c: ReturnType<typeof createWorktreeCommands>) => c.add(r, { local: "feat" }),
             idle: null
           };
         }

@@ -18,6 +18,7 @@ import {
   refActionVisibility,
   refKindsAdmit
 } from "@ging/shared/backend/utils/refActionCatalogue";
+import { worktreeRefusedOn } from "@ging/shared/backend/utils/worktreeBranch";
 import type { BatchAction, ContextMenuActionsVisibility } from "@ging/shared/types";
 import { ELLIPSIS } from "@ging/webview/utils/git";
 import { escapeHtml } from "@ging/webview/utils/html";
@@ -98,21 +99,32 @@ export type NewWorktreeWords = { label: string; head: string; elsewhere: string 
  * host's own, outside the action catalogue, so no `contextMenuActionsVisibility`
  * key hides it (ADR-0033's addendum). Greyed out, saying why, on HEAD and on a
  * branch another worktree has checked out — that worktree's path under the
- * reason: git checks a branch out in one worktree at a time. Choosing it
+ * reason: git checks a branch out in one worktree at a time. Greyed out by
+ * the rule the host checks the branch asked for by, and core's add refuses
+ * by (`worktreeRefusedOn`, #616), read from the row's own facts. Choosing it
  * sends the branch alone; the host takes it only as a branch it listed.
  */
 export function checkoutInNewWorktreeItem(
+  branch: string,
   row: { isHead: boolean; otherWorktreePath: string | null },
   words: NewWorktreeWords,
   onClick: () => void
 ): ContextMenuItem {
   const item: ContextMenuItem = { title: escapeHtml(words.label), icon: "worktree", onClick };
-  if (row.isHead) {
+  // The row's facts as the rule takes them: HEAD, and the one worktree, if
+  // any, that has this branch checked out. A computed key is the object's
+  // own, so a branch named `__proto__` is a key like any other.
+  const refusal = worktreeRefusedOn(
+    branch,
+    row.isHead ? branch : null,
+    row.otherWorktreePath === null ? {} : { [branch]: row.otherWorktreePath }
+  );
+  if (refusal?.kind === "head") {
     item.disabled = true;
     item.tooltip = words.head;
-  } else if (row.otherWorktreePath !== null) {
+  } else if (refusal?.kind === "checkedOutElsewhere") {
     item.disabled = true;
-    item.tooltip = words.elsewhere + "\n" + row.otherWorktreePath;
+    item.tooltip = words.elsewhere + "\n" + refusal.worktreePath;
   }
   return item;
 }
