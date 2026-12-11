@@ -42,6 +42,7 @@ import {
   rebaseTodo
 } from "@ging/shared/backend/utils/rebasePlan";
 import { REF_ACTION_CATALOGUE } from "@ging/shared/backend/utils/refActionCatalogue";
+import { isRefNameInvalid } from "@ging/shared/backend/utils/refName";
 import type { LocalizedStrings } from "@ging/webview/webviewL10n";
 
 import { BatchRun, type BatchRunCommand, type BatchRunOptions } from "./batchRun";
@@ -92,7 +93,6 @@ import {
   latestTagName,
   type RebaseOntoRange,
   rebaseRangeContains,
-  refInvalid,
   selectionRebaseRange,
   signatureCategory,
   splitDisplayRemoteRef,
@@ -10982,13 +10982,13 @@ function showFormDialog(
   // be submitted, folded or not.
   const refInputs = allInputs.flatMap((input, i) => (input.type === "text-ref" ? [i] : []));
   const badRefInput = (i: number) => {
-    const value = (<HTMLInputElement>dialogInputElem(i)).value;
-    return value === "" || value.match(refInvalid) !== null;
+    return isRefNameInvalid((<HTMLInputElement>dialogInputElem(i)).value);
   };
   const checkRefInputs = () => {
     const elems = refInputs.map((i) => <HTMLInputElement>dialogInputElem(i));
+    // The rule's one answer split in two: an empty input is said apart.
     const noInput = elems.some((elem) => elem.value === ""),
-      invalidInput = elems.some((elem) => elem.value.match(refInvalid) !== null);
+      invalidInput = elems.some((elem) => elem.value !== "" && isRefNameInvalid(elem.value));
     const newClassName = "active" + (noInput ? " noInput" : invalidInput ? " inputInvalid" : "");
     if (dialog.className !== newClassName) {
       dialog.className = newClassName;
