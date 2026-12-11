@@ -694,8 +694,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   ): Promise<boolean> =>
     tabTook(
       asked.open(window.resolve(repo)).then((tab) => {
-        // Keyed as its Tab is: a bare repository's worktrees are one entry (#608).
-        recent?.opened(tab.content.repository, tab.repo);
+        // Keyed by its repository, as git said it: a bare repository's
+        // worktrees are one entry, a standalone worktree Tab's too (#608).
+        recent?.opened(tab.content.repository, tab.content.repositoryKey ?? undefined);
         // Open Recent's order changed after the Tabs' did, which rebuilt the menu.
         syncMenu();
       }),

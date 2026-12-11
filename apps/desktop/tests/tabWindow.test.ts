@@ -1663,8 +1663,8 @@ describe("new tabs", () => {
 });
 
 describe("the recent list, told of the Tabs as the main process tells it (#608)", () => {
-  it("lists a bare repository once: the worktree of it opened last, across a restart", async () => {
-    const { folder, session } = setUp(gitIdentity);
+  /** A bare repository (`git clone --bare`) and two worktrees of it. */
+  const bareWithWorktrees = () => {
     const source = toRepoPath(makeRepo());
     const bare = `${source}-bare.git`;
     git(["clone", "--bare", source, bare], source);
@@ -1672,22 +1672,29 @@ describe("the recent list, told of the Tabs as the main process tells it (#608)"
     git(["worktree", "add", w1, "-b", "w1"], bare);
     git(["worktree", "add", w2, "-b", "w2"], bare);
     onTestFinished(() => [w1, w2, bare, source].forEach(rmrf));
-    const other = folder();
-    /** One session's window and recent list; `open` opens a folder as the
-     *  main process does (`openAsked`): its Tab's repository goes first. */
-    const withRecent = () => {
-      const { window, repoSource, storage } = session();
-      const recent = createRecentRepos({ store: storage.workspace, repoSource });
-      onTestFinished(() => recent.dispose());
-      const open = async (worktree: string) => {
-        const tab = await window.openRepo(window.resolve(worktree));
-        recent.opened(tab.content.repository, tab.repo);
-      };
-      const listed = () => recent.list().map((entry) => entry.path);
-      return { open, listed, storage };
+    return { w1, w2 };
+  };
+  /** One session's window and recent list; `open` opens a folder as the
+   *  main process does (`openAsked`): its Tab's repository goes first. */
+  const withRecent = (session: ReturnType<typeof setUp>["session"]) => {
+    const { window, repoSource, storage } = session();
+    const recent = createRecentRepos({ store: storage.workspace, repoSource });
+    onTestFinished(() => recent.dispose());
+    const open = async (worktree: string) => {
+      const tab = await window.openRepo(window.resolve(worktree));
+      recent.opened(tab.content.repository, tab.content.repositoryKey ?? undefined);
+      return tab;
     };
+    const listed = () => recent.list().map((entry) => entry.path);
+    return { window, open, listed, storage };
+  };
 
-    const first = withRecent();
+  it("lists a bare repository once: the worktree of it opened last, across a restart", async () => {
+    const { folder, session } = setUp(gitIdentity);
+    const { w1, w2 } = bareWithWorktrees();
+    const other = folder();
+
+    const first = withRecent(session);
     await first.open(w1);
     await first.open(other);
     await first.open(w2);
@@ -1696,9 +1703,22 @@ describe("the recent list, told of the Tabs as the main process tells it (#608)"
     expect(first.listed()).toEqual([w1, other]);
     await first.storage.flush();
 
-    const second = withRecent();
+    const second = withRecent(session);
     await second.open(w2);
     expect(second.listed()).toEqual([w2, other]);
+  });
+
+  it("lists a bare repository once when the worktree opened is shown in a standalone Tab", async () => {
+    const { session } = setUp(gitIdentity);
+    const { w1, w2 } = bareWithWorktrees();
+    const { window, open, listed } = withRecent(session);
+    const first = await open(w1);
+    // Keyed apart from its repository's Tab (#516).
+    await window.openStandalone(window.resolve(w2), first.content.repository);
+
+    await open(w2);
+
+    expect(listed()).toEqual([w2]);
   });
 
   it("is told an earlier version's linked worktree stands for its main worktree as the window spells it", async () => {
