@@ -231,7 +231,11 @@ export function registerMessageHandlers(
   registerAction("addTag", (msg) => addTag(gitClient.getInstance(), msg, config.signTags()));
   registerAction("deleteTag", (msg) => deleteTag(gitClient.getInstance(), msg));
   registerAction("pushTag", (msg) => pushTag(gitClient.getInstance(), msg));
-  registerAction("createBranch", (msg) => createBranch(gitClient.getInstance(), msg));
+  registerAction(
+    "createBranch",
+    (msg) => createBranch(gitClient.getInstance(), msg),
+    checkedOutElsewhereFacts
+  );
   registerAction(
     "deleteBranch",
     (msg) => deleteBranch(gitClient.getInstance(), msg),

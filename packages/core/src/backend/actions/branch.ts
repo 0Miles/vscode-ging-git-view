@@ -75,8 +75,9 @@ async function judgedByWorktrees(
   }
 }
 
-/** What checkout, move and delete report beside their status, read off the
- *  error they threw (null when they succeeded). */
+/** What checkout, move, delete — single or batch — and a forced create
+ *  report beside their status, read off the error they threw (null when they
+ *  succeeded). */
 export function checkedOutElsewhereFacts(error: unknown): BranchCheckedOutElsewhereFacts {
   return {
     checkedOutElsewhere:
@@ -84,19 +85,22 @@ export function checkedOutElsewhereFacts(error: unknown): BranchCheckedOutElsewh
   };
 }
 
+/** Make `branchName` at the commit, checked out or not. With `force` an
+ *  existing branch is reset to it instead, which git refuses for a branch
+ *  another worktree has checked out: that refusal names the worktree, as a
+ *  checkout's or a move's does. Without it, git fails only on a name already
+ *  taken: whoever has that branch checked out is beside the point, and not
+ *  judged. */
 export async function createBranch(
   git: SimpleGit,
   input: ActionPayload<"createBranch">
 ): Promise<void> {
-  if (input.checkout) {
-    // -B resets an existing branch to the commit (replace); -b fails if it exists.
-    await git.raw(["checkout", input.force ? "-B" : "-b", input.branchName, input.commitHash]);
-  } else {
-    const args = ["branch"];
-    if (input.force) args.push("-f");
-    args.push(input.branchName, input.commitHash);
-    await git.raw(args);
-  }
+  const args = input.checkout
+    ? // -B resets an existing branch to the commit (replace); -b fails if it exists.
+      ["checkout", input.force ? "-B" : "-b", input.branchName, input.commitHash]
+    : ["branch", ...(input.force ? ["-f"] : []), input.branchName, input.commitHash];
+  if (input.force) await judgedByWorktrees(git, input.branchName, () => git.raw(args));
+  else await git.raw(args);
 }
 
 /** Delete `branchName` on every one of `remotes` that actually carries it,
@@ -190,11 +194,15 @@ export async function deleteBranches(
   // `ls-remote` round trips they gate.
   const remotes = input.deleteOnRemotes ? (await git.getRemotes()).map((r) => r.name) : [];
   const notFullyMerged = new Set<string>();
+  const elsewhere = new Map<string, BranchCheckedOutElsewhereFacts["checkedOutElsewhere"]>();
   const localResults = await mapRefsSequentially(plan.local, async (branchName) => {
     try {
-      await git.deleteLocalBranch(branchName, input.forceDelete);
+      await judgedByWorktrees(git, branchName, () =>
+        git.deleteLocalBranch(branchName, input.forceDelete)
+      );
     } catch (e: unknown) {
       if (isNotFullyMergedError(e)) notFullyMerged.add(branchName);
+      elsewhere.set(branchName, checkedOutElsewhereFacts(e).checkedOutElsewhere);
       throw e;
     }
     await deleteOnRemotes(git, branchName, remotes);
@@ -215,7 +223,9 @@ export async function deleteBranches(
   return [...localResults, ...remoteResults].map((r) => ({
     ref: r.ref,
     status: r.status,
-    notFullyMerged: notFullyMerged.has(r.ref)
+    notFullyMerged: notFullyMerged.has(r.ref),
+    // Only a local branch is ever checked out, so only one is ever held.
+    checkedOutElsewhere: elsewhere.get(r.ref) ?? null
   }));
 }
 

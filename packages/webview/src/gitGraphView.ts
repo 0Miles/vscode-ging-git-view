@@ -5207,7 +5207,25 @@ class GitGraphView {
         retryBody: (refs) =>
           l10n.dialogDeleteBatchForceConfirm.replace("{0}", String(refs.length)) +
           "<br>" +
-          this.batchRefNames(refs)
+          this.batchRefNames(refs),
+        // Which worktree has each refused branch checked out, as a single
+        // delete names it (#507): the host judged it from the worktree list,
+        // so git's line above is never read for it.
+        failureNote: (failed) => {
+          const held = failed.flatMap((r) =>
+            r.checkedOutElsewhere === null
+              ? []
+              : [
+                  escapeHtml(displayRef(r.ref)) +
+                    ": " +
+                    fillTemplate(
+                      l10n.dialogBranchCheckedOutElsewhere,
+                      "<b>" + escapeHtml(r.checkedOutElsewhere.worktreePath) + "</b>"
+                    )
+                ]
+          );
+          return held.length === 0 ? null : held.join("<br>");
+        }
       },
       pushBranches: {
         send: (refs, _round, p) => {
@@ -9884,6 +9902,7 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
     case "checkoutBranch":
     case "checkoutAndPullBranch":
     case "moveBranch":
+    case "createBranch":
       refreshGraphOrDisplayHeldError(
         msg.status,
         l10n[ACTION_FAILURE[msg.command]],
@@ -9900,7 +9919,6 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
     case "markResolved":
     case "resetFileToRevision":
     case "cherrypickCommit":
-    case "createBranch":
     case "deleteRemoteBranch":
     case "deleteTag":
     case "fetchIntoLocalBranch":
@@ -10164,7 +10182,7 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
  * `deleteBranch` and `pushBranch` are excluded because they do not belong
  * here: each reports a classification as well (`notFullyMerged`,
  * `remoteUpdatedSinceCheckout`) and has a response handler built on it. The
- * checkout and move actions stay in: their arm adds which worktree holds the
+ * checkout, move and create actions stay in: their arm adds which worktree holds the
  * branch, when the host found one, to the message here, and offers the switch
  * to it ({@link refreshGraphOrDisplayHeldError}). The four stash actions stay in although
  * {@link handleStashResponse} handles
