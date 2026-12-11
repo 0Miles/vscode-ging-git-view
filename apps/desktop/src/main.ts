@@ -86,7 +86,12 @@ import {
 } from "./launchArgs";
 import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./page";
 import { keepPageInPlace } from "./pageGuard";
-import { createRecentRepos, forgetUnlessHeld, type RecentRepos } from "./recentRepos";
+import {
+  createRecentRepos,
+  forgetUnlessHeld,
+  type RecentRepos,
+  recentIdentity
+} from "./recentRepos";
 import { createRepoCloning, type RepoCloning } from "./repoCloning";
 import { type AskedRepoOpen, createRepoOpening, type RepoOpening } from "./repoOpening";
 import { type RepoToOpen, repoToOpen } from "./repoToOpen";
@@ -699,7 +704,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   ): Promise<boolean> =>
     tabTook(
       asked.open(window.resolve(repo)).then((tab) => {
-        recent?.opened(tab.content.repository);
+        // Keyed by its repository, as git said it: a bare repository's
+        // worktrees are one entry, a standalone worktree Tab's too (#608).
+        recent?.opened(tab.content.repository, tab.content.repositoryKey ?? undefined);
         // Open Recent's order changed after the Tabs' did, which rebuilt the menu.
         syncMenu();
       }),
@@ -1383,9 +1390,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       store: host.storage.workspace,
       repoSource: host.repoSource,
       // A linked worktree an earlier version listed stands for its repository
-      // (#506).
-      repositoryOf: async (folder) =>
-        (await identifyRepository(folder, desktopGitPath()))?.main ?? null,
+      // (#506): its main worktree as the Tabs and the known set spell it
+      // (#608).
+      identify: (folder) =>
+        recentIdentity(folder, desktopGitPath(), (repo) => tabWindow?.resolve(repo) ?? repo),
       // A folder found otherwise than the list said, or the list otherwise
       // ordered: every new tab's Welcome page and Open Recent's menu say so.
       onChange: () => {

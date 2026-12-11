@@ -3,14 +3,18 @@ import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { identifyRepository } from "@ging/core/extension/repoWorktrees";
 import { ExtensionState } from "@ging/core/extensionState";
 import type { StateStore } from "@ging/core/host/ports";
 import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
-import { createRecentRepos, RECENT_REPOS_SHOWN } from "@ging/desktop/recentRepos";
+import {
+  createRecentRepos,
+  RECENT_REPOS_SHOWN,
+  type RecentIdentity,
+  recentIdentity
+} from "@ging/desktop/recentRepos";
 
-import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+import { git, makeRepo, makeTempDir, out, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
 // The recently opened list (#394): the desktop host's known repositories, in
 // the order they were last opened, over the real storage and repo source, each
@@ -31,7 +35,7 @@ function setUp() {
   const writes: PromiseLike<void>[] = [];
   const settled = () => Promise.all(writes);
   const session = (
-    options: Pick<Parameters<typeof createRecentRepos>[0], "isUsable" | "repositoryOf"> = {}
+    options: Pick<Parameters<typeof createRecentRepos>[0], "isUsable" | "identify"> = {}
   ) => {
     const opened = openDesktopStorage(userData);
     const tracked = (store: StateStore): StateStore => ({
@@ -100,11 +104,11 @@ function earlierVersionLeft(userData: string, listed: string[]) {
   );
 }
 
-/** What the main process asks git: the main worktree of `folder`'s repository. */
-const realRepositoryOf = async (folder: string) =>
-  (await identifyRepository(folder, "git"))?.main ?? null;
+/** What the main process asks git of `folder` (`recentIdentity`), with each
+ *  path as git spells it. */
+const realIdentify = (folder: string) => recentIdentity(folder, "git", (p) => p);
 
-/** `realRepositoryOf`, held until `answer`; `done` settles once every
+/** `realIdentify`, held until `answer`; `done` settles once every
  *  question asked is answered and whatever the answers lead to has run. */
 function gated() {
   let answer!: () => void;
@@ -114,11 +118,11 @@ function gated() {
   let asked = 0;
   let given = 0;
   return {
-    repositoryOf: async (folder: string) => {
+    identify: async (folder: string) => {
       asked += 1;
       await answered;
       try {
-        return await realRepositoryOf(folder);
+        return await realIdentify(folder);
       } finally {
         given += 1;
       }
@@ -132,7 +136,7 @@ function gated() {
 }
 
 /** Git never answers: the app quits first. */
-const unanswered = () => new Promise<string | null>(() => {});
+const unanswered = () => new Promise<RecentIdentity | null>(() => {});
 
 describe("the recently opened list", () => {
   it("lists the known repositories, the one opened last first, and keeps the order across a restart", async () => {
@@ -249,9 +253,7 @@ describe("the recently opened list", () => {
       })
     );
 
-    const { recent } = session({
-      repositoryOf: async (target) => (await identifyRepository(target, "git"))?.main ?? null
-    });
+    const { recent } = session({ identify: realIdentify });
     await expect.poll(() => paths(recent.list())).toEqual([main, other]);
   });
 
@@ -275,9 +277,9 @@ describe("the recently opened list", () => {
       answer = resolve;
     });
     const { repoSource, recent, open } = session({
-      repositoryOf: async (target) => {
+      identify: async (target) => {
         await answered;
-        return target === aLinked ? a : target;
+        return { main: target === aLinked ? a : target, worktrees: [] };
       }
     });
     // What the main process rebuilds Open Recent's menu from, each time the
@@ -299,12 +301,12 @@ describe("the recently opened list", () => {
     const other = folder("other");
     earlierVersionLeft(userData, [linked, other, main]);
 
-    const first = session({ repositoryOf: unanswered });
+    const first = session({ identify: unanswered });
     expect(paths(first.recent.list())).toEqual([linked, other, main]);
     first.recent.dispose();
     await settled();
 
-    const { recent } = session({ repositoryOf: realRepositoryOf });
+    const { recent } = session({ identify: realIdentify });
     await expect.poll(() => paths(recent.list())).toEqual([main, other]);
   });
 
@@ -320,7 +322,7 @@ describe("the recently opened list", () => {
       // The main worktree was never opened by that version: not known.
       earlierVersionLeft(userData, [fixture.linked, other]);
       const gate = gated();
-      const { repoSource, recent } = session({ repositoryOf: gate.repositoryOf });
+      const { repoSource, recent } = session({ identify: gate.identify });
 
       recent.forget(fixture[which]);
       gate.answer();
@@ -339,7 +341,7 @@ describe("the recently opened list", () => {
     const rest = Array.from({ length: RECENT_REPOS_SHOWN - 1 }, (_, i) => folder(`r${i}`));
     earlierVersionLeft(userData, [linked, ...rest]);
     const gate = gated();
-    const { repoSource, recent, open, order } = session({ repositoryOf: gate.repositoryOf });
+    const { repoSource, recent, open, order } = session({ identify: gate.identify });
 
     // Opened, then dropped from the known set otherwise than by `forget`: as
     // a Tab's graph drops its own repository once it is none (#454).
@@ -359,13 +361,13 @@ describe("the recently opened list", () => {
     const other = folder("other");
     earlierVersionLeft(userData, [linked, other, main]);
 
-    const first = session({ repositoryOf: unanswered });
+    const first = session({ identify: unanswered });
     first.recent.forget(main);
     first.recent.dispose();
     await settled();
 
     const gate = gated();
-    const { repoSource, recent } = session({ repositoryOf: gate.repositoryOf });
+    const { repoSource, recent } = session({ identify: gate.identify });
     gate.answer();
     await gate.done();
 
@@ -379,7 +381,7 @@ describe("the recently opened list", () => {
     const other = folder("other");
     earlierVersionLeft(userData, [linked, other]);
     const gate = gated();
-    const { repoSource, recent, open } = session({ repositoryOf: gate.repositoryOf });
+    const { repoSource, recent, open } = session({ identify: gate.identify });
 
     open(main);
     repoSource.dropRepo(main);
@@ -396,7 +398,7 @@ describe("the recently opened list", () => {
     const rest = Array.from({ length: RECENT_REPOS_SHOWN - 1 }, (_, i) => folder(`r${i}`));
     earlierVersionLeft(userData, [linked, ...rest]);
 
-    const first = session({ repositoryOf: unanswered });
+    const first = session({ identify: unanswered });
     const dropped = folder("dropped");
     first.open(dropped);
     first.repoSource.dropRepo(dropped);
@@ -404,7 +406,7 @@ describe("the recently opened list", () => {
     await settled();
 
     const gate = gated();
-    const { recent } = session({ repositoryOf: gate.repositoryOf });
+    const { recent } = session({ identify: gate.identify });
     gate.answer();
     await gate.done();
 
@@ -430,15 +432,91 @@ describe("the recently opened list", () => {
     const asked: string[] = [];
 
     const { recent } = session({
-      repositoryOf: async (target) => {
-        const main = (await identifyRepository(target, "git"))?.main ?? null;
+      identify: async (target) => {
+        const identity = await realIdentify(target);
         asked.push(target);
-        return main;
+        return identity;
       }
     });
     await expect.poll(() => asked.length).toBe(2);
 
     expect(paths(recent.list())).toEqual([sub, superproject]);
+  });
+
+  it("lists an earlier version's linked worktree as the known set spells its main worktree, custom name kept (#608)", async () => {
+    const { userData, folder, session } = setUp();
+    const { main, linked } = linkedWorktree();
+    const other = folder("other");
+    // The main worktree known under a link's spelling, named by the user;
+    // git spells it by its real path.
+    const alias = `${folder("link")}/main`;
+    fs.symlinkSync(main, alias, "junction");
+    fs.writeFileSync(
+      path.join(userData, "state.json"),
+      JSON.stringify({
+        "workspace:repoStates": {
+          [linked]: { columnWidths: null },
+          [other]: { columnWidths: null },
+          [alias]: { columnWidths: null, customName: "Mine" }
+        },
+        "workspace:desktopRecentRepos": [linked, other]
+      })
+    );
+
+    const { repoSource, recent } = session({ identify: realIdentify });
+    await expect.poll(() => paths(recent.list())).toEqual([alias, other]);
+
+    expect(recent.list()[0].name).toBe("Mine");
+    expect(Object.keys(repoSource.getRepos())).not.toContain(main);
+  });
+
+  it("lists, for an earlier version's linked worktree deleted but not pruned, the repository whose worktrees git lists it in (#608)", async () => {
+    const { userData, folder, session } = setUp();
+    const { main, linked } = linkedWorktree();
+    const other = folder("other");
+    earlierVersionLeft(userData, [linked, other, main]);
+    // Gone from the disk; git still lists it, to be pruned.
+    rmrf(linked);
+    expect(out(main, "worktree", "list", "--porcelain")).toContain(`worktree ${linked}`);
+
+    const { recent } = session({ identify: realIdentify });
+    await expect.poll(() => paths(recent.list())).toEqual([main, other]);
+  });
+
+  it("lists, for an earlier version's linked worktree deleted but not pruned, the repository of a known main worktree it did not list (#608)", async () => {
+    const { userData, folder, session } = setUp();
+    const { main, linked } = linkedWorktree();
+    const rest = Array.from({ length: RECENT_REPOS_SHOWN - 1 }, (_, i) => folder(`r${i}`));
+    // The main worktree known, but past what that version listed.
+    fs.writeFileSync(
+      path.join(userData, "state.json"),
+      JSON.stringify({
+        "workspace:repoStates": Object.fromEntries(
+          [linked, ...rest, main].map((p) => [p, { columnWidths: null }])
+        ),
+        "workspace:desktopRecentRepos": [linked, ...rest]
+      })
+    );
+    rmrf(linked);
+
+    const { recent } = session({ identify: realIdentify });
+    await expect.poll(() => paths(recent.list())).toEqual([main, ...rest]);
+  });
+
+  it("keeps an earlier version's worktree git cannot answer for, when no known repository lists it (#608)", async () => {
+    const { userData, folder, session } = setUp();
+    const { linked } = linkedWorktree();
+    const other = folder("other");
+    // Its main worktree never opened by that version: not known.
+    earlierVersionLeft(userData, [linked, other]);
+    rmrf(linked);
+    const gate = gated();
+
+    const { recent } = session({ identify: gate.identify });
+    gate.answer();
+    await gate.done();
+
+    expect(paths(recent.list())).toEqual([linked, other]);
   });
 
   it("lists only the repositories opened, not every folder the known set holds (#506)", () => {

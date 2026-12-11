@@ -573,6 +573,49 @@ describe("a graph instance", () => {
     expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
   });
 
+  it("times its page's first graph again, step by step, once its page loads anew (#654)", async () => {
+    const { repos, open, logged } = setUp();
+    const page = open(repos[0]);
+    const firstGraph = async (token: number) => {
+      await page.receive({ command: "selectRepo", repo: repos[0] });
+      await page.receive({ command: "loadBranches", hard: false, token });
+      await page.receive({
+        command: "loadCommits",
+        repo: repos[0],
+        branchNames: [""],
+        maxCommits: 300,
+        hard: false,
+        token
+      });
+    };
+    const steps = () =>
+      logged
+        .filter((line) => line.startsWith("firstGraph step "))
+        .map((line) => line.replace(/^firstGraph step \d+\.\ds: /, ""));
+    // The page's own time to its first commit row: past the graph's types.
+    const drawn = { command: "firstCommitRowDrawn", ms: 1_234 } as unknown as RequestMessage;
+    const oneGraph = [
+      "page to loadBranches asked",
+      "loadBranches",
+      "git log",
+      "loadCommits",
+      "page to first commit row"
+    ];
+
+    await firstGraph(1);
+    await expect.poll(() => steps().length).toBe(4);
+    await page.receive(drawn);
+    expect(steps()).toEqual(oneGraph);
+
+    page.instance.pageLoading();
+    await firstGraph(2);
+    await expect.poll(() => steps().length).toBe(9);
+    await page.receive(drawn);
+
+    expect(steps()).toEqual([...oneGraph, ...oneGraph]);
+    expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
+  });
+
   it("tells the graph which branches other worktrees have checked out, and where (#508)", async () => {
     const { repos, open } = setUp();
     git(["branch", "wip"], repos[0]);

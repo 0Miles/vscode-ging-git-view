@@ -10,7 +10,9 @@
 
 import path from "node:path";
 
+import { resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
+import { identifyRepository } from "@ging/core/extension/repoWorktrees";
 import type { HostLogger, StateStore } from "@ging/core/host/ports";
 import type { DesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import type { RecentRepoEntry } from "@ging/webview/desktop/welcome/protocol";
@@ -26,6 +28,10 @@ const KEY_BEFORE_506 = "desktopRecentRepos";
  *  something while git is asked, so it cannot say whether git has answered. A
  *  `Remapping`; a start that finds it set asks again. */
 const KEY_REMAPPING = "desktopRecentRepositoriesRemapping";
+/** Beside `KEY`: what tells each listed repository from any other, as
+ *  `opened` was told it (#608) — two worktrees of one bare repository, each
+ *  its own entry's path, are one repository. */
+const KEY_IDENTITIES = "desktopRecentRepositoryKeys";
 
 /** What a quit before git answered must not lose. */
 type Remapping = {
@@ -49,8 +55,12 @@ export const RECENT_REPOS_SHOWN = 20;
 
 export type RecentRepos = {
   /** The repository `repo` — its main worktree's path, as the known set
-   *  spells it — was opened: first in the list now. */
-  opened(repo: string): void;
+   *  spells it; the worktree opened, for a bare repository, which has none —
+   *  was opened: first in the list now. `key` tells its repository from any
+   *  other (its Tab's, #506): an entry listed with the same key gives way
+   *  to it, so a bare repository is listed once, as the worktree of it opened
+   *  last (#608). */
+  opened(repo: string, key?: string): void;
   /** The repositories opened, the one opened last first, each still known;
    *  no more than `RECENT_REPOS_SHOWN`. A repository whose folder was not
    *  there when last looked at (`check`) is listed, and marked. */
@@ -65,14 +75,36 @@ export type RecentRepos = {
   dispose(): void;
 };
 
+/** What git says of a folder, as the list asks it (`identify`): its
+ *  repository's main worktree — null when it has none (bare) — and every
+ *  worktree git lists for that repository, those it would prune included. */
+export type RecentIdentity = { main: string | null; worktrees: string[] };
+
+/** `identify` as the main process answers it: git's answer for `folder`,
+ *  its main worktree spelled as `resolve` spells it (the Tabs' and the known
+ *  set's spelling, `TabWindow.resolve`, #608); null when git cannot say. */
+export async function recentIdentity(
+  folder: string,
+  gitPath: string,
+  resolve: (repo: string) => string
+): Promise<RecentIdentity | null> {
+  const identity = await identifyRepository(folder, gitPath);
+  if (identity === null) return null;
+  return {
+    main: identity.main === null ? null : resolve(identity.main),
+    worktrees: identity.worktrees.map((entry) => entry.path)
+  };
+}
+
 type RecentReposDeps = {
   store: StateStore;
   repoSource: Pick<DesktopRepoSource, "getRepos" | "addRepo" | "dropRepo" | "onDidChangeRepos">;
-  /** The main worktree of the repository `folder` is a worktree of, as git
-   *  spells it; null when git cannot say, or the repository has none (bare).
-   *  Asked once, of the list a version before #506 left: it opened each
-   *  linked worktree as a repository of its own. */
-  repositoryOf?: (folder: string) => Promise<string | null>;
+  /** What git says of the repository `folder` is a worktree of; null when
+   *  git cannot say. Asked once, of the list a version before #506 left: it
+   *  opened each linked worktree as a repository of its own. Of a folder git
+   *  cannot say anything of — a linked worktree deleted and not pruned — the
+   *  known repositories are asked too, for the one that lists it (#608). */
+  identify?: (folder: string) => Promise<RecentIdentity | null>;
   /** Whether a folder is there to open: `resolveCurrentRepo`'s test, the one
    *  a Current repository is held to (GLOSSARY.md's Known repository). */
   isUsable?: (folder: string) => Promise<boolean>;
@@ -111,13 +143,24 @@ export function createRecentRepos({
   store,
   repoSource,
   isUsable = isUsableRepoPathAsync,
-  repositoryOf = async () => null,
+  identify = async () => null,
   onChange = () => {}
 }: RecentReposDeps): RecentRepos {
   /** The paths under `key`, each once; null when it holds no list (nothing
    *  written yet, or a later version's). */
   const read = (key: string): string[] | null => pathList(store.get<unknown>(key, null));
   const keep = (order: string[]) => void store.update(KEY, order.slice(0, RECENT_REPOS_SHOWN));
+  /** Each listed repository's key, as `opened` was told it: none for one it
+   *  was not told of since (#608). */
+  const keys = (): Record<string, string> => {
+    const value = store.get<unknown>(KEY_IDENTITIES, null);
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+    return Object.fromEntries(
+      Object.entries(value).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string"
+      )
+    );
+  };
   /** The `Remapping` a session that ended before git answered left; null
    *  when there is none (or a later version's). */
   const leftOver = ((): Remapping | null => {
@@ -174,6 +217,28 @@ export function createRecentRepos({
   /** While the earlier list's repositories join the known set: an order
    *  written ahead of them is not an order of repositories it dropped. */
   let joining = false;
+  const ask = (folder: string) => identify(folder).catch(() => null);
+  /** The main worktree each of `folders` stands for, as git spells it; null
+   *  for one git says has none (bare), or cannot say of and no known
+   *  repository lists. A linked worktree deleted and not pruned is one git
+   *  cannot say of: its repository's main worktree still lists it, and that
+   *  is the one way to tell (#608) — asked of the earlier list's other
+   *  folders and the known set's. One that lists none of them — a disk not
+   *  mounted now — stays as it is. */
+  const repositoriesOf = async (folders: string[]): Promise<(string | null)[]> => {
+    const answers = await Promise.all(folders.map(ask));
+    const others = answers.includes(null)
+      ? Object.keys(repoSource.getRepos()).filter((p) => !folders.includes(p))
+      : [];
+    const listing = [...answers, ...(await Promise.all(others.map(ask)))];
+    return answers.map((answer, i) => {
+      if (answer !== null) return answer.main;
+      const lists = listing.find(
+        (other) => other !== null && other.main !== null && other.worktrees.includes(folders[i])
+      );
+      return lists?.main ?? null;
+    });
+  };
   // Each linked worktree the earlier list held stands for its repository:
   // its main worktree takes its place, known from now on, once git has said
   // so. What was opened meanwhile stays first. Whatever left the known set,
@@ -185,14 +250,18 @@ export function createRecentRepos({
   // every one of them was known already and the set did not change.
   if (remapping) {
     mark();
-    void Promise.all(startedFrom.map((p) => repositoryOf(p).catch(() => null))).then((mains) => {
+    void repositoriesOf(startedFrom).then((mains) => {
       if (disposed) return;
       remapping = false;
       const known = repoSource.getRepos();
       const stays = (p: string) => Object.hasOwn(known, p) && !forgotten.has(p);
       const out = (p: string) => forgotten.has(p) || (left.has(p) && !Object.hasOwn(known, p));
+      // The main worktree as the known set spells it, where it is known:
+      // git's spelling would be a repository of its own, without the custom
+      // name the user gave it (#608).
+      const spelled = (main: string) => resolveToKnownRepo(main, Object.keys(known)) ?? main;
       const mapped = startedFrom.flatMap((p, i) => {
-        const main = mains[i] ?? p;
+        const main = spelled(mains[i] ?? p);
         return stays(p) && !out(main) ? [main] : [];
       });
       const order = [...new Set([...openedSince.filter(stays), ...mapped])].slice(
@@ -244,11 +313,24 @@ export function createRecentRepos({
   });
 
   return {
-    opened: (repo) => {
-      openedSince = [repo, ...openedSince.filter((p) => p !== repo)];
+    opened: (repo, key) => {
+      const told = keys();
+      /** Another entry for this repository: its own path, or its key. */
+      const same = (p: string) => p === repo || (key !== undefined && told[p] === key);
+      openedSince = [repo, ...openedSince.filter((p) => !same(p))];
       if (forgotten.delete(repo)) mark();
       const known = repoSource.getRepos();
-      keep([repo, ...kept().filter((p) => p !== repo && Object.hasOwn(known, p))]);
+      const order = [repo, ...kept().filter((p) => !same(p) && Object.hasOwn(known, p))].slice(
+        0,
+        RECENT_REPOS_SHOWN
+      );
+      keep(order);
+      if (key !== undefined) told[repo] = key;
+      else delete told[repo];
+      void store.update(
+        KEY_IDENTITIES,
+        Object.fromEntries(order.flatMap((p) => (told[p] === undefined ? [] : [[p, told[p]]])))
+      );
     },
     list: () => {
       const known = repoSource.getRepos();
