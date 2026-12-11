@@ -4,8 +4,6 @@
  * (#388, #393), and a new one each time it switches to another of its
  * repository's worktrees (#506). */
 
-import path from "node:path";
-
 import { type GitClient, gitClientFactory } from "@ging/core/backend/gitClient";
 import { type NetworkGit, stoppableNetworkCommands } from "@ging/core/backend/gitRun";
 import { repoPresence } from "@ging/core/backend/utils/repoPresence";
@@ -687,7 +685,8 @@ export function createGraphInstance(
             switchTo: tabWorktrees.switchTo,
             openInNewTab: tabWorktrees.openInNewTab,
             shownElsewhere: tabWorktrees.shownElsewhere,
-            reveal: (folder) => shared.os.showItemInFolder(path.normalize(folder)),
+            // Spelled as the system spells it by the view (#613).
+            reveal: (folder) => shared.os.showItemInFolder(folder),
             listed: worktreesListed,
             remove: (folder, listed) => tabWorktrees.remove(folder, listed, disposed.signal),
             asking: tabWorktrees.asking,

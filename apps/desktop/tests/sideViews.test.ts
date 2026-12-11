@@ -145,8 +145,12 @@ function setUp(
     asking = new Set<string>(),
     standalone = false,
     checkedOutElsewhere = {},
-    adds = () => null
+    adds = () => null,
+    systemPath
   }: {
+    /** The system's path module, for the spelling a path is handed to the
+     *  system in (#613): the host's own by default. */
+    systemPath?: Pick<typeof path, "normalize">;
     /** Branches another worktree has checked out, with its path. */
     checkedOutElsewhere?: Record<string, string>;
     /** What adding a worktree on a branch (null: one asked for) makes: the
@@ -362,7 +366,8 @@ function setUp(
         },
     formatDate: (unixSec) => `date ${unixSec}`,
     logger: { logError: (line) => told.push(`ERROR: ${line}`) },
-    nowMs: () => NOW_SEC * 1000
+    nowMs: () => NOW_SEC * 1000,
+    ...(systemPath === undefined ? {} : { systemPath })
   });
   // Its watch's timer goes with it.
   onTestFinished(() => views.dispose());
@@ -919,6 +924,25 @@ describe("the desktop Worktrees view's host half", () => {
 
     expect(revealed).toEqual([LINKED]);
     expect(copied).toEqual([GONE]);
+  });
+
+  it("copies a worktree's path in the spelling Reveal hands the system: git's C:/x/y as C:\\x\\y (#613)", async () => {
+    const listedAs = "C:/x/y";
+    const { views, sent, revealed, copied } = setUp(
+      {},
+      {
+        worktrees: [worktree("C:/x/main", { branch: "main" }), worktree(listedAs)],
+        systemPath: path.win32
+      }
+    );
+    await views.receive({ command: "sideViewReady" });
+    await vi.waitFor(() => expect(sent.at(-1)?.worktrees).toHaveLength(2));
+
+    await views.receive({ command: "sideViewWorktree", action: "copyPath", path: listedAs });
+    await views.receive({ command: "sideViewWorktree", action: "reveal", path: listedAs });
+
+    expect(copied).toEqual(["C:\\x\\y"]);
+    expect(revealed).toEqual(["C:\\x\\y"]);
   });
 
   it("marks each worktree another Tab shows, told again whenever the Tabs change (#516)", async () => {

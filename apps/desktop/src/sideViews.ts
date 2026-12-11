@@ -14,6 +14,8 @@
  * core's own (`LISTED_STASH_ACTIONS`), asked in the page's host prompt
  * overlay, on the stash as it was listed here. */
 
+import * as nodePath from "node:path";
+
 import { formatGitError } from "@ging/core/backend/utils/gitError";
 import { resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import { relativeAge } from "@ging/core/extension/branchActivity";
@@ -142,7 +144,8 @@ export type SideViewsDeps = {
     openInNewTab(path: string): Promise<void>;
     /** Whether another Tab shows the worktree at `path` now (#516). */
     shownElsewhere(path: string): boolean;
-    /** Show the folder at `path` in the system's file manager. */
+    /** Show the folder at `path`, spelled as the system spells it
+     *  (`systemPath`), in the system's file manager. */
     reveal(path: string): void;
     /** Told each listing that landed: what the Tab may switch to. */
     listed(entries: readonly WorktreeEntry[]): void;
@@ -175,6 +178,11 @@ export type SideViewsDeps = {
   } | null;
   logger: Pick<HostLogger, "logError">;
   nowMs(): number;
+  /** The system's path module: a worktree's path, as git lists it, is
+   *  handed to the system — Reveal — and to the clipboard — Copy Path — in
+   *  its spelling (`normalize`), the same for both (#613). The host's own
+   *  unless a test says. */
+  systemPath?: Pick<typeof nodePath, "normalize">;
 };
 
 export type SideViews = {
@@ -254,6 +262,8 @@ const CANNOT_OPEN: Record<WorktreeUnusable, string> = {
 
 export function createSideViews(deps: SideViewsDeps): SideViews {
   const { repo, l10n, config } = deps;
+  /** A listed worktree's path as the system spells it (#613). */
+  const systemSpelling = (folder: string) => (deps.systemPath ?? nodePath).normalize(folder);
 
   let listening = false;
   /** Disposed of: its Tab closed, or switched to another worktree (#615). */
@@ -759,9 +769,10 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     openInNewTab,
     // A folder git says is not there has nothing to show.
     reveal: (entry) => {
-      if (!entry.prunable) deps.worktrees?.reveal(entry.path);
+      if (!entry.prunable) deps.worktrees?.reveal(systemSpelling(entry.path));
     },
-    copyPath: (entry) => deps.clipboard.writeText(entry.path),
+    // What is pasted names the folder Reveal shows (#613).
+    copyPath: (entry) => deps.clipboard.writeText(systemSpelling(entry.path)),
     // The main worktree is neither locked nor unlocked, as the menu greys
     // both out; nor is one locked already locked again, nor one not locked
     // unlocked.
