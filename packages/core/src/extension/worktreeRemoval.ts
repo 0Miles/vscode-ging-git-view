@@ -92,7 +92,7 @@ export async function findDirectoryLinks(
   /** Why the scan stopped: no folder is read once it is set. */
   let stopped: { reason: unknown } | null = null;
   /** Gone: stopped, and rejected at once, whatever is still being read. */
-  let onAbort = () => {};
+  let onAbort: (() => void) | undefined;
   await new Promise<void>((resolve, reject) => {
     onAbort = () => {
       stopped ??= { reason: signal.reason };
@@ -100,7 +100,7 @@ export async function findDirectoryLinks(
     };
     const next = () => {
       if (signal.aborted) {
-        onAbort();
+        onAbort?.();
         return;
       }
       if (stopped !== null) {
@@ -151,7 +151,9 @@ export async function findDirectoryLinks(
     };
     signal.addEventListener("abort", onAbort, { once: true });
     next();
-  }).finally(() => signal.removeEventListener("abort", onAbort));
+  }).finally(() => {
+    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+  });
   return found.toSorted((a, b) => a.path.localeCompare(b.path));
 }
 
