@@ -266,6 +266,20 @@ const remoteStops = () =>
 /** Tab into the Remotes tree: the keyboard lands on its tab stop. */
 const tabIntoRemotes = () =>
   document.querySelector<HTMLElement>('#remotesView .sideViewRow[tabindex="0"]')!.focus();
+/** The Stash tree's file rows, of the stashes open (#678). */
+const stashFiles = () =>
+  Array.from(document.querySelectorAll<HTMLElement>("#stashView .sideViewRow.stashFile"));
+/** Which of the Stash tree's rows hold its tab stop, as `tabindex` says (#678). */
+const stashStops = () =>
+  Array.from(document.querySelectorAll<HTMLElement>("#stashView .sideViewRow")).map((r) =>
+    r.getAttribute("tabindex")
+  );
+/** Tab into the Stash tree: the keyboard lands on its tab stop. */
+const tabIntoStashes = () =>
+  document.querySelector<HTMLElement>('#stashView .sideViewRow[tabindex="0"]')!.focus();
+/** Tab into the Worktrees tree: the keyboard lands on its tab stop. */
+const tabIntoWorktrees = () =>
+  document.querySelector<HTMLElement>('#worktreesView .sideViewRow[tabindex="0"]')!.focus();
 
 describe("the desktop side views", () => {
   let mock: ReturnType<typeof createVscodeMock>;
@@ -650,17 +664,6 @@ describe("the desktop side views", () => {
   });
 
   describe("a stash's file clicked or right-clicked takes the Stash tree's tab stop (#678)", () => {
-    /** The Stash tree's file rows, aaa111's two once it is open. */
-    const stashFiles = () =>
-      Array.from(document.querySelectorAll<HTMLElement>("#stashView .sideViewRow.stashFile"));
-    /** Which of the Stash tree's rows hold its tab stop, as `tabindex` says. */
-    const stashStops = () =>
-      Array.from(document.querySelectorAll<HTMLElement>("#stashView .sideViewRow")).map((r) =>
-        r.getAttribute("tabindex")
-      );
-    const tabIntoStashes = () =>
-      document.querySelector<HTMLElement>('#stashView .sideViewRow[tabindex="0"]')!.focus();
-
     beforeEach(() => {
       collapseStashes();
       // Opened: the tab stop on the stash, its two files after it.
@@ -807,8 +810,6 @@ describe("the desktop side views", () => {
       [DEFAULT_REPO, "/wt/feature", "/wt/gone"].map((path) =>
         worktreeRow(path).getAttribute("tabindex")
       );
-    const tabIntoWorktrees = () =>
-      document.querySelector<HTMLElement>('#worktreesView .sideViewRow[tabindex="0"]')!.focus();
 
     beforeEach(() => {
       // The tab stop on the main row, wherever an earlier test left it.
