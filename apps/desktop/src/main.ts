@@ -32,7 +32,7 @@ import { getNonce } from "@ging/core/backend/utils/nonce";
 import { createRepoCloneCommand } from "@ging/core/extension/repoCloneCommand";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { createRepoInitCommand } from "@ging/core/extension/repoInitCommand";
-import { identifyRepository } from "@ging/core/extension/repoWorktrees";
+import { identifyRepository, worktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import type { WebviewChannel } from "@ging/core/extension/webviewBridge";
 import { createWorktreeRemoval } from "@ging/core/extension/worktreeRemoval";
 import type { ExtensionState } from "@ging/core/extensionState";
@@ -1312,6 +1312,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         const identity = await identifyRepository(worktree, desktopGitPath());
         return identity === null ? null : { key: identity.key, main: identity.main };
       },
+      // Whether a stored worktree is one to show when the Tabs come back (#607).
+      worktreeUnusable: (entry, repository) =>
+        worktreeUnusable(entry, repository, desktopGitPath()),
       makeView: () => {
         const view = new WebContentsView({ webPreferences: WEB_PREFERENCES });
         view.setBackgroundColor(currentTheme().background);

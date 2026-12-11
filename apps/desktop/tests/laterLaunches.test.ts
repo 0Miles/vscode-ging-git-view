@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { worktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import { ExtensionState } from "@ging/core/extensionState";
 import { TabStates } from "@ging/core/tabStates";
 import { handleLaterLaunches, type LaunchingApp, tabTook } from "@ging/desktop/laterLaunches";
@@ -302,6 +303,7 @@ describe("a later launch whose Tab is not yet placed when quitting begins", () =
         await answered;
         return { key: fs.realpathSync.native(folder), main: folder };
       },
+      worktreeUnusable: (entry, repository) => worktreeUnusable(entry, repository, "git"),
       confirmLeave: () => Promise.resolve(true),
       makeView: () => ({}),
       graphPage: page,

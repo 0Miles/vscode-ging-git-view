@@ -13,11 +13,12 @@
  * factories handed in — Electron's in main.ts, fakes in the tests. */
 
 import { resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
-import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
+import type { WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import type { ExtensionState } from "@ging/core/extensionState";
 import type { HostLogger, L10n } from "@ging/core/host/ports";
 import type { TabStates } from "@ging/core/tabStates";
 import type { DesktopRepoSource } from "@ging/desktop/ports/repoSource";
+import type { WorktreeEntry } from "@ging/shared/backend/types";
 import type { TabStripEntry } from "@ging/webview/desktop/window/protocol";
 
 import { createTabs, type Tab, type Tabs } from "./tabs";
@@ -126,6 +127,10 @@ export type TabWindowDeps<V, P extends TabPageLike, W extends TabPageLike = P> =
   /** The repository the working tree at `worktree` belongs to; null when git
    *  cannot say. */
   identify(worktree: string): Promise<TabRepoIdentity | null>;
+  /** Why the worktree `entry` names, as one of the repository at
+   *  `repository` (a working tree of it), is not one to show now; null when
+   *  it is (core's `worktreeUnusable`). */
+  worktreeUnusable(entry: WorktreeEntry, repository: string): Promise<WorktreeUnusable | null>;
   /** Whether to let `tab`, busy (`TabPageLike.busy`), go all the same —
    *  switched to `worktree` (#506), or closed (`null`, #589): what is under
    *  way there stops (`leaveQuestion`). */
@@ -326,6 +331,29 @@ export function leaveQuestion(
 
 /** A standalone worktree Tab's key (#516): apart from every repository's. */
 const standaloneKey = (worktree: string) => `standalone:${worktree}`;
+
+/** A stored worktree as `TabWindowDeps.worktreeUnusable` is asked of it:
+ *  no git list says it is bare or prunable — the Worktrees view's does, of
+ *  the worktrees it lists (#607). */
+const storedWorktree = (path: string): WorktreeEntry => ({
+  path,
+  branch: null,
+  head: null,
+  detached: false,
+  bare: false,
+  locked: false,
+  lockedReason: null,
+  prunable: false,
+  prunableReason: null
+});
+
+/** What the log says of a stored worktree that cannot be shown, and why. */
+const UNUSABLE_SAID: Record<Exclude<WorktreeUnusable, "bare" | "prunable">, string> = {
+  missing: "is not there",
+  notWorkingTree: "is no longer a working tree",
+  otherRepository: "is another repository's working tree now"
+};
+type StoredUnusable = keyof typeof UNUSABLE_SAID;
 
 /** Whether `a` and `b` are one folder, spelled alike or not — a link, a
  *  short name, another letter case — as `resolve` matches spellings. */
@@ -861,34 +889,68 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
   const holds = (repository: string) =>
     restoring.has(repository) || repoTabs().some((tab) => tab.content.repository === repository);
 
-  /** What a stored Tab shows now: its worktree, or — a repository's Tab —
-   *  its repository's main worktree when the worktree's folder is not there
-   *  and the main's is. A standalone worktree Tab shows its own or none. */
-  const restoredWorktree = async (state: ExtensionState): Promise<string | null> => {
-    const worktree = state.getLastActiveRepo();
-    if (worktree !== null || tabStates.isStandalone(state)) return worktree;
-    const repository = tabStates.repositoryOf(state);
-    const persisted = state.getPersistedRepoPath();
-    if (repository === null || repository === persisted) return null;
-    if (!(await isUsableRepoPathAsync(repository))) return null;
-    logger.log(`tabs: ${persisted ?? "a Tab's worktree"} is not there, back to ${repository}`);
-    state.setLastActiveRepo(repository);
-    return state.getLastActiveRepo();
+  /** Why the stored worktree `worktree`, one of `repository`'s, cannot be
+   *  shown now; null when it can. Asked of the folder, then of git (#607). */
+  const storedUnusable = async (
+    worktree: string,
+    repository: string
+  ): Promise<StoredUnusable | null> => {
+    const why = await deps.worktreeUnusable(storedWorktree(worktree), repository);
+    // Never said of an entry no git listed (`storedWorktree`).
+    return why === "bare" || why === "prunable" ? null : why;
   };
 
-  /** A Tab for a stored one: its graph on `worktree`, or — with none — why
-   *  `persisted` cannot be shown. Whether it is a standalone worktree Tab is
-   *  its state's, as `TabStates` brought it back. */
+  /** What a stored Tab shows now: its worktree, or — a repository's Tab —
+   *  its repository's main worktree when the worktree cannot be shown (its
+   *  folder is not there, or is no working tree now: pruned, #607) and the
+   *  main one can. A standalone worktree Tab shows its own — while it is a
+   *  working tree of its repository (#607) — or none. With none, why. */
+  const restoredWorktree = async (
+    state: ExtensionState
+  ): Promise<{ worktree: string; why: null } | { worktree: null; why: StoredUnusable }> => {
+    const stored = state.getLastActiveRepo();
+    const repository = tabStates.repositoryOf(state);
+    const standalone = tabStates.isStandalone(state);
+    let why: StoredUnusable = "missing";
+    if (stored !== null) {
+      const found = await storedUnusable(stored, repository ?? stored);
+      // A repository's Tab on another repository's working tree now goes to
+      // that one's Tab, as git tells (`identityOf`) — and its own repository
+      // not there now would say the same of it.
+      if (found === null || (!standalone && found === "otherRepository")) {
+        return { worktree: stored, why: null };
+      }
+      why = found;
+    }
+    const cannot = { worktree: null, why } as const;
+    const persisted = state.getPersistedRepoPath();
+    if (standalone || repository === null || repository === persisted) return cannot;
+    if ((await storedUnusable(repository, repository)) !== null) return cannot;
+    logger.log(
+      `tabs: ${persisted ?? "a Tab's worktree"} ${UNUSABLE_SAID[cannot.why]}, back to ${repository}`
+    );
+    state.setLastActiveRepo(repository);
+    const back = state.getLastActiveRepo();
+    return back === null ? cannot : { worktree: back, why: null };
+  };
+
+  /** A Tab for a stored one: its graph on `worktree`, or — with none — a
+   *  notice that `persisted` cannot be shown, `why` said in the log. Whether
+   *  it is a standalone worktree Tab is its state's, as `TabStates` brought
+   *  it back. */
   const bringBack = (
     state: ExtensionState,
     persisted: string,
     worktree: string | null,
+    why: StoredUnusable | null,
     { key, repository, identified }: { key: string; repository: string; identified: boolean }
   ): OpenTab => {
     if (worktree === null) {
       // Kept, saying why, until it is closed: its disk may only be
       // unmounted (GLOSSARY.md's Current repository).
-      logger.log(`tabs: cannot restore ${persisted}, its folder is not there`);
+      logger.log(
+        `tabs: cannot restore ${persisted}, its folder ${UNUSABLE_SAID[why ?? "missing"]}`
+      );
     } else {
       logger.log(`tabs: restoring ${worktree}`);
       repoSource.addRepo(repository);
@@ -917,6 +979,8 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     readonly persisted: string;
     /** What it shows now (`restoredWorktree`); null for a notice. */
     readonly worktree: string | null;
+    /** Why it shows a notice (`restoredWorktree`); null when it does not. */
+    readonly why: StoredUnusable | null;
     identity: { key: string; repository: string; identified: boolean };
     /** Its repository's Tab, git having said which repository it is now. */
     readonly told: boolean;
@@ -1013,7 +1077,7 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
             const persisted = state.getPersistedRepoPath() ?? tabStates.repositoryOf(state);
             // A write refused (`setLastActiveRepo`) left nothing to show.
             if (persisted === null) return null;
-            const worktree = await restoredWorktree(state);
+            const { worktree, why } = await restoredWorktree(state);
             const stored = tabStates.repositoryOf(state);
             const repository = stored ?? persisted;
             let identity: Restoring["identity"];
@@ -1036,6 +1100,7 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
               state,
               persisted,
               worktree,
+              why,
               identity,
               told,
               ownRepositoryLinked
@@ -1049,14 +1114,14 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
         byStep(() => {
           const shownBy = new Map<Restoring, OpenTab>();
           for (const plan of kept) {
-            const { state, persisted, worktree, identity } = plan;
+            const { state, persisted, worktree, why, identity } = plan;
             // A Tab on its repository open already is the same Tab.
             const keyed = tabs.find(identity.key);
             shownBy.set(
               plan,
               keyed !== null && isRepoTab(keyed)
                 ? keyed
-                : bringBack(state, persisted, worktree, identity)
+                : bringBack(state, persisted, worktree, why, identity)
             );
           }
           const inFront = plans.find((plan) => plan.stored === active);
