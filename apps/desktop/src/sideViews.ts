@@ -51,6 +51,7 @@ import type {
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 import { displayRef } from "@ging/shared/backend/utils/branchRef";
 import type { BranchTreeNode } from "@ging/shared/backend/utils/branchTree";
+import { worktreeRefusedOn } from "@ging/shared/backend/utils/worktreeBranch";
 import type { GitRepoState } from "@ging/shared/types";
 import type {
   SideViewBranches,
@@ -151,8 +152,10 @@ export type SideViewsDeps = {
     /** Whether the Tab showing the worktree at `path` — this one or
      *  another — waits for an answer to one of its prompts (#510). */
     asking(path: string): boolean;
-    /** Add a worktree (#509, core's `WorktreeCommands.add`): on `branch`, as
-     *  the Branches view lists it, or on one asked for. Resolves to its path
+    /** Add a worktree (#509, core's `WorktreeCommands.addNamed`): on
+     *  `branch`, as the Branches view lists it — core tells a local branch
+     *  from a remote one by the local branches it reads (#616) — or on one
+     *  asked for. Resolves to its path
      *  as git lists it, or null when none was added — dismissed, refused or
      *  failed, which was said. */
     add(branch: string | null): Promise<string | null>;
@@ -706,13 +709,13 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
 
   /** Whether `branch` is one a worktree may be added on as named: a branch
    *  read last — whether or not the toggles show it in the tree, as the
-   *  graph's menu names it all the same (#513) — neither HEAD nor checked out
-   *  by another worktree, as the menus that name it grey those out. */
+   *  graph's menu names it all the same (#513) — that the rule the menus grey
+   *  it out by lets through (`worktreeRefusedOn`, #616): neither HEAD nor
+   *  checked out by another worktree. */
   const addableOn = (branch: string): boolean =>
     branchFacts !== null &&
     branchFacts.branches.includes(branch) &&
-    branch !== branchFacts.head &&
-    !Object.hasOwn(branchFacts.checkedOutElsewhere, branch);
+    worktreeRefusedOn(branch, branchFacts.head, branchFacts.checkedOutElsewhere) === null;
 
   /** Add a worktree on `branch` (#509), one {@link addableOn}, or on one
    *  asked for; then switch the Tab to it. */

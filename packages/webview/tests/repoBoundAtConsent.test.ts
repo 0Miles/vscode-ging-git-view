@@ -242,7 +242,7 @@ describe("the repository a confirmation dialog was answered for", () => {
     // away mid-run would silently disarm the next one.
     receive({
       command: "deleteBranches",
-      results: [{ ref: "merged", status: null, notFullyMerged: false }]
+      results: [{ ref: "merged", status: null, notFullyMerged: false, checkedOutElsewhere: null }]
     });
   });
   // The force-delete retry is the longest wait of the lot: the question is not

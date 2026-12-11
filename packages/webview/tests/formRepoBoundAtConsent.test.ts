@@ -264,7 +264,7 @@ describe("the repository a form was answered for", () => {
     // busy on purpose.
     receive({
       command: "deleteBranches",
-      results: [{ ref: "feature", status: null, notFullyMerged: false }]
+      results: [{ ref: "feature", status: null, notFullyMerged: false, checkedOutElsewhere: null }]
     });
   });
 
