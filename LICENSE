@@ -61,11 +61,18 @@ Codicons (https://github.com/microsoft/vscode-codicons)
 --------------------------------------------------------------------------------
 
 Icon artwork embedded as inline SVG in packages/webview/src/utils/icons.ts, and
-shipped as apps/vscode/resources/icons/worktree-light.svg and worktree-dark.svg
-(filled for each theme), is taken from Visual Studio Code's Codicons
-(@vscode/codicons), its path data unmodified. The icons used are:
+shipped as SVG files under apps/vscode/resources/icons/ (filled for each
+theme), is taken from Visual Studio Code's Codicons (@vscode/codicons), its
+path data unmodified. The icons used are:
 
-- worktree (src/icons/worktree.svg)
+- worktree (src/icons/worktree.svg): inline in
+  packages/webview/src/utils/icons.ts, and
+  apps/vscode/resources/icons/worktree-light.svg and worktree-dark.svg
+- cloud (src/icons/cloud.svg): apps/vscode/resources/icons/cloud-light.svg and
+  cloud-dark.svg
+- cloud (src/icons/cloud.svg), with a diagonal slash added and masked out of
+  the cloud: apps/vscode/resources/icons/cloud-slash-light.svg and
+  cloud-slash-dark.svg
 
 Copyright (c) Microsoft Corporation.
 

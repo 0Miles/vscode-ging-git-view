@@ -159,7 +159,8 @@ MIT — see [LICENSE](LICENSE).
 The webview's icon artwork is derived from [GitHub Octicons](https://github.com/primer/octicons)
 (MIT, © GitHub Inc.), except the worktree icon, which is VS Code's
 [Codicons](https://github.com/microsoft/vscode-codicons) `worktree` icon (CC BY 4.0, © Microsoft
-Corporation). The desktop app's theme colours are taken from
+Corporation). The VS Code extension's cloud icons are drawn from the same Codicons `cloud` icon.
+The desktop app's theme colours are taken from
 [Visual Studio Code](https://github.com/microsoft/vscode) (MIT, © Microsoft
 Corporation). The desktop app's editor and diff viewer use the
 [Monaco Editor](https://github.com/microsoft/monaco-editor) (MIT, © Microsoft
