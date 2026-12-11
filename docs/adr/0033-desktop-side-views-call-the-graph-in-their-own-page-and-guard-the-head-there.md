@@ -31,7 +31,7 @@ _與 ADR-0009、ADR-0010 看起來衝突:那兩篇說側檢視的分支動作由
 
 ## 後果
 
-- `GraphInPage` 是圖形對同一頁其他部分開的唯一出口,只有桌面入口用;VS Code 入口忽略 `startGitGraphView()` 的回傳值,行為不變。它的方法都以 repo 為參數,圖形顯示的不是那個 repo(例如還在開機)時什麼都不做。
+- `GraphInPage` 是圖形對同一頁其他部分開的唯一出口,只有桌面入口用;VS Code 入口忽略 `startGitGraphView()` 的回傳值,行為不變。帶 repo 參數的是 `runRefAction`、`runRefBatchAction`、`openCleanup`,圖形顯示的不是那個 repo(例如還在開機)時什麼都不做;`showContextMenu`(在頁面上開圖形的那一個右鍵選單)、`addCdvFileMenuItems`(#408,CDV 檔案選單後面加的項目)、`offerHoldingWorktreeSwitch`(#512,git 因另一個 worktree 持有分支而拒絕時,對話框提供的切換)不帶 repo,作用在頁面本身,與圖形顯示哪個 repo 無關。(2026-12-11,#641 修訂:原本寫「它的方法都以 repo 為參數」。)
 - 新增 catalogue 動作時,桌面版要在 `branchMenu.ts` 的呈現表加一格(編譯器逼你補);ADR-0010「後果」第一條列的三個檔案之外多這一個。
 - 側檢視的協定(`SideViewStateMessage` / `SideViewRequest`)在 `desktop/sideViews/protocol.ts`,`SIDE_VIEW_COMMANDS_STAY_APART` 檢查它們不和 `ResponseMessage` / `RequestMessage` 撞名(ADR-0031)。
 - 驗證:`packages/webview/tests/desktopSideViewMenu.test.ts`(catalogue 推導)、`desktopSideViews.test.ts`(直接呼叫圖形、head guard 靜默)、`apps/desktop/tests/sideViews.test.ts`(main process 那一半)、`apps/desktop/e2e/sideViews.spec.ts`(篩選、圖形的 Show All、checkout、Remotes 的 rename)。
