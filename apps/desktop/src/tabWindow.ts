@@ -51,6 +51,11 @@ export type RepoTabContent<V, P extends TabPageLike> = {
   /** Whether git told which repository it is: a Tab that could not show its
    *  folder is keyed by the folder's path until it does. */
   identified: boolean;
+  /** What git last said tells its repository from any other — its common
+   *  dir, the key of its repository's Tab — whatever this Tab is keyed by: a
+   *  standalone worktree Tab's own key is apart from it (#516). What the
+   *  recent list is told of an open (#608); null until git has said. */
+  repositoryKey: string | null;
   /** A standalone worktree Tab (#516): it shows `worktree` alone, never
    *  switched to another, beside its repository's Tab. Read from
    *  `TabStates`, which keeps it for the next session (#590). */
@@ -419,7 +424,8 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     state: ExtensionState,
     page: P,
     worktree: string,
-    identified: boolean
+    identified: boolean,
+    repositoryKey: string | null
   ): RepoTabContent<V, P> => {
     const content: RepoTabContent<V, P> = {
       view,
@@ -427,6 +433,7 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
       page,
       worktree,
       identified,
+      repositoryKey,
       // Told it whenever the Tab is made (`TabStates.newTab`, `bringBack`):
       // the path it shows stands in for it only should it never have been.
       get repository() {
@@ -605,7 +612,8 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
       state,
       deps.graphPage(view, worktree, state, false),
       worktree,
-      identified
+      identified,
+      identified ? key : null
     );
     if (!tabs.rekey(blank.id, key)) {
       letGoOf(content.page, `the page made for ${worktree}`);
@@ -709,7 +717,10 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
         existing.content.identified = true;
       }
       // What git did not say leaves what the Tab knew of its repository.
-      if (identified) setRepository(existing, repository);
+      if (identified) {
+        setRepository(existing, repository);
+        existing.content.repositoryKey = key;
+      }
       const shown = await show(existing, worktree);
       if (shown === "switched") logger.log(`tabs: showing ${worktree} in the Tab of ${key}`);
       // Closed while the user was asked about leaving it: it opens as though
@@ -753,7 +764,8 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
             state,
             deps.graphPage(view, worktree, state, false),
             worktree,
-            identified
+            identified,
+            identified ? key : null
           );
         },
         // Asked from a new tab behind, now busy or closed (#588).
@@ -880,7 +892,8 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
               state,
               deps.graphPage(view, worktree, state, true),
               worktree,
-              true
+              true,
+              null
             );
           },
           { background }
@@ -985,7 +998,9 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
         worktree === null
           ? deps.noticePage(persisted)
           : deps.graphPage(view, worktree, state, tabStates.isStandalone(state));
-      return repoContent(view, state, page, worktree ?? persisted, identified);
+      // A standalone worktree Tab's key is its own (#516), not its repository's.
+      const repositoryKey = identified && !tabStates.isStandalone(state) ? key : null;
+      return repoContent(view, state, page, worktree ?? persisted, identified, repositoryKey);
     });
     deps.load(tab.content.view, tab.id);
     return tab as OpenTab;
