@@ -291,6 +291,16 @@ describe("the desktop side views", () => {
     mock.sentMessages
       .map((m) => m as unknown as { command: string })
       .filter((m) => m.command.startsWith("sideView"));
+  /** The graph's refresh (its loadBranches) went out before the switch to the
+   *  worktree holding the branch was asked for, and none after it (#655). */
+  const expectRefreshedBeforeSwitch = () => {
+    const commands = mock.sentMessages.map((m) => m.command as string);
+    const switchAt = commands.indexOf("sideViewSwitchToHoldingWorktree");
+    const refreshAt = commands.lastIndexOf("loadBranches");
+    expect(switchAt).toBeGreaterThan(-1);
+    expect(refreshAt).toBeGreaterThan(-1);
+    expect(refreshAt).toBeLessThan(switchAt);
+  };
 
   beforeAll(async () => {
     vi.resetModules();
@@ -1109,6 +1119,7 @@ describe("the desktop side views", () => {
         // the host refuses, or one that focuses another Tab, leaves this
         // page standing, after an action its watcher was muted for.
         expect(mock.sentOf("loadBranches")).not.toEqual([]);
+        expectRefreshedBeforeSwitch();
       }
     );
 
@@ -1126,6 +1137,7 @@ describe("the desktop side views", () => {
         { command: "sideViewSwitchToHoldingWorktree", path: HOLDER }
       ]);
       expect(mock.sentOf("loadBranches")).not.toEqual([]);
+      expectRefreshedBeforeSwitch();
     });
 
     // Ruling 598-1 (#628): the switch is the dialog's action, and Enter on a
@@ -1147,6 +1159,7 @@ describe("the desktop side views", () => {
         { command: "sideViewSwitchToHoldingWorktree", path: HOLDER }
       ]);
       expect(mock.sentOf("loadBranches")).not.toEqual([]);
+      expectRefreshedBeforeSwitch();
     });
 
     it("offers nothing for any other failure, and asks nothing when dismissed", () => {

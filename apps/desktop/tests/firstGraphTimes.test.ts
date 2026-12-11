@@ -92,6 +92,21 @@ describe("a Tab page's first graph timed", () => {
     expect(logged).toEqual(["firstGraph step 1.5s: git log"]);
   });
 
+  it("times the first git log, not a second one spawned while it is out (#654)", async () => {
+    const { times, logged, wait, spawn } = setUp();
+    times.asked({ command: "loadCommits" });
+    // A spawned at 0s, ending at 1.5s; B spawned at 0.5s, ending at 0.8s.
+    const firstDone = spawn("log");
+    wait(500);
+    const secondDone = spawn("log");
+    wait(300);
+    await secondDone();
+    wait(700);
+    await firstDone();
+
+    expect(logged).toEqual(["firstGraph step 1.5s: git log"]);
+  });
+
   it("logs no answer it never saw asked, nor what else the page asks", () => {
     const { times, logged } = setUp();
     times.answered({ command: "loadBranches" });
