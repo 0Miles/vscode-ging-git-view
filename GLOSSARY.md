@@ -35,7 +35,7 @@ GING 已探索並納入管理的存放庫。來源(VS Code host 專屬)有二:�
 編輯器內的 inline blame 跟著編輯器走,不跟著 current repository 走:檔案一律在包含它的最深 known repository 裡 blame(submodule 與 worktree 裡的檔案因此用它自己的存放庫),不屬於任何 known repository 的檔案就不顯示;圖形在那期間顯示哪一個存放庫都不影響它。
 同一個存放庫的不同路徑拼法(經由 symlink / junction,或 Windows 上的 8.3 短檔名、不同大小寫)算同一個 known repository:先加入的拼法留在集合裡,另一種拼法不再重複加入 —— 每條加入集合的路(內建 git、工作區搜尋、工作區監看)都經過同一個判斷([#521](https://github.com/0Miles/vscode-ging-git-view/issues/521));以另一種拼法開啟的檔案,也比對得到這個存放庫,巢狀的 worktree / clone 只以另一種拼法被知道時也歸到最內層的那一個。
 工作區監看移除存放庫後,內建 git 仍開著、仍在磁碟上的存放庫會立刻加回集合,不等內建 git 再回報。
-**桌面 host**:來源只有一個,就是使用者曾開啟、clone 或 init 的資料夾,包括從命令列指名開啟的。它不掃描子目錄,所以 submodule 要各自明確開啟,不會像 VS Code host 那樣自動列入。**最近使用清單**記的是**存放庫**(主 worktree 的路徑),不記個別的 worktree:從 linked worktree 開啟時，記的是它所屬的存放庫;Tab 顯示過的 worktree 也在集合裡(圖形的狀態存在那裡),但不列在清單上([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。
+**桌面 host**:主要來源是使用者曾開啟、clone 或 init 的資料夾,包括從命令列指名開啟的;此外還有三條路會把 worktree 加入集合:`openRepo` 開啟一個 worktree 時,連同它所屬存放庫的主 worktree 一起加入;`show` 把 Tab 切換到另一個 worktree 時,加入切換過去的那個 worktree;最近使用清單從舊格式遷移時,清單上每個 linked worktree 所屬存放庫的主 worktree 也加入([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。它不掃描子目錄,所以 submodule 要各自明確開啟,不會像 VS Code host 那樣自動列入。**最近使用清單**記的是**存放庫**(主 worktree 的路徑),不記個別的 worktree:從 linked worktree 開啟時，記的是它所屬的存放庫;Tab 顯示過的 worktree 也在集合裡(圖形的狀態存在那裡),但不列在清單上([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。
 _Avoid_: discovered repo, tracked repo
 
 **Worktree**:
