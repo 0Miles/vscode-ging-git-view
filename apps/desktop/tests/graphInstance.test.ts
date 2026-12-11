@@ -213,7 +213,8 @@ function setUp() {
             },
             openInNewTab: async (target) => void openedInNewTab.push(target),
             shownElsewhere: (target) => elsewhere.has(target),
-            remove: async (worktree, main, signal) => void removed.push({ worktree, main, signal }),
+            remove: async (worktree, listed, signal) =>
+              void removed.push({ worktree, main: listed[0].path, signal }),
             asking: () => false
           },
       channel: page.webview,

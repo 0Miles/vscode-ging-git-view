@@ -318,7 +318,7 @@ function setUp(
           shownElsewhere: (target) => elsewhere.has(target),
           reveal: (target) => void revealed.push(target),
           listed: (entries) => void listings.push(entries),
-          remove: async (target, main) => void removed.push([target, main]),
+          remove: async (target, listed) => void removed.push([target, listed[0]?.path ?? null]),
           asking: (target) => asking.has(target),
           add: async (branch) => {
             addAsked.push(branch);
