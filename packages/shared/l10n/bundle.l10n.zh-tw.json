@@ -716,6 +716,7 @@
   "desktop.worktree.cannotOpen.missing": "無法在新分頁開啟 {0}：找不到這個資料夾，它所在的磁碟可能沒有連接。",
   "desktop.worktree.cannotOpen.notWorkingTree": "無法在新分頁開啟 {0}：這個資料夾已經不是 working tree 的頂端。",
   "desktop.worktree.cannotOpen.otherRepository": "無法在新分頁開啟 {0}：這個資料夾現在是另一個存放庫的 working tree。",
+  "desktop.worktree.cannotOpen.notListed": "無法在新分頁開啟 {0}：它已經不是這個存放庫的 worktree。",
   "desktop.sideView.removeWorktree": "移除",
   "desktop.worktree.cannotRemove.main": "主 worktree 無法移除",
   "desktop.worktree.cannotRemove.locked": "已鎖定：先解除鎖定才能移除",

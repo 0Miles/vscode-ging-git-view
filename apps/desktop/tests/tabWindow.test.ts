@@ -7,7 +7,8 @@ import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import {
   identifyRepository,
   loadWorktrees,
-  storedWorktreeUnusable
+  storedWorktreeUnusable,
+  worktreeUnusableIn
 } from "@ging/core/extension/repoWorktrees";
 import { ExtensionState } from "@ging/core/extensionState";
 import { TabStates } from "@ging/core/tabStates";
@@ -17,12 +18,14 @@ import { createRecentRepos, forgetUnlessHeld, recentIdentity } from "@ging/deskt
 import {
   createTabTooltips,
   createTabWindow,
+  isRefusal,
   isRepoTab,
   layoutTabViews,
   leaveQuestion,
   type TabRepoIdentity,
   type TabWindowDeps,
-  tabStripEntries
+  tabStripEntries,
+  type WorktreeRefusal
 } from "@ging/desktop/tabWindow";
 
 import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
@@ -89,10 +92,33 @@ const diskUnusable: StoredUnusable = (entry, repository) =>
         () => "missing"
       );
 
+/** Whether a worktree is one of a Tab's repository's to show now (#610):
+ *  real git's answer for a repository keyed by its Git folder, and — keyed by
+ *  a plain folder, a repository of its own (`folderIdentity`) — one while it
+ *  is there. */
+const diskWorktreeUnusable: TabWindowDeps<FakeView, FakePage>["unusable"] = (
+  worktree,
+  repository
+) =>
+  fs.existsSync(path.join(repository, "HEAD"))
+    ? worktreeUnusableIn(worktree, repository, "git")
+    : fs.promises.stat(worktree).then(
+        (stat) => (stat.isDirectory() ? null : "missing"),
+        () => "missing"
+      );
+
+/** The Tab a standalone open settled on: never refused where it is used. */
+async function standaloneTab<T>(opening: Promise<T | WorktreeRefusal>): Promise<T> {
+  const tab = await opening;
+  if (isRefusal(tab)) throw new Error(`refused: ${tab.unusable}`);
+  return tab;
+}
+
 /** A user data folder, and the Tabs of one session of the app over it. */
 function setUp(
   identify: (folder: string) => Promise<TabRepoIdentity | null> = folderIdentity,
-  unusable: StoredUnusable = diskUnusable
+  unusable: StoredUnusable = diskUnusable,
+  worktreeUnusable: TabWindowDeps<FakeView, FakePage>["unusable"] = diskWorktreeUnusable
 ) {
   const userData = makeTempDir("ging-tab-window-");
   const folders: string[] = [userData];
@@ -133,6 +159,7 @@ function setUp(
       },
       identify: (target) => (gitSilent ? Promise.resolve(null) : identify(target)),
       storedWorktreeUnusable: unusable,
+      unusable: worktreeUnusable,
       confirmLeave: (_tab, target) => {
         leaveAsked.push(target);
         if (holding) return new Promise<boolean>((answer) => heldAnswers.push(answer));
@@ -869,7 +896,7 @@ describe("a standalone worktree Tab", () => {
     const { window, shown } = session();
     const repositoryTab = await window.openRepo(main);
 
-    const tab = await window.openStandalone(linked, main);
+    const tab = await standaloneTab(window.openStandalone(linked, main));
 
     expect(shown()).toEqual([
       { repo: main, page: "graph", focused: false },
@@ -890,7 +917,7 @@ describe("a standalone worktree Tab", () => {
     const { main, linked } = repoWithWorktree();
     const { window, shown } = session();
     const repositoryTab = await window.openRepo(main);
-    const standalone = await window.openStandalone(linked, main);
+    const standalone = await standaloneTab(window.openStandalone(linked, main));
     window.tabs.focus(repositoryTab.id);
 
     // Chosen in the repository's Tab's Worktrees view.
@@ -914,12 +941,12 @@ describe("a standalone worktree Tab", () => {
     const other = repoWithWorktree();
     const { window, shown } = session();
     const repositoryTab = await window.openRepo(main);
-    const closed = await window.openStandalone(linked, main);
+    const closed = await standaloneTab(window.openStandalone(linked, main));
     await window.openRepo(other.main);
     window.tabs.close(closed.id);
     window.tabs.focus(repositoryTab.id);
 
-    const tab = await window.openStandalone(linked, main, { background: true });
+    const tab = await standaloneTab(window.openStandalone(linked, main, { background: true }));
 
     expect(shown()).toEqual([
       { repo: main, page: "graph", focused: true },
@@ -933,7 +960,7 @@ describe("a standalone worktree Tab", () => {
     const { session, repoWithWorktree } = setUp(gitIdentity);
     const { main, linked } = repoWithWorktree();
     const { window } = session();
-    const tab = await window.openStandalone(linked, main);
+    const tab = await standaloneTab(window.openStandalone(linked, main));
 
     expect(await window.switchWorktree(tab.id, main)).toBe("standalone");
 
@@ -944,7 +971,7 @@ describe("a standalone worktree Tab", () => {
     const { session, repoWithWorktree, silenceGit } = setUp(gitIdentity);
     const { main, linked } = repoWithWorktree();
     const { window, shown } = session();
-    const standalone = await window.openStandalone(linked, main);
+    const standalone = await standaloneTab(window.openStandalone(linked, main));
 
     silenceGit(true);
     const opened = await window.openRepo(main);
@@ -1883,7 +1910,9 @@ describe("a standalone worktree Tab's tooltip (#516, #613)", () => {
     const { bare, w1, w2 } = bareWithWorktrees();
     const { window } = session();
     const first = await window.openRepo(window.resolve(w1));
-    const alone = await window.openStandalone(window.resolve(w2), first.content.repository);
+    const alone = await standaloneTab(
+      window.openStandalone(window.resolve(w2), first.content.repository)
+    );
     let learned = 0;
     const tooltips = createTabTooltips({ list, onLearned: () => (learned += 1) });
 
@@ -1903,7 +1932,9 @@ describe("a standalone worktree Tab's tooltip (#516, #613)", () => {
     const { main, linked } = repoWithWorktree();
     const { window } = session();
     const first = await window.openRepo(window.resolve(main));
-    const alone = await window.openStandalone(window.resolve(linked), first.content.repository);
+    const alone = await standaloneTab(
+      window.openStandalone(window.resolve(linked), first.content.repository)
+    );
     let learned = 0;
     let listed = 0;
     const tooltips = createTabTooltips({
@@ -1931,7 +1962,9 @@ describe("a standalone worktree Tab's tooltip (#516, #613)", () => {
     const { main, linked } = repoWithWorktree();
     const { window } = session();
     const first = await window.openRepo(window.resolve(main));
-    const alone = await window.openStandalone(window.resolve(linked), first.content.repository);
+    const alone = await standaloneTab(
+      window.openStandalone(window.resolve(linked), first.content.repository)
+    );
     let learned = 0;
     const tooltips = createTabTooltips({ list, onLearned: () => (learned += 1) });
 
@@ -2199,7 +2232,7 @@ describe("a Tab changed all or nothing", () => {
     const { main, linked } = repoWithWorktree();
     const first = session();
     const tab = await first.window.openRepo(main);
-    const standalone = await first.window.openStandalone(linked, main);
+    const standalone = await standaloneTab(first.window.openStandalone(linked, main));
     await first.storage.flush();
 
     const second = session();
@@ -2214,6 +2247,184 @@ describe("a Tab changed all or nothing", () => {
 
 // #607: what the Welcome page's Forget leaves on the recent list — the
 // repository of a Tab open, or of one a restore is bringing back.
+// #610: a Tab is told whether a worktree is one of its repository's to show
+// now — listed by it, neither bare nor prunable, there, the top of a working
+// tree, and its repository's — before it shows it, whoever asks.
+describe("the checks before a Tab shows a worktree", () => {
+  /** `folder` replaced by another repository, its working tree's top there. */
+  const replaceWithRepository = (folder: string) => {
+    const other = toRepoPath(makeRepo());
+    rmrf(folder);
+    fs.renameSync(other, folder);
+  };
+
+  it("refuses to switch a Tab to a worktree that is another repository's now, no working tree, or gone, the Tab left where it was", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, shown } = session();
+    const tab = await window.openRepo(main);
+    const page = tab.content.page;
+
+    replaceWithRepository(linked);
+    expect(await window.switchWorktree(tab.id, linked)).toEqual({ unusable: "otherRepository" });
+    // Locked, git never marks it prunable: a plain folder in its place, then none.
+    rmrf(linked);
+    git(["worktree", "lock", linked], main);
+    fs.mkdirSync(linked);
+    expect(await window.switchWorktree(tab.id, linked)).toEqual({ unusable: "notWorkingTree" });
+    rmrf(linked);
+    expect(await window.switchWorktree(tab.id, linked)).toEqual({ unusable: "missing" });
+
+    expect(shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
+    expect(tab.content.page).toBe(page);
+    expect(page.disposed).toBe(false);
+    expect(tab.content.state.getLastActiveRepo()).toBe(main);
+  });
+
+  it("opens a folder git says is another repository's now in that repository's Tab, the Tab that showed it keeping its own", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window } = session();
+    const tab = await window.openRepo(main);
+    await window.switchWorktree(tab.id, linked);
+    const key = tab.repo;
+
+    replaceWithRepository(linked);
+    const opened = await window.openRepo(linked);
+
+    expect(opened).not.toBe(tab);
+    expect(opened.repo).toBe((await identifyRepository(linked, "git"))!.key);
+    expect(opened.content).toMatchObject({ worktree: linked, repository: linked });
+    expect(tab.repo).toBe(key);
+    expect(tab.content.repository).toBe(main);
+    expect(window.tabs.list()).toHaveLength(2);
+  });
+
+  it("switches a Tab to another worktree of its repository once the one it shows was deleted", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, logged } = session();
+    const tab = await window.openRepo(linked);
+
+    rmrf(linked);
+
+    expect(await window.switchWorktree(tab.id, main)).toBe("switched");
+    expect(tab.content.worktree).toBe(main);
+    expect(logged.filter((line) => line.includes("not a worktree to show"))).toEqual([]);
+  });
+
+  it("refuses to switch a Tab to a working tree of its repository moved by hand, which git does not list", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const moved = `${linked}-moved`;
+    onTestFinished(() => rmrf(moved));
+    const { window, shown } = session();
+    const tab = await window.openRepo(main);
+
+    fs.renameSync(linked, moved);
+
+    expect(await window.switchWorktree(tab.id, moved)).toEqual({ unusable: "notListed" });
+    expect(await window.openStandalone(moved, main)).toEqual({ unusable: "notListed" });
+    expect(shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
+  });
+
+  it("opens a folder git says is another repository's now apart from the standalone Tab that showed it, which keeps its key and repository", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window } = session();
+    const repositoryTab = await window.openRepo(main);
+    const standalone = await standaloneTab(window.openStandalone(linked, main));
+    // Still its repository's: the standalone Tab showing it is the one.
+    expect(await window.openRepo(linked)).toBe(standalone);
+
+    replaceWithRepository(linked);
+    const opened = await window.openRepo(linked);
+
+    expect([opened === standalone, opened === repositoryTab]).toEqual([false, false]);
+    expect(opened.repo).toBe((await identifyRepository(linked, "git"))!.key);
+    expect(standalone.repo).toBe(`standalone:${linked}`);
+    expect(standalone.content).toMatchObject({ repository: main, standalone: true });
+    expect(repositoryTab.content).toMatchObject({ worktree: main, repository: main });
+  });
+
+  it("settles a switch, and the opens after it, when the disk or git never tells whether the worktree is one to show", async () => {
+    let asked!: () => void;
+    const askedOnce = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const { folder, session } = setUp(folderIdentity, diskUnusable, () => {
+      asked();
+      // A folder on a share gone away: nothing ever answers.
+      return new Promise(() => {});
+    });
+    const [repo, gone, other] = [folder(), folder(), folder()];
+    const { window, shown, logged } = session();
+    const tab = await window.openRepo(repo);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    const switching = window.switchWorktree(tab.id, gone);
+    const opening = window.openRepo(other);
+    await askedOnce;
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(await switching).toEqual({ unusable: "missing" });
+    expect((await opening).content.worktree).toBe(other);
+    expect(shown().map((one) => one.repo)).toEqual([repo, other]);
+    expect(logged).toContain(
+      `tabs: git cannot tell now whether ${gone} is a worktree to show, taken as not there`
+    );
+  });
+
+  /** A worktree of `main` that is not one to show now, for `why`. */
+  const spoiled = {
+    prunable: (_main: string, linked: string) => rmrf(linked),
+    missing: (main: string, linked: string) => {
+      git(["worktree", "lock", linked], main);
+      rmrf(linked);
+    },
+    notWorkingTree: (main: string, linked: string) => {
+      git(["worktree", "lock", linked], main);
+      rmrf(linked);
+      fs.mkdirSync(linked);
+    },
+    otherRepository: (_main: string, linked: string) => replaceWithRepository(linked)
+  } as const;
+
+  for (const why of Object.keys(spoiled) as (keyof typeof spoiled)[]) {
+    it(`refuses a worktree that is ${why} alike, switched to or opened in a Tab of its own`, async () => {
+      const { session, repoWithWorktree } = setUp(gitIdentity);
+      const { main, linked } = repoWithWorktree();
+      const { window, shown } = session();
+      const tab = await window.openRepo(main);
+
+      spoiled[why](main, linked);
+
+      expect(await window.switchWorktree(tab.id, linked)).toEqual({ unusable: why });
+      expect(await window.openStandalone(linked, main)).toEqual({ unusable: why });
+      expect(shown()).toEqual([{ repo: main, page: "graph", focused: true }]);
+    });
+  }
+
+  it("refuses a bare repository's folder alike, switched to or opened in a Tab of its own", async () => {
+    const { session, folder } = setUp(gitIdentity);
+    const seed = toRepoPath(makeRepo());
+    const bare = `${folder()}/project.git`;
+    git(["clone", "-q", "--bare", seed, bare], seed);
+    const linked = `${bare}-linked`;
+    git(["--git-dir", bare, "worktree", "add", "-q", linked, "main"], seed);
+    onTestFinished(() => [linked, seed].forEach(rmrf));
+    const { window, shown } = session();
+    const tab = await window.openRepo(linked);
+
+    expect(await window.switchWorktree(tab.id, bare)).toEqual({ unusable: "bare" });
+    expect(await window.openStandalone(bare, tab.content.repository)).toEqual({ unusable: "bare" });
+    expect(shown()).toEqual([{ repo: linked, page: "graph", focused: true }]);
+  });
+});
+
 describe("forgetting a repository a Tab is on", () => {
   it("keeps one a Tab is being brought back on while git is asked, and shows its graph after", async () => {
     /** Git's answers, held while set until `answer`. */

@@ -21,7 +21,7 @@ import { createReflogCommand } from "@ging/core/extension/reflogCommand";
 import { createRemoteCommands } from "@ging/core/extension/remoteCommands";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { createRunRepoMutation } from "@ging/core/extension/repoMutation";
-import { loadWorktrees, worktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import { listedWorktreeUnusable, loadWorktrees } from "@ging/core/extension/repoWorktrees";
 import { SequenceEditorManager } from "@ging/core/extension/sequenceEditor/sequenceEditorManager";
 import { type WebviewChannel, webviewBridgeFactory } from "@ging/core/extension/webviewBridge";
 import { createWorkingTreeService } from "@ging/core/extension/workingTreeService";
@@ -67,6 +67,7 @@ import { createFileHistory } from "./fileHistory";
 import { pushSettingChange } from "./settingsPush";
 import type { SharedServices } from "./sharedServices";
 import { createSideViews } from "./sideViews";
+import type { WorktreeRefusal } from "./tabWindow";
 import { answerWorkingTree, workingTreeStrings } from "./workingTree";
 import { createWorkingTreeDiffs } from "./workingTreeDiff";
 
@@ -81,8 +82,9 @@ type GraphInstanceOptions = {
   /** Open `path`, a worktree of its repository, in a standalone worktree Tab
    *  — or bring the Tab showing it to the front (#516): one its Worktrees
    *  view listed, or — in a standalone worktree Tab — one its branch menus'
-   *  Checkout in New Worktree… added (ruling 592-1). */
-  openInNewTab: (path: string) => Promise<void>;
+   *  Checkout in New Worktree… added (ruling 592-1). Refused, by why, as
+   *  `TabWorktrees.switchTo` refuses it (#610). */
+  openInNewTab: (path: string) => Promise<WorktreeRefusal | null>;
   /** Its page. */
   channel: WebviewChannel;
   /** Asks in its own page: a prompt git raises comes back here. */
@@ -110,8 +112,9 @@ export type TabWorktrees = {
   /** Switch the Tab to another worktree of the repository, `path` one the
    *  instance listed (#506): the Tab disposes of the instance and opens
    *  another on it. Settles on whether it did: a busy Tab may be kept where
-   *  it is. */
-  switchTo: (path: string) => Promise<boolean>;
+   *  it is, and one not to show now is refused, by why — the Tab's own
+   *  checks (`TabWindow.switchWorktree`, #610). */
+  switchTo: (path: string) => Promise<"switched" | "kept" | WorktreeRefusal>;
   /** Whether a Tab other than its own shows the worktree at `path` (#516):
    *  asked of every row its Worktrees view sends, so never of the disk on
    *  the main process's thread (#613). */
@@ -484,7 +487,9 @@ export function createGraphInstance(
   const switching = new Set<string>();
   const switchable = (folder: string) =>
     !refused.has(folder) &&
-    listedWorktrees.some((entry) => entry.path === folder && !entry.bare && !entry.prunable);
+    listedWorktrees.some(
+      (entry) => entry.path === folder && listedWorktreeUnusable(entry) === null
+    );
   const own = (repos: GitRepoSet): GitRepoSet => {
     const shown: GitRepoSet = Object.hasOwn(repos, repo) ? { [repo]: repos[repo] } : {};
     if (shown[repo] === undefined) return shown;
@@ -690,7 +695,6 @@ export function createGraphInstance(
         ? null
         : {
             list: () => loadWorktrees(gitClients.gitClientFor(repo)),
-            unusable: (entry) => worktreeUnusable(entry, repo, shared.gitPath()),
             switchTo: tabWorktrees.switchTo,
             openInNewTab,
             shownElsewhere: tabWorktrees.shownElsewhere,

@@ -182,7 +182,7 @@ function setUp(
     asking?: Set<string>;
     /** A standalone worktree Tab's: no Worktrees view (#516). */
     standalone?: boolean;
-    /** Why a worktree, by path, is not one to switch to now. */
+    /** Why the Tab refuses a worktree, by path: not one to show now. */
     unusable?: Record<string, WorktreeUnusable>;
     /** A real repository whose stashes the Stash view lists. */
     stashRepo?: string;
@@ -336,12 +336,17 @@ function setUp(
       ? null
       : {
           list,
-          unusable: async (entry) => unusable[entry.path] ?? null,
+          // The Tab refuses a worktree not to show now, by why (#610).
           switchTo: async (target) => {
+            if (unusable[target] !== undefined) return { unusable: unusable[target] };
             switched.push(target);
-            return true;
+            return "switched";
           },
-          openInNewTab: async (target) => void openedInNewTab.push(target),
+          openInNewTab: async (target) => {
+            if (unusable[target] !== undefined) return { unusable: unusable[target] };
+            openedInNewTab.push(target);
+            return null;
+          },
           shownElsewhere,
           reveal: (target) => void revealed.push(target),
           listed: (entries) => {
@@ -387,7 +392,14 @@ function setUp(
     // A standalone worktree Tab's add, opened in a Tab of its own (ruling
     // 592-1).
     standaloneAdd: standalone
-      ? { add: addOn, openInNewTab: async (target) => void openedInNewTab.push(target) }
+      ? {
+          add: addOn,
+          openInNewTab: async (target) => {
+            if (unusable[target] !== undefined) return { unusable: unusable[target] };
+            openedInNewTab.push(target);
+            return null;
+          }
+        }
       : null,
     formatDate: (unixSec) => `date ${unixSec}`,
     logger: { logError: (line) => told.push(`ERROR: ${line}`) },
@@ -917,6 +929,36 @@ describe("the desktop Worktrees view's host half", () => {
       ["showError", `desktop.worktree.cannotSwitch.otherRepository|${LINKED}`]
     ]);
   });
+
+  it.each([
+    "bare",
+    "prunable",
+    "missing",
+    "notWorkingTree",
+    "otherRepository",
+    "notListed"
+  ] as const)(
+    "says the Tab's refusal of a worktree %s alike: asked by the graph, switched to in the view, or opened in a Tab of its own (#610)",
+    async (why) => {
+      const { views, sent, switched, openedInNewTab, asked } = setUp(
+        {},
+        { worktrees: listed(), unusable: { [LINKED]: why } }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await listedState(sent);
+
+      expect(await views.switchWorktree(LINKED)).toBe("refused");
+      await views.receive({ command: "sideViewWorktree", action: "switch", path: LINKED });
+      await views.receive({ command: "sideViewWorktree", action: "openInNewTab", path: LINKED });
+
+      expect([switched, openedInNewTab]).toEqual([[], []]);
+      expect(asked.filter((call) => call[0] === "showError")).toEqual([
+        ["showError", `desktop.worktree.cannotSwitch.${why}|${LINKED}`],
+        ["showError", `desktop.worktree.cannotSwitch.${why}|${LINKED}`],
+        ["showError", `desktop.worktree.cannotOpen.${why}|${LINKED}`]
+      ]);
+    }
+  );
 
   it("does nothing at all for a path it did not list last", async () => {
     const { views, sent, switched, revealed, copied, asked } = setUp({}, { worktrees: listed() });
@@ -1468,6 +1510,27 @@ describe("the desktop Worktrees view's host half", () => {
         expect(listings).toEqual([]);
       }
     );
+
+    it("says why the Tab refused to open the one a standalone worktree Tab added, as the Worktrees view's open says it (#610)", async () => {
+      const { views, settled, asked, openedInNewTab } = setUp(
+        {},
+        {
+          standalone: true,
+          worktrees: listed(),
+          adds: added,
+          unusable: { [ADDED]: "otherRepository" }
+        }
+      );
+      await views.receive({ command: "sideViewReady" });
+      await settled();
+
+      await views.receive({ command: "sideViewAddWorktree", branch: "old" });
+
+      expect(openedInNewTab).toEqual([]);
+      expect(asked.filter((call) => call[0] === "showError")).toEqual([
+        ["showError", `desktop.worktree.cannotOpen.otherRepository|${ADDED}`]
+      ]);
+    });
 
     it("adds none in a standalone worktree Tab on HEAD, nor opens a Tab, when none was added (ruling 592-1)", async () => {
       const { views, settled, addAsked, openedInNewTab } = setUp(

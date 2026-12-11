@@ -35,7 +35,8 @@ import { createRepoInitCommand } from "@ging/core/extension/repoInitCommand";
 import {
   identifyRepository,
   loadWorktrees,
-  storedWorktreeUnusable
+  storedWorktreeUnusable,
+  worktreeUnusableIn
 } from "@ging/core/extension/repoWorktrees";
 import type { WebviewChannel } from "@ging/core/extension/webviewBridge";
 import { createWorktreeRemoval } from "@ging/core/extension/worktreeRemoval";
@@ -115,12 +116,14 @@ import {
   createTabTooltips,
   createTabWindow,
   isNewTab,
+  isRefusal,
   isRepoTab,
   layoutTabViews,
   leaveQuestion,
   type TabPageLike,
   tabStripEntries,
-  type TabWindow
+  type TabWindow,
+  type WorktreeRefusal
 } from "./tabWindow";
 import { launchTerminal, terminalLaunches } from "./terminal";
 import { type Theme, themeFor } from "./theme";
@@ -1040,24 +1043,27 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     ): TabPage => {
       /** Switch the Tab whose view this is to `worktree` (#506): after the
        *  request that asked has been answered, since it disposes of this
-       *  page. Settles on whether the Tab switched; why it did not is said
-       *  in the log (`TabSwitch`). */
-      const switchWorktree = (worktree: string): Promise<boolean> => {
+       *  page. Settles on whether the Tab switched, or on why it refused
+       *  the worktree (#610); why it did not otherwise is said in the log
+       *  (`TabSwitch`). */
+      const switchWorktree = (worktree: string): Promise<"switched" | "kept" | WorktreeRefusal> => {
         const tab = tabOf(view.webContents);
         const window = tabWindow;
-        if (tab === null || window === null) return Promise.resolve(false);
-        return new Promise<boolean>((resolve) => {
+        if (tab === null || window === null) return Promise.resolve("kept");
+        return new Promise((resolve) => {
           setTimeout(() => {
             window.switchWorktree(tab.id, window.resolve(worktree)).then(
               (result) => {
-                if (result !== "switched") {
-                  logger.log(`tabs: not switched to ${worktree}: ${result}`);
+                if (result === "switched" || isRefusal(result)) {
+                  resolve(result);
+                  return;
                 }
-                resolve(result === "switched");
+                logger.log(`tabs: not switched to ${worktree}: ${result}`);
+                resolve("kept");
               },
               (e: unknown) => {
                 logger.logError(`tabs: switching to ${worktree} failed: ${String(e)}`);
-                resolve(false);
+                resolve("kept");
               }
             );
           }, 0);
@@ -1080,16 +1086,22 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       });
       /** Open `worktree` in a standalone worktree Tab of the repository this
        *  view's Tab is on (#516), or bring the Tab showing it forward — this
-       *  Tab a standalone one too (ruling 592-1). */
-      const openInNewTab = async (worktree: string): Promise<void> => {
+       *  Tab a standalone one too (ruling 592-1); refused, by why, as the
+       *  Tab's switch refuses it (#610). */
+      const openInNewTab = async (worktree: string): Promise<WorktreeRefusal | null> => {
         const tab = tabOf(view.webContents);
         const window = tabWindow;
-        if (tab === null || !isRepoTab(tab) || window === null) return;
-        await window
-          .openStandalone(window.resolve(worktree), tab.content.repository)
-          .catch((e: unknown) =>
-            logger.logError(`tabs: opening ${worktree} in a Tab of its own failed: ${String(e)}`)
+        if (tab === null || !isRepoTab(tab) || window === null) return null;
+        try {
+          const opened = await window.openStandalone(
+            window.resolve(worktree),
+            tab.content.repository
           );
+          return isRefusal(opened) ? opened : null;
+        } catch (e: unknown) {
+          logger.logError(`tabs: opening ${worktree} in a Tab of its own failed: ${String(e)}`);
+          return null;
+        }
       };
       /** Whether a Tab other than this view's shows `worktree` (#516): by
        *  spellings learned off this thread, never the disk (#613). */
@@ -1349,6 +1361,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         const identity = await identifyRepository(worktree, desktopGitPath());
         return identity === null ? null : { key: identity.key, main: identity.main };
       },
+      // Whether a worktree is one of a Tab's repository's to show now (#610).
+      unusable: (worktree, repository) =>
+        worktreeUnusableIn(worktree, repository, desktopGitPath()),
       // Whether a stored worktree is one to show when the Tabs come back (#607).
       storedWorktreeUnusable: (entry, repository) =>
         storedWorktreeUnusable(entry, repository, desktopGitPath()),

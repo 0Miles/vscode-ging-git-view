@@ -305,6 +305,8 @@ describe("a later launch whose Tab is not yet placed when quitting begins", () =
       },
       storedWorktreeUnusable: (entry, repository) =>
         storedWorktreeUnusable(entry, repository, "git"),
+      // No Tab is switched to a worktree here.
+      unusable: async () => null,
       confirmLeave: () => Promise.resolve(true),
       makeView: () => ({}),
       graphPage: page,

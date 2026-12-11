@@ -6,8 +6,11 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vites
 
 import {
   identifyRepository,
+  listedWorktreeUnusable,
   loadWorktrees,
-  worktreeUnusable
+  storedWorktreeUnusable,
+  worktreeUnusable,
+  worktreeUnusableIn
 } from "@ging/core/extension/repoWorktrees";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 
@@ -144,19 +147,34 @@ const entry = (folder: string, flags: Partial<WorktreeEntry> = {}): WorktreeEntr
   ...flags
 });
 
+/** The key `identifyRepository` answers for the repository at `folder`. */
+const keyOf = async (folder: string): Promise<string> =>
+  (await identifyRepository(folder, "git"))!.key;
+
+describe("listedWorktreeUnusable", () => {
+  it("lets a listed worktree be offered unless it is bare or prunable", () => {
+    expect(listedWorktreeUnusable(entry(linked))).toBeNull();
+    expect(listedWorktreeUnusable(entry(linked, { locked: true }))).toBeNull();
+    expect(listedWorktreeUnusable(entry(bare, { bare: true }))).toBe("bare");
+    expect(listedWorktreeUnusable(entry(linked, { prunable: true }))).toBe("prunable");
+  });
+});
+
 describe("worktreeUnusable", () => {
   it("lets a working tree be switched to", async () => {
-    expect(await worktreeUnusable(entry(linked), repo, "git")).toBeNull();
+    expect(await worktreeUnusable(entry(linked), await keyOf(repo), "git")).toBeNull();
   });
 
   it("refuses a bare one and a prunable one without looking", async () => {
-    expect(await worktreeUnusable(entry(bare, { bare: true }), repo, "git")).toBe("bare");
-    expect(await worktreeUnusable(entry(linked, { prunable: true }), repo, "git")).toBe("prunable");
+    const key = await keyOf(repo);
+    expect(await worktreeUnusable(entry(bare, { bare: true }), key, "git")).toBe("bare");
+    expect(await worktreeUnusable(entry(linked, { prunable: true }), key, "git")).toBe("prunable");
   });
 
   it("says a folder that is not there is missing, and one that is no working tree's top is not one", async () => {
-    expect(await worktreeUnusable(entry(`${plain}/gone`), repo, "git")).toBe("missing");
-    expect(await worktreeUnusable(entry(plain), repo, "git")).toBe("notWorkingTree");
+    const key = await keyOf(repo);
+    expect(await worktreeUnusable(entry(`${plain}/gone`), key, "git")).toBe("missing");
+    expect(await worktreeUnusable(entry(plain), key, "git")).toBe("notWorkingTree");
   });
 
   it("refuses a listed folder that is now another repository's working tree", async () => {
@@ -164,11 +182,117 @@ describe("worktreeUnusable", () => {
     // repository altogether, at the top of its own working tree.
     const other = toRepoPath(makeRepo());
     try {
-      expect(await worktreeUnusable(entry(other), repo, "git")).toBe("otherRepository");
-      // From a linked worktree of the same repository, its main one is its own.
-      expect(await worktreeUnusable(entry(repo), linked, "git")).toBeNull();
+      expect(await worktreeUnusable(entry(other), await keyOf(repo), "git")).toBe(
+        "otherRepository"
+      );
+      // Told from a linked worktree of the same repository, its main one is its own.
+      expect(await worktreeUnusable(entry(repo), await keyOf(linked), "git")).toBeNull();
     } finally {
       rmrf(other);
     }
+  });
+});
+
+// The checks before a Tab shows a worktree (#610): told by the repository's
+// key, its worktrees listed from there.
+describe("worktreeUnusableIn", () => {
+  /** A repository of its own with two linked worktrees, gone with the test. */
+  const twoLinked = () => {
+    const main = toRepoPath(makeRepo());
+    const [one, two] = [`${main}-one`, `${main}-two`];
+    git(["worktree", "add", "-q", one, "-b", "one"], main);
+    git(["worktree", "add", "-q", two, "-b", "two"], main);
+    onTestFinished(() => [one, two, main].forEach(rmrf));
+    return { main, one, two };
+  };
+
+  it("lets another worktree be switched to once the one shown was deleted, not another repository's", async () => {
+    const { main, one, two } = twoLinked();
+    // The key the Tab on `one` was opened with.
+    const key = await keyOf(one);
+    rmrf(one);
+
+    expect(await worktreeUnusableIn(two, key, "git")).toBeNull();
+    expect(await worktreeUnusableIn(main, key, "git")).toBeNull();
+    // The one deleted: git would prune it.
+    expect(await worktreeUnusableIn(one, key, "git")).toBe("prunable");
+  });
+
+  it("lets a listed worktree named through a link be switched to", async () => {
+    expect(await worktreeUnusableIn(link, await keyOf(repo), "git")).toBeNull();
+  });
+
+  it("refuses the bare repository a linked worktree of it is listed with, named through a link too", async () => {
+    const key = await keyOf(bareLinked);
+    const bareLink = `${bare}-link`;
+    fs.symlinkSync(bare, bareLink, "junction");
+    onTestFinished(() => fs.unlinkSync(bareLink));
+
+    expect(await worktreeUnusableIn(bare, key, "git")).toBe("bare");
+    expect(await worktreeUnusableIn(bareLink, key, "git")).toBe("bare");
+    expect(await worktreeUnusableIn(bareLinked, key, "git")).toBeNull();
+  });
+
+  it("refuses a working tree of the repository moved or copied by hand, which git does not list", async () => {
+    const { main, one, two } = twoLinked();
+    const [moved, copied] = [`${main}-moved`, `${main}-copied`];
+    onTestFinished(() => [moved, copied].forEach(rmrf));
+    const key = await keyOf(main);
+    fs.renameSync(one, moved);
+    fs.cpSync(two, copied, { recursive: true });
+
+    expect(await worktreeUnusableIn(moved, key, "git")).toBe("notListed");
+    expect(await worktreeUnusableIn(copied, key, "git")).toBe("notListed");
+    // Listed where it was, and gone from there: git would prune it.
+    expect(await worktreeUnusableIn(one, key, "git")).toBe("prunable");
+  });
+
+  it("refuses a listed worktree replaced since: by another repository, by a plain folder, or by nothing", async () => {
+    const { main, one, two } = twoLinked();
+    const third = `${main}-three`;
+    git(["worktree", "add", "-q", third, "-b", "three"], main);
+    onTestFinished(() => rmrf(third));
+    const key = await keyOf(main);
+    // Another repository's working tree in its place: git still lists it.
+    rmrf(one);
+    git(["init", "-q", one], main);
+    // Locked, git never marks it prunable: a plain folder in its place, and none.
+    git(["worktree", "lock", two], main);
+    rmrf(two);
+    fs.mkdirSync(two);
+    git(["worktree", "lock", third], main);
+    rmrf(third);
+
+    expect(await worktreeUnusableIn(one, key, "git")).toBe("otherRepository");
+    expect(await worktreeUnusableIn(two, key, "git")).toBe("notWorkingTree");
+    expect(await worktreeUnusableIn(third, key, "git")).toBe("missing");
+  });
+
+  it("refuses a folder git does not list as the repository's", async () => {
+    const other = toRepoPath(makeRepo());
+    onTestFinished(() => rmrf(other));
+    const key = await keyOf(repo);
+
+    expect(await worktreeUnusableIn(other, key, "git")).toBe("otherRepository");
+    expect(await worktreeUnusableIn(plain, key, "git")).toBe("notWorkingTree");
+    expect(await worktreeUnusableIn(`${plain}/gone`, key, "git")).toBe("missing");
+  });
+});
+
+describe("storedWorktreeUnusable", () => {
+  it("says a stored folder that is no working tree's top is not one, its repository gone or not (#610)", async () => {
+    const inside = `${repo}/inside`;
+    fs.mkdirSync(inside, { recursive: true });
+    onTestFinished(() => rmrf(inside));
+
+    expect(await storedWorktreeUnusable(entry(inside), repo, "git")).toBe("notWorkingTree");
+    expect(await storedWorktreeUnusable(entry(inside), `${plain}/gone`, "git")).toBe(
+      "notWorkingTree"
+    );
+    // A working tree's top, its repository not to be told: another's.
+    expect(await storedWorktreeUnusable(entry(linked), `${plain}/gone`, "git")).toBe(
+      "otherRepository"
+    );
+    expect(await storedWorktreeUnusable(entry(linked), repo, "git")).toBeNull();
   });
 });

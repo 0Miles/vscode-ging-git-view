@@ -7,7 +7,8 @@ import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import {
   identifyRepository,
   loadWorktrees,
-  storedWorktreeUnusable
+  storedWorktreeUnusable,
+  worktreeUnusableIn
 } from "@ging/core/extension/repoWorktrees";
 import { createWorktreeRemoval } from "@ging/core/extension/worktreeRemoval";
 import { ExtensionState } from "@ging/core/extensionState";
@@ -120,6 +121,7 @@ function setUp({ bare = false }: { bare?: boolean } = {}) {
     },
     identify: gitIdentity,
     storedWorktreeUnusable: (entry, repository) => storedWorktreeUnusable(entry, repository, "git"),
+    unusable: (worktree, repository) => worktreeUnusableIn(worktree, repository, "git"),
     confirmLeave: async (tab, to) => {
       leaveAsked.push({ shows: isRepoTab(tab) ? tab.content.worktree : null, to });
       onLeave();
