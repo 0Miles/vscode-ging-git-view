@@ -422,8 +422,21 @@ const standaloneKey = (worktree: string) => `standalone:${worktree}`;
 /** How long a restore waits to be told whether a stored worktree can be
  *  shown, as long as `identify` may take: a git that never answers leaves
  *  it as stored (#607). As long, too, as a Tab waits to be told whether a
- *  worktree is one to switch to or open: untold, it is not (#610). */
+ *  worktree is one to switch to or open: untold, it is taken as one, as it
+ *  was before it was asked (#610). */
 const STORED_CHECK_MS = 5000;
+
+/** What `asking` answers within `STORED_CHECK_MS`; `untold` when it does
+ *  not, or fails: a share gone away must not hold the Tabs' turn back. */
+async function toldInTime<T, U>(asking: Promise<T>, untold: U): Promise<T | U> {
+  let late: ReturnType<typeof setTimeout> | undefined;
+  const timeUp = new Promise<U>((answer) => {
+    late = setTimeout(() => answer(untold), STORED_CHECK_MS);
+  });
+  return Promise.race([asking, timeUp])
+    .catch(() => untold)
+    .finally(() => clearTimeout(late));
+}
 
 /** A stored worktree as `TabWindowDeps.storedWorktreeUnusable` is asked of it:
  *  no git list says it is bare or prunable — the Worktrees view's does, of
@@ -637,33 +650,63 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
    *  show now (`TabWindowDeps.unusable`), said in the log; null when it is.
    *  A repository git cannot say which it is has none to tell it by: the
    *  folder is taken as another's. The disk or git not telling within
-   *  `STORED_CHECK_MS` — a share gone away — or failing to, it is taken as
-   *  not there: in turn with every open and switch, it must not hold them
-   *  back. The one check before a Tab is switched to a worktree or opened
-   *  standalone on it (#610). */
+   *  `STORED_CHECK_MS` — a share gone away, or a slow git — or failing to,
+   *  nothing tells it is not one: it is shown, as a stored one is (#607) —
+   *  in turn with every open and switch, the check must not hold them back,
+   *  nor refuse a worktree for what it could not tell. The one check before
+   *  a Tab is switched to a worktree or opened standalone on it (#610). */
   const refusedFor = async (
     key: string | null,
     worktree: string
   ): Promise<WorktreeRefusal | null> => {
-    let late: ReturnType<typeof setTimeout> | undefined;
-    const timeUp = new Promise<"untold">((answer) => {
-      late = setTimeout(() => answer("untold"), STORED_CHECK_MS);
-    });
-    const told =
+    const why =
       key === null
-        ? "otherRepository"
-        : await Promise.race([deps.unusable(worktree, key), timeUp])
-            .catch(() => "untold" as const)
-            .finally(() => clearTimeout(late));
-    if (told === "untold") {
+        ? ("otherRepository" as const)
+        : await toldInTime(deps.unusable(worktree, key), "untold" as const);
+    if (why === "untold") {
       logger.log(
-        `tabs: git cannot tell now whether ${worktree} is a worktree to show, taken as not there`
+        `tabs: git cannot tell now whether ${worktree} is a worktree to show, taken as one`
       );
+      return null;
     }
-    const why = told === "untold" ? "missing" : told;
     if (why === null) return null;
     logger.log(`tabs: ${worktree} is not a worktree to show now: ${why}`);
     return { unusable: why };
+  };
+
+  /** Whether `shown`, a Tab showing a folder, is of a repository other than
+   *  the one keyed `key` and named `repository`: git says now that the folder
+   *  is that one's working tree, and the Tab that showed it keeps its own
+   *  (#610). A standalone Tab is keyed by its folder, not by its repository:
+   *  its repository is told apart by name, or else by git. A Tab git could
+   *  not say the repository of is not told apart. */
+  const apartFrom = async (
+    shown: OpenTab,
+    { key, repository }: { key: string; repository: string }
+  ): Promise<boolean> => {
+    if (!shown.content.identified) return false;
+    if (!shown.content.standalone) return shown.repo !== key;
+    if (sameFolder(shown.content.repository, repository)) return false;
+    return deps.identify(shown.content.repository).then(
+      (its) => its !== null && its.key !== key,
+      () => false
+    );
+  };
+
+  /** The Tab other than `except` that shows `worktree` as a Tab of the
+   *  repository keyed `key`, named `repository` — so that one working tree
+   *  is in one Tab of a repository only; a Tab of another repository on that
+   *  folder (`apartFrom`) does not hold it. */
+  const holderOf = async (
+    worktree: string,
+    of: { key: string; repository: string },
+    except: OpenTab | null = null
+  ): Promise<OpenTab | undefined> => {
+    for (const shown of repoTabs()) {
+      if (shown === except || shown.content.worktree !== worktree) continue;
+      if (!(await apartFrom(shown, of))) return shown; // eslint-disable-line no-await-in-loop -- the first that holds it, in the strip's order
+    }
+    return undefined;
   };
 
   /** Whether the user lets `tab` go — switched to `worktree`, or closed
@@ -813,22 +856,9 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     // a Tab whose repository's main worktree this folder is.
     const shownIn = repoTabs().find((tab) => tab.content.worktree === worktree);
     /** The Tab that showed it while it was its repository's — the
-     *  repository's Tab, or a standalone one beside it: git says now that it
-     *  is another repository's working tree, and that Tab keeps its
-     *  repository and key (#610). A standalone Tab is keyed by its folder,
-     *  not by its repository: its repository is told apart by name, or else
-     *  by git. */
+     *  repository's Tab, or a standalone one beside it (`apartFrom`, #610). */
     const before =
-      shownIn !== undefined &&
-      identified &&
-      shownIn.content.identified &&
-      (shownIn.content.standalone
-        ? !sameFolder(shownIn.content.repository, repository) &&
-          (await deps.identify(shownIn.content.repository).then(
-            (its) => its !== null && its.key !== key,
-            () => false
-          ))
-        : shownIn.repo !== key);
+      shownIn !== undefined && identified && (await apartFrom(shownIn, { key, repository }));
     const keyed = tabs.find(key);
     if (before) {
       logger.log(`tabs: ${worktree} is ${key}'s now, not the repository of the Tab that shows it`);
@@ -991,14 +1021,18 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
       if (tab.content.standalone) return "standalone";
       if (tab.content.page.graph && tab.content.worktree === worktree) return "shown";
       // One of its repository's worktrees to show now, or it stays (#610).
-      const refused = await refusedFor(await repositoryKeyOf(tab), worktree);
+      const key = await repositoryKeyOf(tab);
+      const refused = await refusedFor(key, worktree);
       if (refused !== null) return refused;
       // Closed while git was asked.
+      if (key === null || !repoTabs().includes(tab)) return "gone";
+      // Another Tab of its repository on it already — one keyed by its path,
+      // git having said nothing when it opened — stays the only one: brought
+      // to the front, its graph shown there if it could not show it before.
+      // One of another repository's on that folder now does not (#610).
+      const holder = await holderOf(worktree, { key, repository: tab.content.repository }, tab);
+      // Closed while git was asked.
       if (!repoTabs().includes(tab)) return "gone";
-      // Another Tab on it already — one keyed by its path, git having said
-      // nothing when it opened — stays the only one: brought to the front,
-      // its graph shown there if it could not show it before.
-      const holder = repoTabs().find((t) => t !== tab && t.content.worktree === worktree);
       if (holder !== undefined) {
         logger.log(`tabs: ${worktree} is shown in another Tab, focusing it`);
         if (!holder.content.page.graph) await show(holder, worktree);
@@ -1012,25 +1046,39 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
       return "switched";
     });
 
+  /** The key of `repository`, a worktree is opened standalone of (#610):
+   *  told by its repository's Tab; else by git, of the folder it is named
+   *  by; else — that folder gone, as a bare repository's first worktree a
+   *  standalone Tab names it by may be — by git, of the folder a standalone
+   *  Tab of it shows. Null when nothing tells. */
+  const standaloneKeyFor = async (repository: string): Promise<string | null> => {
+    const ofIt = repoTabs().filter((tab) => sameFolder(tab.content.repository, repository));
+    const repositoryTab = ofIt.find((tab) => !tab.content.standalone);
+    if (repositoryTab !== undefined) return repositoryKeyOf(repositoryTab);
+    const named = await deps.identify(repository);
+    if (named !== null) return named.key;
+    for (const tab of ofIt) {
+      const identity = await deps.identify(tab.content.worktree); // eslint-disable-line no-await-in-loop -- the next only when this one says nothing
+      if (identity !== null) return identity.key;
+    }
+    return null;
+  };
+
   const openStandalone = (
     worktree: string,
     repository: string,
     { background = false }: { background?: boolean } = {}
   ) =>
     inTurn(async (): Promise<OpenTab | WorktreeRefusal> => {
-      // Told by its repository's Tab, else by git (#610).
-      const repositoryTab = repoTabs().find(
-        (tab) => !tab.content.standalone && sameFolder(tab.content.repository, repository)
-      );
-      const key =
-        repositoryTab === undefined
-          ? ((await deps.identify(repository))?.key ?? null)
-          : await repositoryKeyOf(repositoryTab);
+      const key = await standaloneKeyFor(repository);
       const refused = await refusedFor(key, worktree);
       if (refused !== null) return refused;
       // The window went while git was asked: nothing opens, nothing is known.
       if (tabs.disposed()) throw new Error(`tabs: the window is gone, not opening ${worktree}`);
-      const shownIn = repoTabs().find((tab) => tab.content.worktree === worktree);
+      // A Tab of the repository on it already; one of another repository's
+      // on that folder now does not hold it (#610).
+      const shownIn = key === null ? undefined : await holderOf(worktree, { key, repository });
+      if (tabs.disposed()) throw new Error(`tabs: the window is gone, not opening ${worktree}`);
       if (shownIn !== undefined) {
         logger.log(`tabs: ${worktree} is shown in a Tab already, focusing it`);
         if (!shownIn.content.page.graph) await show(shownIn, worktree);
@@ -1077,16 +1125,10 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     worktree: string,
     repository: string
   ): Promise<StoredUnusable | "unknown" | null> => {
-    let late: ReturnType<typeof setTimeout> | undefined;
-    const timeUp = new Promise<"unknown">((answer) => {
-      late = setTimeout(() => answer("unknown"), STORED_CHECK_MS);
-    });
-    const why = await Promise.race([
+    const why = await toldInTime(
       deps.storedWorktreeUnusable(storedWorktree(worktree), repository),
-      timeUp
-    ])
-      .catch(() => "unknown" as const)
-      .finally(() => clearTimeout(late));
+      "unknown" as const
+    );
     if (why === "unknown") {
       logger.log(`tabs: git cannot tell now whether ${worktree} is a working tree, taken as one`);
     }

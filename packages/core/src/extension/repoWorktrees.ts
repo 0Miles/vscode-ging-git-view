@@ -17,6 +17,7 @@ import {
   gitFolderPlaceFor,
   gitFolderPlaceFrom
 } from "@ging/core/backend/utils/git";
+import { realpathInBackground } from "@ging/core/backend/utils/repoMatch";
 import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
 import { repoPresence } from "@ging/core/backend/utils/repoPresence";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
@@ -236,8 +237,9 @@ export async function worktreeUnusableIn(
     ));
   }
   // As listed, or — spelled otherwise: a link, a short name — the folder the
-  // OS resolves it to; asked off the caller's thread.
-  const resolved = (folder: string) => fs.promises.realpath(folder).catch(() => folder);
+  // OS resolves it to, or Node's own resolution where the OS's fails (some
+  // network drives, RAM disks); asked off the caller's thread.
+  const resolved = async (folder: string) => (await realpathInBackground(folder)) ?? folder;
   let entry = entries.find((one) => one.path === worktree);
   if (entry === undefined) {
     const spelled = await resolved(worktree);

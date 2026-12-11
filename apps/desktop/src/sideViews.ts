@@ -32,7 +32,7 @@ import {
 import type { CommitDiffRequest } from "@ging/core/extension/commitDiff";
 import type { RemoteCommands, RemoteTarget } from "@ging/core/extension/remoteCommands";
 import { type SideViewField, sideViewStateChanged } from "@ging/core/extension/repoSettings";
-import { listedWorktreeUnusable, type WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import { listedWorktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import {
   LISTED_STASH_ACTIONS,
   type ListedStashHost,
@@ -72,6 +72,7 @@ import type {
 
 import type { SideViewLayoutStore } from "./sideViewLayout";
 import type { WorktreeRefusal } from "./tabWindow";
+import { type RefusedAs, refusedMessage } from "./worktreeRefused";
 import { cannotRemove, cannotRemoveMessage } from "./worktreeRemovable";
 
 /** The page's toggle fields are core's, and core's the page's. */
@@ -255,36 +256,6 @@ const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** A commit's SHA, as short as a row shows it. */
 const SHORT_SHA = 7;
-
-/** What each reason a worktree is refused says, of its path: switched to,
- *  or opened in a Tab of its own (#516). The one place a reason is said
- *  (#610). */
-const REFUSED_SAYS: Record<WorktreeUnusable, Record<"switch" | "open", string>> = {
-  bare: {
-    switch: "desktop.worktree.cannotSwitch.bare",
-    open: "desktop.worktree.cannotOpen.bare"
-  },
-  prunable: {
-    switch: "desktop.worktree.cannotSwitch.prunable",
-    open: "desktop.worktree.cannotOpen.prunable"
-  },
-  missing: {
-    switch: "desktop.worktree.cannotSwitch.missing",
-    open: "desktop.worktree.cannotOpen.missing"
-  },
-  notWorkingTree: {
-    switch: "desktop.worktree.cannotSwitch.notWorkingTree",
-    open: "desktop.worktree.cannotOpen.notWorkingTree"
-  },
-  otherRepository: {
-    switch: "desktop.worktree.cannotSwitch.otherRepository",
-    open: "desktop.worktree.cannotOpen.otherRepository"
-  },
-  notListed: {
-    switch: "desktop.worktree.cannotSwitch.notListed",
-    open: "desktop.worktree.cannotOpen.notListed"
-  }
-};
 
 export function createSideViews(deps: SideViewsDeps): SideViews {
   const { repo, l10n, config } = deps;
@@ -664,10 +635,10 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   const listedWorktree = (path: string): WorktreeEntry | null =>
     worktrees?.find((entry) => entry.path === path) ?? null;
 
-  /** Say why the Tab refused `path` (`REFUSED_SAYS`): to `switch` to it, or
-   *  to `open` it in a Tab of its own. */
-  const sayRefused = (path: string, { unusable }: WorktreeRefusal, as: "switch" | "open") =>
-    void deps.stash.prompts.showError(l10n.t(REFUSED_SAYS[unusable][as], path));
+  /** Say why the Tab refused `path` (`refusedMessage`): to `switch` to it,
+   *  or to `open` it in a Tab of its own. */
+  const sayRefused = (path: string, refusal: WorktreeRefusal, as: RefusedAs) =>
+    void deps.stash.prompts.showError(refusedMessage(l10n, path, refusal, as));
 
   /** Switch the Tab to `entry` — unless it is the Tab's own already, or the
    *  Tab refuses it, no working tree of the repository to show now, which
@@ -701,7 +672,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     }
     const entry = listedWorktree(path);
     if (entry === null) {
-      void deps.stash.prompts.showError(l10n.t("desktop.worktree.cannotSwitch.notListed", path));
+      sayRefused(path, { unusable: "notListed" }, "switch");
       return;
     }
     await switchTo(entry);

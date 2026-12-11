@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { simpleGit } from "simple-git";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   identifyRepository,
@@ -220,6 +220,18 @@ describe("worktreeUnusableIn", () => {
 
   it("lets a listed worktree named through a link be switched to", async () => {
     expect(await worktreeUnusableIn(link, await keyOf(repo), "git")).toBeNull();
+  });
+
+  it("lets a listed worktree named through a link be switched to where the OS cannot resolve it, by Node's own resolution", async () => {
+    const key = await keyOf(repo);
+    // As on some network drives and RAM disks: the OS's realpath fails.
+    const native = vi
+      .spyOn(fs.promises, "realpath")
+      .mockRejectedValue(Object.assign(new Error("EISDIR"), { code: "EISDIR" }));
+    onTestFinished(() => native.mockRestore());
+
+    expect(await worktreeUnusableIn(link, key, "git")).toBeNull();
+    expect(native).toHaveBeenCalled();
   });
 
   it("refuses the bare repository a linked worktree of it is listed with, named through a link too", async () => {

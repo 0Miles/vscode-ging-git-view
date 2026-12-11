@@ -2347,35 +2347,108 @@ describe("the checks before a Tab shows a worktree", () => {
     expect(repositoryTab.content).toMatchObject({ worktree: main, repository: main });
   });
 
-  it("settles a switch, and the opens after it, when the disk or git never tells whether the worktree is one to show", async () => {
-    let asked!: () => void;
-    const askedOnce = new Promise<void>((resolve) => {
-      asked = resolve;
-    });
-    const { folder, session } = setUp(folderIdentity, diskUnusable, () => {
-      asked();
-      // A folder on a share gone away: nothing ever answers.
-      return new Promise(() => {});
-    });
-    const [repo, gone, other] = [folder(), folder(), folder()];
-    const { window, shown, logged } = session();
-    const tab = await window.openRepo(repo);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
+  it.each([
+    // A folder on a share gone away, or a git that slow: nothing answers in time.
+    ["never tells", () => new Promise<never>(() => {})],
+    ["fails to tell", () => Promise.reject(new Error("git failed"))]
+  ] as const)(
+    "switches a Tab, and settles the opens after it, when the disk or git %s whether the worktree is one to show: nothing tells it is not one",
+    async (_how, check) => {
+      let asked!: () => void;
+      const askedOnce = new Promise<void>((resolve) => {
+        asked = resolve;
+      });
+      const { folder, session } = setUp(folderIdentity, diskUnusable, () => {
+        asked();
+        return check();
+      });
+      const [repo, slow, other] = [folder(), folder(), folder()];
+      const { window, shown, logged } = session();
+      const tab = await window.openRepo(repo);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
 
-    const switching = window.switchWorktree(tab.id, gone);
-    const opening = window.openRepo(other);
-    await askedOnce;
-    await vi.advanceTimersByTimeAsync(5000);
+      const switching = window.switchWorktree(tab.id, slow);
+      const opening = window.openRepo(other);
+      await askedOnce;
+      await vi.advanceTimersByTimeAsync(5000);
 
-    expect(await switching).toEqual({ unusable: "missing" });
-    expect((await opening).content.worktree).toBe(other);
-    expect(shown().map((one) => one.repo)).toEqual([repo, other]);
-    expect(logged).toContain(
-      `tabs: git cannot tell now whether ${gone} is a worktree to show, taken as not there`
-    );
+      expect(await switching).toBe("switched");
+      expect(tab.content.worktree).toBe(slow);
+      expect((await opening).content.worktree).toBe(other);
+      expect(shown().map((one) => one.repo)).toEqual([slow, other]);
+      expect(logged).toContain(
+        `tabs: git cannot tell now whether ${slow} is a worktree to show, taken as one`
+      );
+      expect(logged.filter((line) => line.includes("is not a worktree to show now"))).toEqual([]);
+    }
+  );
+
+  it("refuses to switch a Tab to a worktree of the repository a folder it shows belongs to now, by its own repository's key, and switches it to its own", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window } = session();
+    const tab = await window.openRepo(main);
+    await window.switchWorktree(tab.id, linked);
+
+    // What the Tab shows is another repository's now, with a worktree of its own.
+    replaceWithRepository(linked);
+    const otherLinked = `${linked}-2`;
+    git(["worktree", "add", otherLinked, "-b", "two"], linked);
+    onTestFinished(() => rmrf(otherLinked));
+
+    expect(await window.switchWorktree(tab.id, otherLinked)).toEqual({
+      unusable: "otherRepository"
+    });
+    expect(tab.content.worktree).toBe(linked);
+    expect(await window.switchWorktree(tab.id, main)).toBe("switched");
+    expect(tab.content.worktree).toBe(main);
+  });
+
+  it("switches the Tab of the repository a folder is now back to it, and opens it standalone, apart from the Tab of another repository still showing it", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window } = session();
+    const tab = await window.openRepo(main);
+    await window.switchWorktree(tab.id, linked);
+    replaceWithRepository(linked);
+    const otherLinked = `${linked}-2`;
+    git(["worktree", "add", otherLinked, "-b", "two"], linked);
+    onTestFinished(() => rmrf(otherLinked));
+    const itsTab = await window.openRepo(linked);
+    expect(itsTab).not.toBe(tab);
+
+    expect(await window.switchWorktree(itsTab.id, otherLinked)).toBe("switched");
+    expect(await window.switchWorktree(itsTab.id, linked)).toBe("switched");
+    expect(itsTab.content.worktree).toBe(linked);
+    await window.switchWorktree(itsTab.id, otherLinked);
+    const alone = await window.openStandalone(linked, itsTab.content.repository);
+
+    expect(alone).not.toBe(tab);
+    expect(alone).toMatchObject({ content: { worktree: linked, standalone: true } });
+    // The Tab of the repository it was keeps showing it, as it was.
+    expect(tab.content).toMatchObject({ worktree: linked, repository: main });
+  });
+
+  it("opens a bare repository's new worktree standalone once the worktree its Tabs name the repository by was removed", async () => {
+    const { session } = setUp(gitIdentity);
+    const { bare, w1, w2 } = bareWithWorktrees();
+    const { window, shown } = session();
+    const first = await window.openRepo(window.resolve(w1));
+    const repository = first.content.repository;
+    await standaloneTab(window.openStandalone(window.resolve(w2), repository));
+    expect(await window.close(first.id)).toBe(true);
+
+    git(["worktree", "remove", w1], bare);
+    const w3 = `${w1}-3`;
+    git(["worktree", "add", w3, "-b", "w3"], bare);
+    onTestFinished(() => rmrf(w3));
+    const opened = await window.openStandalone(window.resolve(w3), repository);
+
+    expect(isRefusal(opened)).toBe(false);
+    expect(shown().map((one) => one.repo)).toEqual([window.resolve(w2), window.resolve(w3)]);
   });
 
   /** A worktree of `main` that is not one to show now, for `why`. */

@@ -362,6 +362,40 @@ describe("removing a worktree from a repository's Tab", () => {
     expect(fs.existsSync(linked)).toBe(true);
   });
 
+  it("removes nothing, saying why in the Tab that asked, when the main worktree git lists is no working tree to go back to (#610)", async () => {
+    const { window, remover, asked, shown, logged, answer } = setUp();
+    const base = toRepoPath(makeTempDir("ging-worktree-removal-separate-"));
+    onTestFinished(() => rmrf(base));
+    // Its Git folder apart from its working tree: git lists that folder as
+    // the main worktree.
+    const [gitDir, work, linked] = [`${base}/repo.git`, `${base}/main`, `${base}/linked`];
+    cp.execFileSync("git", ["init", "-q", `--separate-git-dir=${gitDir}`, work]);
+    git(
+      ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "i"],
+      work
+    );
+    git(["worktree", "add", "-q", linked, "-b", "linked"], work);
+    const listed = await listing(linked);
+    const main = listed[0].path;
+    const tab = await window.openRepo(linked);
+    answer("worktree.remove.action");
+
+    expect(await remover.remove(tab.id, linked, listed, signal())).toBe("cancelled");
+
+    expect(asked.map(({ kind, message }) => ({ kind, message }))).toEqual([
+      { kind: "choose", message: `worktree.remove.confirm|${linked}` },
+      {
+        kind: "showError",
+        message: `desktop.worktree.cannotSwitch.notWorkingTree|${main}`
+      }
+    ]);
+    expect(logged).toContain(
+      `worktree.remove: cannot go back to ${main}: notWorkingTree, ${linked} kept`
+    );
+    expect(shown()).toEqual([{ shows: linked, focused: true, standalone: false }]);
+    expect(fs.existsSync(linked)).toBe(true);
+  });
+
   it("removes nothing, saying why in the Tab that asked, while the main worktree it would go back to is open in another Tab", async () => {
     const { main, linked, window, remover, asked, shown } = setUp();
     const tab = await window.openRepo(linked);
