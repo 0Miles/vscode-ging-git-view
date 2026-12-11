@@ -325,8 +325,8 @@ export type TabTooltips = {
  *  for each worktree such a Tab shows, off the caller's thread. */
 export function createTabTooltips(deps: {
   /** Every worktree of the repository the working tree at `worktree`
-   *  belongs to, the main one first, as git lists them; throws when git
-   *  cannot. */
+   *  belongs to, the main one first, as git lists them; throws or rejects
+   *  when git cannot. */
   list(worktree: string): Promise<readonly WorktreeEntry[]>;
   /** A standalone worktree Tab's repository was listed: the strip is told
    *  its tooltips again. */
@@ -339,8 +339,10 @@ export function createTabTooltips(deps: {
   const listing = new Set<string>();
   const learn = (worktree: string) => {
     listing.add(worktree);
-    void deps
-      .list(worktree)
+    // A list that throws at once — simple-git's client made on a folder not
+    // there — fails as one that rejects: the strip is drawn all the same.
+    void Promise.resolve()
+      .then(() => deps.list(worktree))
       .then(
         ([first]) => (first?.bare === true ? first.path : null),
         () => null

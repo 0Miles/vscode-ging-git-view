@@ -80,7 +80,7 @@ function defaultRealpath(p: string): string | null {
  * waiting rather than the extension host (#622). `fs.promises.realpath` is the
  * OS's, like `realpathSync.native`; `fs.realpath` is Node's own.
  */
-async function realpathInBackground(p: string): Promise<string | null> {
+export async function realpathInBackground(p: string): Promise<string | null> {
   try {
     return await fs.promises.realpath(p);
   } catch {

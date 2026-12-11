@@ -397,7 +397,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   /** The strip's tooltips: a standalone worktree Tab's names a bare
    *  repository by its own folder, as git lists it (#613). */
   const tabTooltips = createTabTooltips({
-    list: (worktree) =>
+    // Async: a client made on a folder gone throws, and that is a listing
+    // that failed (#613).
+    list: async (worktree) =>
       loadWorktrees(createRepoGitClients({ gitPath: desktopGitPath }).gitClientFor(worktree)),
     onLearned: () => postWindowState()
   });
@@ -406,6 +408,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
    *  each, never the disk as they send (#613). */
   const tabsShowing = createTabsShowing<WebContentsView, TabPage, WelcomePage>({
     window: () => tabWindow,
+    // What the window's `resolve` matches spellings among, with the Tabs'.
+    known: () => Object.keys(shared?.repoSource.getRepos() ?? {}),
     onLearned: () => {
       for (const tab of tabList()) tab.content.page.instance?.tabsChanged();
     }
@@ -950,6 +954,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     // A Tab's title is its repository's custom name, when it has one; and the
     // recent list is the known set (#394).
     host.repoSource.onDidChangeRepos(() => {
+      // A repository known now under another spelling (#613).
+      void tabsShowing.learn([]);
       postWindowState();
       refreshWelcomePages();
       syncMenu();

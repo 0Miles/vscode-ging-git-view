@@ -7,14 +7,17 @@
  * two to one on every send, for every row, asked the disk on the main
  * process's thread — a known repository on a network share gone off line
  * held the window up. Instead the folders' real paths are learned off that
- * thread, once each, when a listing lands and when the Tabs change; a row is
- * told by its spelling as listed, or by a real path learned. A spelling not
- * learned yet is told only by its string until it is, and the views mark
- * again once it is (`onLearned`). */
+ * thread, once each — the listed worktrees, the Tabs' and the known
+ * repositories' — when a listing lands and when the Tabs or the known
+ * repositories change; a row is told by its spelling as listed, or by a
+ * real path learned. A spelling not learned yet is told only by its string
+ * until it is, and the views mark again once it is (`onLearned`). */
 
-import * as fs from "node:fs";
-
-import { REALPATH_RETRY_MS, type RealpathInBackground } from "@ging/core/backend/utils/repoMatch";
+import {
+  REALPATH_RETRY_MS,
+  type RealpathInBackground,
+  realpathInBackground
+} from "@ging/core/backend/utils/repoMatch";
 
 import { isRepoTab, type RepoTab, type TabPageLike, type TabWindow } from "./tabWindow";
 import { tabAskingOn } from "./worktreeRemovable";
@@ -23,8 +26,13 @@ export type TabsShowingDeps<V, P extends TabPageLike, W extends TabPageLike> = {
   /** The window, while there is one. Its `resolve` is never asked here: it
    *  asks the disk on the main process's thread. */
   window(): Pick<TabWindow<V, P, W>, "tabs"> | null;
+  /** The known repositories (`RepoSource.getRepos`): spellings the window's
+   *  `resolve` answers with too, as the remover's `asking` does (#620). */
+  known(): readonly string[];
   /** A folder's real path, off the main process's thread; null when it
-   *  cannot be resolved. `fs.promises.realpath` unless a test says. */
+   *  cannot be resolved. Core's `realpathInBackground` — the OS's, then
+   *  Node's own where the OS's fails, as `resolve` resolves — unless a test
+   *  says. */
   realpath?: RealpathInBackground;
   /** A real path was learned (`learn`): the Worktrees views mark again. */
   onLearned(): void;
@@ -34,9 +42,9 @@ export type TabsShowingDeps<V, P extends TabPageLike, W extends TabPageLike> = {
 
 export type TabsShowing<V, P extends TabPageLike> = {
   /** Learn, off the main process's thread, the real paths of `folders` — as
-   *  a listing that landed lists them — and of every Tab's worktree, each
-   *  not learned yet; `onLearned` once a new one is in. Settles once they
-   *  are. */
+   *  a listing that landed lists them — of every Tab's worktree and of the
+   *  known repositories, each not learned yet; `onLearned` once a new one is
+   *  in. Settles once they are. */
   learn(folders: readonly string[]): Promise<void>;
   /** Whether a repository's Tab other than one `own` tells shows the
    *  worktree at `worktree`: spelled alike, or learned to be one folder. */
@@ -48,15 +56,10 @@ export type TabsShowing<V, P extends TabPageLike> = {
   asking(worktree: string, asking: (tab: RepoTab<V, P>) => boolean): boolean;
 };
 
-/** `fs.promises.realpath`, the OS's, off the calling thread; null when it
- *  fails. */
-const realpathOffThread: RealpathInBackground = (folder) =>
-  fs.promises.realpath(folder).catch(() => null);
-
 export function createTabsShowing<V, P extends TabPageLike, W extends TabPageLike>(
   deps: TabsShowingDeps<V, P, W>
 ): TabsShowing<V, P> {
-  const realpath = deps.realpath ?? realpathOffThread;
+  const realpath = deps.realpath ?? realpathInBackground;
   /** Each folder's real path, by its spelling, once learned. */
   const real = new Map<string, string>();
   /** The spellings being resolved now: asked once at a time. */
@@ -70,6 +73,9 @@ export function createTabsShowing<V, P extends TabPageLike, W extends TabPageLik
   const repoTabs = (): RepoTab<V, P>[] =>
     (deps.window()?.tabs.list() ?? []).filter(isRepoTab) as RepoTab<V, P>[];
 
+  /** The Tabs' worktrees, as each Tab spells its own. */
+  const tabSpellings = () => repoTabs().map((tab) => tab.content.worktree);
+
   /** Whether `a` and `b` name one folder, as far as learned: never the disk. */
   const same = (a: string, b: string): boolean => {
     if (a === b) return true;
@@ -78,7 +84,7 @@ export function createTabsShowing<V, P extends TabPageLike, W extends TabPageLik
   };
 
   const learn = async (folders: readonly string[]): Promise<void> => {
-    const asked = [...folders, ...repoTabs().map((tab) => tab.content.worktree)].filter(
+    const asked = [...folders, ...tabSpellings(), ...deps.known()].filter(
       (folder) =>
         !real.has(folder) &&
         !resolving.has(folder) &&
@@ -110,11 +116,12 @@ export function createTabsShowing<V, P extends TabPageLike, W extends TabPageLik
     asking: (worktree, asking) => {
       const window = deps.window();
       if (window === null) return false;
-      // The worktree as a Tab on it spells it, as the window's `resolve`
-      // would answer, from what was learned.
-      const spelled =
-        repoTabs().find((tab) => same(tab.content.worktree, worktree))?.content.worktree ??
-        worktree;
+      // The worktree as the window's `resolve` would spell it — a Tab's
+      // spelling, or a known repository's — from what was learned.
+      const spellings = [...tabSpellings(), ...deps.known()];
+      const spelled = spellings.includes(worktree)
+        ? worktree
+        : (spellings.find((folder) => same(folder, worktree)) ?? worktree);
       return (
         tabAskingOn({ tabs: window.tabs, resolve: () => spelled }, worktree, asking) !== undefined
       );

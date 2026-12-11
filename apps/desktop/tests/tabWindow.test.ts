@@ -1898,6 +1898,34 @@ describe("a standalone worktree Tab's tooltip (#516, #613)", () => {
     expect(tooltips.tooltip(l10n, first.content)).toBe(w1);
   });
 
+  it("names its repository as before when listing its worktrees throws at once: a folder gone (#613)", async () => {
+    const { session, repoWithWorktree } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window } = session();
+    const first = await window.openRepo(window.resolve(main));
+    const alone = await window.openStandalone(window.resolve(linked), first.content.repository);
+    let learned = 0;
+    let listed = 0;
+    const tooltips = createTabTooltips({
+      // As simple-git's client throws when made on a folder not there.
+      list: () => {
+        listed += 1;
+        throw new Error(`cannot use simple-git on a directory that does not exist`);
+      },
+      onLearned: () => (learned += 1)
+    });
+
+    expect(tooltips.tooltip(l10n, alone.content)).toBe(
+      `desktop.tab.worktreeTooltip|${linked}|${main}`
+    );
+    await vi.waitFor(() => expect(learned).toBe(1));
+
+    expect(tooltips.tooltip(l10n, alone.content)).toBe(
+      `desktop.tab.worktreeTooltip|${linked}|${main}`
+    );
+    expect(listed).toBe(1);
+  });
+
   it("names a repository with a main worktree by it, as before", async () => {
     const { session, repoWithWorktree } = setUp(gitIdentity);
     const { main, linked } = repoWithWorktree();

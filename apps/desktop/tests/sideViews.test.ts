@@ -947,8 +947,9 @@ describe("the desktop Worktrees view's host half", () => {
     await views.receive({ command: "sideViewWorktree", action: "reveal", path: GONE });
     await views.receive({ command: "sideViewWorktree", action: "copyPath", path: GONE });
 
-    expect(revealed).toEqual([LINKED]);
-    expect(copied).toEqual([GONE]);
+    // As the host's system spells them: backslashes on Windows (#613).
+    expect(revealed).toEqual([path.normalize(LINKED)]);
+    expect(copied).toEqual([path.normalize(GONE)]);
   });
 
   it("copies a worktree's path in the spelling Reveal hands the system: git's C:/x/y as C:\\x\\y (#613)", async () => {
@@ -1031,6 +1032,7 @@ describe("the desktop Worktrees view's host half", () => {
     let views: SideViews | undefined;
     const showing = createTabsShowing({
       window: () => window,
+      known: () => [],
       onLearned: () => views?.tabsChanged()
     });
     const set = setUp(
