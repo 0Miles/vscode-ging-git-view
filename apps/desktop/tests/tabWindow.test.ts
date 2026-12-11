@@ -932,6 +932,24 @@ describe("a standalone worktree Tab", () => {
     expect(tab.content.page).toMatchObject({ shows: linked, disposed: false });
   });
 
+  it("is not switched to its repository's main worktree opened while git cannot say which repository that is (#654)", async () => {
+    const { session, repoWithWorktree, silenceGit } = setUp(gitIdentity);
+    const { main, linked } = repoWithWorktree();
+    const { window, shown } = session();
+    const standalone = await window.openStandalone(linked, main);
+
+    silenceGit(true);
+    const opened = await window.openRepo(main);
+
+    expect(opened).not.toBe(standalone);
+    expect(standalone.content).toMatchObject({ worktree: linked, standalone: true });
+    expect(standalone.content.page).toMatchObject({ shows: linked, disposed: false });
+    expect(shown()).toEqual([
+      { repo: linked, page: "graph", focused: false, standalone: true },
+      { repo: main, page: "graph", focused: true }
+    ]);
+  });
+
   it("comes back standalone, or — its folder gone — saying so, not on its repository's main worktree", async () => {
     const { session, repoWithWorktree } = setUp(gitIdentity);
     const kept = repoWithWorktree();
