@@ -5,7 +5,6 @@
  * these worktrees (GLOSSARY.md's Tab and Worktree). */
 
 import * as fs from "node:fs";
-import * as path from "node:path";
 
 import type { SimpleGit } from "simple-git";
 
@@ -18,7 +17,6 @@ import {
   gitFolderPlaceFrom
 } from "@ging/core/backend/utils/git";
 import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
-import { repoPresence } from "@ging/core/backend/utils/repoPresence";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 
 /** How long finding a repository's identity may take: a folder on a network
@@ -154,49 +152,4 @@ export async function worktreeUnusable(
     })
   );
   return its !== null && its === ours ? null : "otherRepository";
-}
-
-/** Whether the linked worktree at `folder` was pruned: its `.git` file names
- *  a Git folder in its repository's `worktrees` that is no longer there,
- *  while the repository is. A repository not there — its disk not mounted —
- *  tells nothing (#607). */
-async function prunedWorktree(folder: string): Promise<boolean> {
-  let gitFile: string;
-  try {
-    gitFile = await fs.promises.readFile(path.join(folder, ".git"), "utf8");
-  } catch {
-    // No `.git` file: a `.git` folder, or none.
-    return false;
-  }
-  const named = /^gitdir:\s*(.+?)\s*$/m.exec(gitFile)?.[1];
-  if (named === undefined) return false;
-  const gitDir = path.resolve(folder, named);
-  const worktrees = path.dirname(gitDir);
-  if (path.basename(worktrees) !== "worktrees") return false;
-  const there = (p: string) =>
-    fs.promises.stat(p).then(
-      () => true,
-      () => false
-    );
-  if (await there(gitDir)) return false;
-  return there(path.join(path.dirname(worktrees), "HEAD"));
-}
-
-/** Why `entry` — a worktree a host kept, not one git lists now, so neither
- *  bare nor prunable — is not one of `repository`'s to show now, as
- *  `worktreeUnusable` says; "unknown" when that cannot be told now: git that
- *  cannot run, refuses the folder for its owner or ends otherwise, or a Git
- *  folder it needs not reachable (`repoPresence`). A linked worktree git
- *  pruned while its folder stayed is no working tree (#607). */
-export async function storedWorktreeUnusable(
-  entry: WorktreeEntry,
-  repository: string,
-  gitPath: string
-): Promise<WorktreeUnusable | "unknown" | null> {
-  if (!(await isUsableRepoPathAsync(entry.path))) return "missing";
-  if (await prunedWorktree(entry.path)) return "notWorkingTree";
-  const presence = await repoPresence(entry.path, gitPath);
-  if (presence.kind === "unknown") return "unknown";
-  if (presence.kind === "notRepo") return "notWorkingTree";
-  return worktreeUnusable(entry, repository, gitPath);
 }

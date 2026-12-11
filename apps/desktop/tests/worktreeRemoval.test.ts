@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
-import { identifyRepository, storedWorktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import { identifyRepository } from "@ging/core/extension/repoWorktrees";
 import { createWorktreeRemoval } from "@ging/core/extension/worktreeRemoval";
 import { ExtensionState } from "@ging/core/extensionState";
 import type { Prompts } from "@ging/core/host/ports";
@@ -99,7 +99,6 @@ function setUp() {
       logError: (line) => logged.push(`ERROR ${line}`)
     },
     identify: gitIdentity,
-    storedWorktreeUnusable: (entry, repository) => storedWorktreeUnusable(entry, repository, "git"),
     confirmLeave: async (tab, to) => {
       leaveAsked.push({ shows: isRepoTab(tab) ? tab.content.worktree : null, to });
       onLeave();

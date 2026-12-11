@@ -32,7 +32,7 @@ import { getNonce } from "@ging/core/backend/utils/nonce";
 import { createRepoCloneCommand } from "@ging/core/extension/repoCloneCommand";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { createRepoInitCommand } from "@ging/core/extension/repoInitCommand";
-import { identifyRepository, storedWorktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import { identifyRepository } from "@ging/core/extension/repoWorktrees";
 import type { WebviewChannel } from "@ging/core/extension/webviewBridge";
 import { createWorktreeRemoval } from "@ging/core/extension/worktreeRemoval";
 import type { ExtensionState } from "@ging/core/extensionState";
@@ -86,7 +86,7 @@ import {
 } from "./launchArgs";
 import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./page";
 import { keepPageInPlace } from "./pageGuard";
-import { createRecentRepos, forgetUnlessHeld, type RecentRepos } from "./recentRepos";
+import { createRecentRepos, type RecentRepos } from "./recentRepos";
 import { createRepoCloning, type RepoCloning } from "./repoCloning";
 import { type AskedRepoOpen, createRepoOpening, type RepoOpening } from "./repoOpening";
 import { type RepoToOpen, repoToOpen } from "./repoToOpen";
@@ -702,14 +702,15 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       (e: unknown) => logger.logError(`tabs: opening ${repo} failed: ${String(e)}`)
     );
 
-  /** Take `repo` off the recent list — unless a Tab is on it, once the
-   *  Tabs being opened or brought back are (#607). */
+  /** Take `repo` off the recent list — unless a Tab has it open: the Tab's
+   *  graph is shown its repository from the known set (graphInstance.ts). */
   const forgetRecent = (repo: string) => {
-    if (recent === null) return;
-    const held = tabWindow?.holds ?? (async () => false);
-    void forgetUnlessHeld(recent, repo, held, logger).catch((e: unknown) =>
-      logger.logError(`recent: forgetting ${repo} failed: ${String(e)}`)
-    );
+    if (tabList().some((tab) => isRepoTab(tab) && tab.content.repository === repo)) {
+      logger.log(`recent: ${repo} is open in a Tab, kept on the list`);
+      return;
+    }
+    logger.log(`recent: forgetting ${repo}`);
+    recent?.forget(repo);
   };
 
   /** What the window's own page posted: the strip's requests. */
@@ -1316,9 +1317,6 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         const identity = await identifyRepository(worktree, desktopGitPath());
         return identity === null ? null : { key: identity.key, main: identity.main };
       },
-      // Whether a stored worktree is one to show when the Tabs come back (#607).
-      storedWorktreeUnusable: (entry, repository) =>
-        storedWorktreeUnusable(entry, repository, desktopGitPath()),
       makeView: () => {
         const view = new WebContentsView({ webPreferences: WEB_PREFERENCES });
         view.setBackgroundColor(currentTheme().background);
