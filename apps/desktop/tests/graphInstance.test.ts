@@ -211,12 +211,13 @@ function setUp() {
               switched.push(target);
               return switches;
             },
-            openInNewTab: async (target) => void openedInNewTab.push(target),
             shownElsewhere: (target) => elsewhere.has(target),
             remove: async (worktree, listed, signal) =>
               void removed.push({ worktree, main: listed[0].path, signal }),
             asking: () => false
           },
+      // A standalone worktree Tab's too (ruling 592-1).
+      openInNewTab: async (target) => void openedInNewTab.push(target),
       channel: page.webview,
       prompts: ports.prompts,
       postSideView: (message) => {
@@ -863,6 +864,30 @@ describe("a graph instance", () => {
       expect(page.asked.filter((call) => call[0] === "showError")).toEqual([]);
     }
   );
+
+  it("adds a worktree from a standalone worktree Tab's Checkout in New Worktree…, then opens it in a Tab of its own, its own Tab kept (ruling 592-1)", async () => {
+    const { repos, open } = setUp();
+    const main = repos[0];
+    const linked = `${main}-linked`;
+    git(["worktree", "add", linked, "-b", "linked"], main);
+    featAhead(main);
+    const added = `${main}-feat`;
+    onTestFinished(() => [linked, added].forEach(rmrf));
+    const page = open(linked, () => null, true, { standalone: true });
+    await page.instance.sideView({ command: "sideViewReady" });
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+    page.answers.replies.push(added);
+
+    await page.instance.sideView({ command: "sideViewAddWorktree", branch: "feat" });
+
+    expect(page.openedInNewTab).toEqual([added]);
+    expect(page.switched).toEqual([]);
+    expect(page.sideViews.at(-1)).toMatchObject({ worktrees: null, worktreesShown: false });
+    expect(
+      cp.execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: added }).toString().trim()
+    ).toBe("feat");
+    expect(page.asked.filter((call) => call[0] === "showError")).toEqual([]);
+  });
 
   it("adds a worktree on a new branch from the graph's commit menu, starting at that commit, then switches its Tab to it (#513)", async () => {
     const { repos, open } = setUp();

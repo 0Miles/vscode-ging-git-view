@@ -1055,7 +1055,8 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
         }
       });
       /** Open `worktree` in a standalone worktree Tab of the repository this
-       *  view's Tab is on (#516), or bring the Tab showing it forward. */
+       *  view's Tab is on (#516), or bring the Tab showing it forward — this
+       *  Tab a standalone one too (ruling 592-1). */
       const openInNewTab = async (worktree: string): Promise<void> => {
         const tab = tabOf(view.webContents);
         const window = tabWindow;
@@ -1080,7 +1081,6 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
           ? null
           : {
               switchTo: switchWorktree,
-              openInNewTab,
               shownElsewhere,
               // Removed from the Tab whose view this is (#510).
               remove: async (worktree, listed, signal) => {
@@ -1091,6 +1091,9 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
               asking: (worktree) =>
                 tabWindow !== null && tabAskingOn(tabWindow, worktree, tabAsks) !== undefined
             },
+        // In front, its own Tab kept: a standalone worktree Tab's added
+        // worktree too (ruling 592-1).
+        openInNewTab,
         channel,
         prompts,
         postSideView: post,

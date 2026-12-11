@@ -176,6 +176,19 @@ export type SideViewsDeps = {
     unlock(path: string): Promise<boolean>;
     prune(): Promise<boolean>;
   } | null;
+  /** A standalone worktree Tab's (#516), which has no Worktrees view: the
+   *  branch menus' Checkout in New Worktree… adds a worktree all the same,
+   *  as #509 has it, and the worktree added is opened in a standalone
+   *  worktree Tab of its own, this Tab keeping its own (ruling 592-1). Null
+   *  in a repository's Tab, whose Worktrees view adds and switches to it
+   *  (`worktrees`). */
+  standaloneAdd: {
+    /** As `worktrees.add`. */
+    add(branch: string | null): Promise<string | null>;
+    /** Open the worktree at `path`, just added, in a standalone worktree Tab
+     *  of its own, in front — or bring the Tab showing it to the front. */
+    openInNewTab(path: string): Promise<void>;
+  } | null;
   logger: Pick<HostLogger, "logError">;
   nowMs(): number;
   /** The system's path module: a worktree's path, as git lists it, is
@@ -718,8 +731,22 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     branchFacts.branches.includes(branch) &&
     worktreeRefusedOn(branch, branchFacts.head, branchFacts.checkedOutElsewhere) === null;
 
+  /** Add a worktree through `alone`, a standalone worktree Tab's, then open
+   *  it in a Tab of its own (ruling 592-1): this Tab is never switched
+   *  (#516). One that failed was said, and nothing opens; nor does anything
+   *  once this is disposed of meanwhile, as `addThenSwitch` (#615). */
+  const addThenOpen = async (
+    alone: NonNullable<SideViewsDeps["standaloneAdd"]>,
+    branch: string | null
+  ): Promise<void> => {
+    const added = await alone.add(branch);
+    if (added === null || disposed) return;
+    await alone.openInNewTab(added);
+  };
+
   /** Add a worktree on `branch` (#509), one {@link addableOn}, or on one
-   *  asked for; then switch the Tab to it. */
+   *  asked for; then switch the Tab to it — or, a standalone worktree Tab,
+   *  open it in a Tab of its own (ruling 592-1). */
   const addWorktree = async (branch: string | null): Promise<void> => {
     // A page is not to be taken at its word. Nor is the branches read last:
     // the graph's own Refresh reads the branches anew without them, so one it
@@ -728,7 +755,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       await readBranches(true);
       if (!addableOn(branch)) return;
     }
-    await addThenSwitch((view) => view.add(branch));
+    const alone = deps.worktrees === null ? deps.standaloneAdd : null;
+    if (alone !== null) await addThenOpen(alone, branch);
+    else await addThenSwitch((view) => view.add(branch));
   };
 
   /** Add a worktree on a new branch made at `commit` (#513), a full hash —

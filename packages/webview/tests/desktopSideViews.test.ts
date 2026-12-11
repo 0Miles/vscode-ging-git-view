@@ -1065,10 +1065,15 @@ describe("the desktop side views", () => {
     expect(newWorktreeItem()).toBeDefined();
   });
 
-  it("has no Checkout in New Worktree in a standalone worktree Tab (#516)", () => {
+  it("offers Checkout in New Worktree in a standalone worktree Tab too, asking the host for it by name (ruling 592-1)", () => {
     hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees: null, worktreesShown: false }));
     rightClick(row("topic"));
-    expect(newWorktreeItem()).toBeUndefined();
+    const item = newWorktreeItem();
+    expect(item).toBeDefined();
+    expect(item!.getAttribute("aria-disabled")).toBeNull();
+    clickElem(item!);
+
+    expect(sideViewPosts()).toEqual([{ command: "sideViewAddWorktree", branch: "topic" }]);
   });
 
   // --- Switching to the worktree that holds a branch (#512) -----------------

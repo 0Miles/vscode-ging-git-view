@@ -217,6 +217,14 @@ function setUp(
   /** The app's column layout, over storage kept in memory. */
   const layoutStorage = fakeStorage();
   const layout = createSideViewLayoutStore(layoutStorage.open().global);
+  /** Add a worktree on `branch` as git would: listed from then on. */
+  const addOn = async (branch: string | null) => {
+    addAsked.push(branch);
+    const entry = await adds(branch);
+    if (entry === null) return null;
+    worktrees.push(entry);
+    return entry.path;
+  };
   const views = createSideViews({
     repo: stashRepo ?? REPO,
     post: (message) => {
@@ -324,13 +332,7 @@ function setUp(
           listed: (entries) => void listings.push(entries),
           remove: async (target, listed) => void removed.push([target, listed[0]?.path ?? null]),
           asking: (target) => asking.has(target),
-          add: async (branch) => {
-            addAsked.push(branch);
-            const entry = await adds(branch);
-            if (entry === null) return null;
-            worktrees.push(entry);
-            return entry.path;
-          },
+          add: addOn,
           addAtCommit: async (commit) => {
             addAsked.push(`commit ${commit}`);
             const entry = await adds(commit);
@@ -364,6 +366,11 @@ function setUp(
             return true;
           }
         },
+    // A standalone worktree Tab's add, opened in a Tab of its own (ruling
+    // 592-1).
+    standaloneAdd: standalone
+      ? { add: addOn, openInNewTab: async (target) => void openedInNewTab.push(target) }
+      : null,
     formatDate: (unixSec) => `date ${unixSec}`,
     logger: { logError: (line) => told.push(`ERROR: ${line}`) },
     nowMs: () => NOW_SEC * 1000,
@@ -1366,18 +1373,40 @@ describe("the desktop Worktrees view's host half", () => {
       }
     );
 
-    it("adds none in a standalone worktree Tab (#516)", async () => {
-      const { views, settled, switched, addAsked } = setUp(
+    it.each([null, "old"])(
+      "adds one on %s in a standalone worktree Tab, then opens it in a Tab of its own, this one kept on its own (ruling 592-1)",
+      async (branch) => {
+        const { views, settled, switched, addAsked, openedInNewTab, listings } = setUp(
+          {},
+          { standalone: true, worktrees: listed(), adds: added }
+        );
+        await views.receive({ command: "sideViewReady" });
+        await settled();
+
+        await views.receive({ command: "sideViewAddWorktree", branch });
+
+        expect(addAsked).toEqual([branch]);
+        expect(openedInNewTab).toEqual([ADDED]);
+        // No Worktrees view to list it in, nor to switch this Tab with.
+        expect(switched).toEqual([]);
+        expect(listings).toEqual([]);
+      }
+    );
+
+    it("adds none in a standalone worktree Tab on HEAD, nor opens a Tab, when none was added (ruling 592-1)", async () => {
+      const { views, settled, addAsked, openedInNewTab } = setUp(
         {},
-        { standalone: true, worktrees: listed(), adds: added }
+        { standalone: true, worktrees: listed(), adds: () => null }
       );
       await views.receive({ command: "sideViewReady" });
       await settled();
 
-      await views.receive({ command: "sideViewAddWorktree", branch: null });
-
+      await views.receive({ command: "sideViewAddWorktree", branch: "main" });
       expect(addAsked).toEqual([]);
-      expect(switched).toEqual([]);
+      await views.receive({ command: "sideViewAddWorktree", branch: "old" });
+
+      expect(addAsked).toEqual(["old"]);
+      expect(openedInNewTab).toEqual([]);
     });
 
     describe("from a commit (#513)", () => {

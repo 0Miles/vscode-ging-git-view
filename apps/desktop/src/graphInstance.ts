@@ -78,6 +78,11 @@ type GraphInstanceOptions = {
    *  view lists (#506); null in a standalone worktree Tab (#516), which shows
    *  `repo` and no other worktree, with no Worktrees view. */
   tabWorktrees: TabWorktrees | null;
+  /** Open `path`, a worktree of its repository, in a standalone worktree Tab
+   *  — or bring the Tab showing it to the front (#516): one its Worktrees
+   *  view listed, or — in a standalone worktree Tab — one its branch menus'
+   *  Checkout in New Worktree… added (ruling 592-1). */
+  openInNewTab: (path: string) => Promise<void>;
   /** Its page. */
   channel: WebviewChannel;
   /** Asks in its own page: a prompt git raises comes back here. */
@@ -107,9 +112,6 @@ export type TabWorktrees = {
    *  another on it. Settles on whether it did: a busy Tab may be kept where
    *  it is. */
   switchTo: (path: string) => Promise<boolean>;
-  /** Open `path`, a worktree its Worktrees view listed, in a standalone
-   *  worktree Tab — or bring the Tab showing it to the front (#516). */
-  openInNewTab: (path: string) => Promise<void>;
   /** Whether a Tab other than its own shows the worktree at `path` (#516). */
   shownElsewhere: (path: string) => boolean;
   /** Remove `path`, a linked worktree its Worktrees view listed (#510) in
@@ -189,6 +191,7 @@ export function createGraphInstance(
   {
     repo,
     tabWorktrees,
+    openInNewTab,
     channel: pageChannel,
     prompts,
     postSideView: postSideViewToPage,
@@ -683,7 +686,7 @@ export function createGraphInstance(
             list: () => loadWorktrees(gitClients.gitClientFor(repo)),
             unusable: (entry) => worktreeUnusable(entry, repo, shared.gitPath()),
             switchTo: tabWorktrees.switchTo,
-            openInNewTab: tabWorktrees.openInNewTab,
+            openInNewTab,
             shownElsewhere: tabWorktrees.shownElsewhere,
             // Spelled as the system spells it by the view (#613).
             reveal: (folder) => shared.os.showItemInFolder(folder),
@@ -698,6 +701,12 @@ export function createGraphInstance(
             unlock: (folder) => worktreeCommands.unlock(repo, folder),
             prune: () => worktreeCommands.prune(repo)
           },
+    // A standalone worktree Tab adds one from its branch menus all the same,
+    // opened in a Tab of its own (ruling 592-1).
+    standaloneAdd:
+      tabWorktrees === null
+        ? { add: (branch) => worktreeCommands.addNamed(repo, branch), openInNewTab }
+        : null,
     formatDate: (unixSec) => new Date(unixSec * 1000).toLocaleString(),
     logger,
     nowMs: () => Date.now()

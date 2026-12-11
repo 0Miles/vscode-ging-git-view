@@ -59,3 +59,9 @@ _與 ADR-0009、ADR-0010 看起來衝突:那兩篇說側檢視的分支動作由
 - **對 HEAD 與被別的 worktree checkout 的分支,項目停用並附原因,而不是像 head-guarded 的 catalogue 動作那樣不出現。** 會在這兩種分支上找這一項的使用者,要的正是「在另一個 worktree 開這條分支」;項目消失看起來像沒有這個功能,停用加上 tooltip 則說出為什麼不行,被別的 worktree checkout 時還附上那個 worktree 的路徑。宿主收到請求時仍再判斷一次,擋下時保持靜默:頁面不會送出停用的項目,送來的只可能是頁面不該被相信的那一種。
 
 驗證:`packages/webview/tests/desktopSideViews.test.ts`(兩個入口、停用與原因、不受 cmv 影響、standalone Tab 沒有這一項)、`apps/desktop/tests/sideViews.test.ts`(宿主比對分支、拒絕 HEAD 與別處 checkout 的分支、成功才切換)、`apps/desktop/tests/graphInstance.test.ts`(真 git:兩個入口各建立一次並切換、失敗不切換)、`packages/core/tests/extension/worktreeCommands.test.ts`(流程與依狀態判斷成敗)。
+
+## 補記(2026-12-11,#613):standalone worktree Tab 也有「Checkout in New Worktree…」(裁決 592-1)
+
+上一則補記說成功後同一個 Tab 切換到新的 worktree;#516 的 standalone worktree Tab 不能切換，原本因此沒有這一項。**裁決 592-1 把「恆顯示」延伸到 standalone worktree Tab:Branches 段與圖形分支選單(ADR-0035)都有這一項，成功後新的 worktree 開在一個新的 standalone worktree Tab(前景),原 Tab 仍顯示自己的 worktree。** 宿主照常新增:[sideViews.ts](../../apps/desktop/src/sideViews.ts) 在沒有 Worktrees 段時改走 `standaloneAdd`,一樣先比對分支、一樣用 core 的 `addNamed`,成功後呼叫 `openInNewTab`(main.ts 的 `openStandalone`)而不是切換。圖形 commit 選單的「從這個 commit 建立 Worktree…」(#513)不在裁決範圍內，仍只出現在有 Worktrees 段的 Tab。
+
+驗證:`apps/desktop/tests/sideViews.test.ts`(standalone 新增後開新 Tab、不切換、HEAD 照樣擋)、`apps/desktop/tests/graphInstance.test.ts`(真 git:standalone Tab 新增並開新 Tab)、`packages/webview/tests/desktopSideViews.test.ts` 與 `graphWorktreeMenu.test.ts`(standalone Tab 有這一項,commit 項目沒有)。
