@@ -26,7 +26,15 @@ import type {
   SideViewWorktree,
   SideViewWorktreeAction
 } from "./protocol";
-import { isMenuKey, keyboardMenuEvent, redrawTree, rowOf, treeKeys, treePosition } from "./tree";
+import {
+  isMenuKey,
+  keyboardMenuEvent,
+  moveTabStop,
+  redrawTree,
+  rowOf,
+  treeKeys,
+  treePosition
+} from "./tree";
 
 const worktreeKey = (path: string) => "worktree:" + path;
 
@@ -193,7 +201,10 @@ export function createWorktreesView(
 
   body.addEventListener("click", (e) => {
     const row = rowOf(e.target);
-    if (row !== null) activate(row);
+    if (row === null) return;
+    // The keys go on from the row clicked, before any state comes (#678).
+    moveTabStop(body, row);
+    activate(row);
   });
   body.addEventListener("contextmenu", (e) => {
     const row = rowOf(e.target);
@@ -202,6 +213,7 @@ export function createWorktreesView(
     // Not on to the document, whose listener closes the menu just raised.
     e.stopPropagation();
     focusKey = row.dataset.key!;
+    moveTabStop(body, row);
     openMenu(e, row);
   });
 
