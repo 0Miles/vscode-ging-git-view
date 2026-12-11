@@ -75,10 +75,11 @@ async function linkToFolder(scanFs: LinkScanFs, entry: string): Promise<"link" |
  * Every link to a folder under `root` — a junction or a symlink to a folder —
  * however deep, in ignored folders too, none of them followed. A folder that
  * cannot be read is passed over: git cannot go into it either. `root` not
- * there has none. Rejects with the signal's reason once `signal` aborts, or
- * with what failed — a link whose target cannot be read; either way no folder
- * is read from then on, and it settles only once none is being read, so a
- * scan started after it never runs alongside it.
+ * there has none. Either way no folder is read from then on, it rejects:
+ * with the signal's reason as soon as `signal` aborts — a read that never
+ * returns, on a mount that answers nothing, holds nothing up; or with what
+ * failed — a link whose target cannot be read — once no folder is being read,
+ * so a scan started after it never runs alongside it.
  */
 export async function findDirectoryLinks(
   root: string,
@@ -90,9 +91,18 @@ export async function findDirectoryLinks(
   let reading = 0;
   /** Why the scan stopped: no folder is read once it is set. */
   let stopped: { reason: unknown } | null = null;
+  /** Gone: stopped, and rejected at once, whatever is still being read. */
+  let onAbort = () => {};
   await new Promise<void>((resolve, reject) => {
+    onAbort = () => {
+      stopped ??= { reason: signal.reason };
+      reject(signal.reason);
+    };
     const next = () => {
-      if (stopped === null && signal.aborted) stopped = { reason: signal.reason };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
       if (stopped !== null) {
         // Rejected once the folders being read are: nothing reads on after.
         if (reading === 0) reject(stopped.reason);
@@ -139,8 +149,9 @@ export async function findDirectoryLinks(
       const failed = looked.find((result) => result.status === "rejected");
       if (failed !== undefined) throw failed.reason;
     };
+    signal.addEventListener("abort", onAbort, { once: true });
     next();
-  });
+  }).finally(() => signal.removeEventListener("abort", onAbort));
   return found.toSorted((a, b) => a.path.localeCompare(b.path));
 }
 

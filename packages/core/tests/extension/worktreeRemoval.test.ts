@@ -189,6 +189,44 @@ describe("findDirectoryLinks", () => {
     await expect(findDirectoryLinks(root, gone.signal)).rejects.toThrow("page closed");
   });
 
+  it("stops at once when the page that asked is gone, though a folder's read never returns (#618)", async () => {
+    const root = path.join(path.sep, "scan");
+    const count = { reads: 0 };
+    const scanFs: LinkScanFs = {
+      readdir: async (dir) => {
+        count.reads++;
+        // `hang` is on a mount that answers nothing; the others take a while.
+        if (path.basename(dir) === "hang") return new Promise(() => {});
+        if (dir !== root) await new Promise((resolve) => setTimeout(resolve, 20));
+        return (dir === root ? ["hang", "f1", "f2"] : ["g"]).map((name) => ({
+          name,
+          isDirectory: () => true,
+          isSymbolicLink: () => false
+        }));
+      },
+      lstat: async () => ({ isDirectory: () => true, isSymbolicLink: () => false }),
+      stat: async () => ({ isDirectory: () => true }),
+      readlink: async () => "/elsewhere"
+    };
+    const gone = new AbortController();
+    setTimeout(() => gone.abort(new Error("page closed")), 5);
+
+    const settled = await Promise.race([
+      findDirectoryLinks(root, gone.signal, scanFs).then(
+        () => "resolved",
+        (e: unknown) => `rejected: ${(e as Error).message}`
+      ),
+      new Promise((resolve) => setTimeout(() => resolve("still pending"), 500))
+    ]);
+    const readsAtAbort = count.reads;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(settled).toBe("rejected: page closed");
+    // The root and its three folders, read before it was gone; none after.
+    expect(readsAtAbort).toBe(4);
+    expect(count.reads).toBe(4);
+  });
+
   it("reads no folder once it fails, and settles only once none is read, so a scan after it runs alone (#618)", async () => {
     // A tree on no disk: `bad` holds a link whose target cannot be read; each
     // `a` folder is read a while later, and holds folders of its own.
