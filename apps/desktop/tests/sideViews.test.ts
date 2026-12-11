@@ -986,6 +986,23 @@ describe("the desktop Worktrees view's host half", () => {
     expect(sent.at(-1)?.worktrees?.map((w) => w.elsewhere)).toEqual([false, false, true, false]);
   });
 
+  it("never marks its own worktree as shown by another Tab, even when told so (#654)", async () => {
+    // Asked of every Tab's worktree, its own included.
+    const elsewhere = new Set([REPO, LINKED]);
+    const { views, sent } = setUp({}, { worktrees: listed(), elsewhere });
+    await views.receive({ command: "sideViewReady" });
+    const { worktrees } = await listedState(sent);
+
+    expect(worktrees?.map((w) => [w.path, w.current, w.elsewhere])).toEqual([
+      [REPO, true, false],
+      [LINKED, false, true],
+      [DETACHED, false, false],
+      [GONE, false, false]
+    ]);
+    expect(worktrees?.[0].description).toBe(`desktop.worktree.current · main · ${REPO}`);
+    expect(worktrees?.[0].description).not.toContain("desktop.worktree.openElsewhere");
+  });
+
   it("opens a listed worktree in a Tab of its own, not its own, and says why one cannot be (#516)", async () => {
     const { views, sent, openedInNewTab, switched, asked } = setUp(
       {},
