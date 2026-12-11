@@ -169,9 +169,11 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
         leaving: { switchBack: current, closeTab: said.some((t) => t !== tab) },
         signal,
         release: async () => {
-          if (mainHeldElsewhere() || refused()) return false;
           // In turn with the opens and switches asked before (#619): one on
-          // the main worktree, or on this one, is in the Tabs by then.
+          // the main worktree, or on this one, is in the Tabs by then — once
+          // git has told it a worktree to show (#610).
+          await window.settled();
+          if (mainHeldElsewhere() || refused()) return false;
           if (current) {
             const switched = await window.switchWorktree(tab.id, window.resolve(main));
             if (switched === "elsewhere") {
@@ -184,8 +186,6 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
               );
               return false;
             }
-          } else {
-            await window.settled();
           }
           if (refused()) return false;
           for (const other of onWorktree().filter((t) => t !== tab)) {

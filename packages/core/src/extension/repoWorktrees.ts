@@ -134,26 +134,94 @@ export type WorktreeUnusable =
   | "notWorkingTree"
   | "otherRepository";
 
-/** Whether `entry`, listed as a worktree of the repository `repository`
- *  (a working tree of it: the one shown now), is a working tree of that
- *  repository to show now; asked of the disk and of git, off the caller's
- *  thread. */
+/** Why `entry`, as git listed it, is not one to switch to, by the listing
+ *  alone: bare, or prunable; null when the listing lets it be. The one rule
+ *  a listed worktree is offered by — to the graph, in the Worktrees view —
+ *  and the first of the checks before a Tab shows it (`worktreeUnusable`,
+ *  #610). */
+export function listedWorktreeUnusable(entry: WorktreeEntry): "bare" | "prunable" | null {
+  if (entry.bare) return "bare";
+  if (entry.prunable) return "prunable";
+  return null;
+}
+
+/** The common dir of the working tree at `folder`, as the OS spells it
+ *  (`RepoIdentity.key`); null when git cannot say. */
+async function commonDirOf(folder: string, gitPath: string): Promise<string | null> {
+  const dirs = await findGitDirs({ gitPath, repoPath: folder });
+  return dirs === null ? null : realpath(dirs.commonDir);
+}
+
+/** Whether `entry`, listed as a worktree of the repository `repository` —
+ *  its key, the common dir `identifyRepository` answers — is a working tree
+ *  of that repository to show now; asked of the disk and of git, off the
+ *  caller's thread. Told by the repository's key, not by a folder of it: the
+ *  one a Tab shows may have been deleted meanwhile (#610). */
 export async function worktreeUnusable(
   entry: WorktreeEntry,
   repository: string,
   gitPath: string
 ): Promise<WorktreeUnusable | null> {
-  if (entry.bare) return "bare";
-  if (entry.prunable) return "prunable";
+  const listed = listedWorktreeUnusable(entry);
+  if (listed !== null) return listed;
   if (!(await isUsableRepoPathAsync(entry.path))) return "missing";
   if ((await gitFolderPlaceFor(entry.path, gitPath)) !== "workTreeTop") return "notWorkingTree";
-  const [its, ours] = await Promise.all(
-    [entry.path, repository].map(async (folder) => {
-      const dirs = await findGitDirs({ gitPath, repoPath: folder });
-      return dirs === null ? null : realpath(dirs.commonDir);
-    })
-  );
-  return its !== null && its === ours ? null : "otherRepository";
+  return (await commonDirOf(entry.path, gitPath)) === repository ? null : "otherRepository";
+}
+
+/** Not listed by git: neither bare nor prunable, as far as anything tells. */
+const unlisted = (folder: string): WorktreeEntry => ({
+  path: folder,
+  branch: null,
+  head: null,
+  detached: false,
+  bare: false,
+  locked: false,
+  lockedReason: null,
+  prunable: false,
+  prunableReason: null
+});
+
+/**
+ * Why the folder `worktree` is not a worktree of the repository keyed
+ * `repository` (`RepoIdentity.key`) to show now; null when it is: the
+ * checks before a Tab shows it (#610). The repository's worktrees are listed
+ * from its common dir — not from a folder of it, which may be gone — and
+ * `worktree` is told by its entry there (`worktreeUnusable`); one git does
+ * not list, or cannot list in time, is told by the disk and its common dir
+ * alone, which tells any folder git would not list as the repository's.
+ */
+export async function worktreeUnusableIn(
+  worktree: string,
+  repository: string,
+  gitPath: string
+): Promise<WorktreeUnusable | null> {
+  const run = {
+    gitPath,
+    repoPath: repository,
+    deadline: Date.now() + IDENTIFY_TIMEOUT_MS
+  };
+  const listed = await runWithin(run, run.deadline, ["worktree", "list", "--porcelain"]);
+  let entries: WorktreeEntry[] = [];
+  if (listed?.kind === "ok" && listed.exitCode === 0) {
+    ({ worktrees: entries } = await withMainWorkingTree(
+      parseWorktreeList(listed.stdout.toString()),
+      async (at, args) => {
+        const answer = await runWithin(run, run.deadline, ["-C", at, ...args]);
+        return answer?.kind === "ok" && answer.exitCode === 0 ? answer.stdout.toString() : null;
+      }
+    ));
+  }
+  // As listed, or — spelled otherwise: a link, a short name — the folder the
+  // OS resolves it to; asked off the caller's thread.
+  const resolved = (folder: string) => fs.promises.realpath(folder).catch(() => folder);
+  let entry = entries.find((one) => one.path === worktree);
+  if (entry === undefined) {
+    const spelled = await resolved(worktree);
+    const each = await Promise.all(entries.map((one) => resolved(one.path)));
+    entry = entries[each.indexOf(spelled)] ?? unlisted(worktree);
+  }
+  return worktreeUnusable(entry, repository, gitPath);
 }
 
 /** Whether the linked worktree at `folder` was pruned: its `.git` file names
@@ -183,8 +251,9 @@ async function prunedWorktree(folder: string): Promise<boolean> {
 }
 
 /** Why `entry` — a worktree a host kept, not one git lists now, so neither
- *  bare nor prunable — is not one of `repository`'s to show now, as
- *  `worktreeUnusable` says; "unknown" when that cannot be told now: git that
+ *  bare nor prunable — is not one of `repository`'s (a working tree of it)
+ *  to show now, as `worktreeUnusable` says — "otherRepository" while git
+ *  cannot say which repository `repository` is; "unknown" when that cannot be told now: git that
  *  cannot run, refuses the folder for its owner or ends otherwise, or a Git
  *  folder it needs not reachable (`repoPresence`). A linked worktree git
  *  pruned while its folder stayed is no working tree (#607). */
@@ -198,5 +267,6 @@ export async function storedWorktreeUnusable(
   const presence = await repoPresence(entry.path, gitPath);
   if (presence.kind === "unknown") return "unknown";
   if (presence.kind === "notRepo") return "notWorkingTree";
-  return worktreeUnusable(entry, repository, gitPath);
+  const key = await commonDirOf(repository, gitPath);
+  return key === null ? "otherRepository" : worktreeUnusable(entry, key, gitPath);
 }

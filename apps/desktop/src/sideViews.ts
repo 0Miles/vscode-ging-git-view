@@ -30,7 +30,7 @@ import {
 import type { CommitDiffRequest } from "@ging/core/extension/commitDiff";
 import type { RemoteCommands, RemoteTarget } from "@ging/core/extension/remoteCommands";
 import { type SideViewField, sideViewStateChanged } from "@ging/core/extension/repoSettings";
-import type { WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import { listedWorktreeUnusable, type WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import {
   LISTED_STASH_ACTIONS,
   type ListedStashHost,
@@ -69,6 +69,7 @@ import type {
 } from "@ging/webview/desktop/sideViews/protocol";
 
 import type { SideViewLayoutStore } from "./sideViewLayout";
+import type { WorktreeRefusal } from "./tabWindow";
 
 /** The page's toggle fields are core's, and core's the page's. */
 const SAME_FIELDS: [SideViewField, SideViewToggleField] extends [SideViewToggleField, SideViewField]
@@ -130,15 +131,15 @@ export type SideViewsDeps = {
     /** Every worktree of the repository, the main one first; throws when git
      *  cannot list them. */
     list(): Promise<WorktreeEntry[]>;
-    /** Why `entry` is not a working tree to switch to now, or null when it
-     *  is (core's `worktreeUnusable`). */
-    unusable(entry: WorktreeEntry): Promise<WorktreeUnusable | null>;
     /** Switch the Tab to the worktree at `path`, one of the repository's;
-     *  settles on whether it did: a busy Tab may be kept where it is. */
-    switchTo(path: string): Promise<boolean>;
+     *  settles on whether it did: a busy Tab may be kept where it is, and a
+     *  worktree not one to show now is refused, by why (the Tab's checks,
+     *  `TabWindow.switchWorktree`, #610). */
+    switchTo(path: string): Promise<"switched" | "kept" | WorktreeRefusal>;
     /** Open the worktree at `path`, one of the repository's, in a standalone
-     *  worktree Tab (#516) — or bring the Tab showing it to the front. */
-    openInNewTab(path: string): Promise<void>;
+     *  worktree Tab (#516) — or bring the Tab showing it to the front; one
+     *  not to show now is refused, by why, as `switchTo` refuses it. */
+    openInNewTab(path: string): Promise<WorktreeRefusal | null>;
     /** Whether another Tab shows the worktree at `path` now (#516). */
     shownElsewhere(path: string): boolean;
     /** Show the folder at `path` in the system's file manager. */
@@ -231,23 +232,30 @@ const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** A commit's SHA, as short as a row shows it. */
 const SHORT_SHA = 7;
 
-/** What each reason a worktree cannot be switched to says, of its path. */
-const CANNOT_SWITCH: Record<WorktreeUnusable, string> = {
-  bare: "desktop.worktree.cannotSwitch.bare",
-  prunable: "desktop.worktree.cannotSwitch.prunable",
-  missing: "desktop.worktree.cannotSwitch.missing",
-  notWorkingTree: "desktop.worktree.cannotSwitch.notWorkingTree",
-  otherRepository: "desktop.worktree.cannotSwitch.otherRepository"
-};
-
-/** What each reason a worktree cannot be opened in a Tab of its own says,
- *  of its path (#516). */
-const CANNOT_OPEN: Record<WorktreeUnusable, string> = {
-  bare: "desktop.worktree.cannotOpen.bare",
-  prunable: "desktop.worktree.cannotOpen.prunable",
-  missing: "desktop.worktree.cannotOpen.missing",
-  notWorkingTree: "desktop.worktree.cannotOpen.notWorkingTree",
-  otherRepository: "desktop.worktree.cannotOpen.otherRepository"
+/** What each reason a worktree is refused says, of its path: switched to,
+ *  or opened in a Tab of its own (#516). The one place a reason is said
+ *  (#610). */
+const REFUSED_SAYS: Record<WorktreeUnusable, Record<"switch" | "open", string>> = {
+  bare: {
+    switch: "desktop.worktree.cannotSwitch.bare",
+    open: "desktop.worktree.cannotOpen.bare"
+  },
+  prunable: {
+    switch: "desktop.worktree.cannotSwitch.prunable",
+    open: "desktop.worktree.cannotOpen.prunable"
+  },
+  missing: {
+    switch: "desktop.worktree.cannotSwitch.missing",
+    open: "desktop.worktree.cannotOpen.missing"
+  },
+  notWorkingTree: {
+    switch: "desktop.worktree.cannotSwitch.notWorkingTree",
+    open: "desktop.worktree.cannotOpen.notWorkingTree"
+  },
+  otherRepository: {
+    switch: "desktop.worktree.cannotSwitch.otherRepository",
+    open: "desktop.worktree.cannotOpen.otherRepository"
+  }
 };
 
 export function createSideViews(deps: SideViewsDeps): SideViews {
@@ -447,7 +455,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       locked: entry.locked,
       lockedLabel,
       prunable: entry.prunable,
-      switchable: !entry.bare && !entry.prunable,
+      switchable: listedWorktreeUnusable(entry) === null,
       elsewhere,
       removeRefused: removeRefusedBecause,
       tooltip
@@ -637,19 +645,23 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   const listedWorktree = (path: string): WorktreeEntry | null =>
     worktrees?.find((entry) => entry.path === path) ?? null;
 
-  /** Switch the Tab to `entry` — unless it is the Tab's own already, or is
-   *  no working tree to show now, which is said, and nothing switches. */
+  /** Say why the Tab refused `path` (`REFUSED_SAYS`): to `switch` to it, or
+   *  to `open` it in a Tab of its own. */
+  const sayRefused = (path: string, { unusable }: WorktreeRefusal, as: "switch" | "open") =>
+    void deps.stash.prompts.showError(l10n.t(REFUSED_SAYS[unusable][as], path));
+
+  /** Switch the Tab to `entry` — unless it is the Tab's own already, or the
+   *  Tab refuses it, no working tree of the repository to show now, which
+   *  is said, and nothing switches. */
   const switchTo = async (entry: WorktreeEntry): Promise<WorktreeSwitch> => {
     const view = deps.worktrees;
     if (view === null || worktrees === null || entry.path === currentPath(worktrees)) {
       return "refused";
     }
-    const why = await view.unusable(entry);
-    if (why !== null) {
-      void deps.stash.prompts.showError(l10n.t(CANNOT_SWITCH[why], entry.path));
-      return "refused";
-    }
-    return (await view.switchTo(entry.path)) ? "switched" : "kept";
+    const outcome = await view.switchTo(entry.path);
+    if (typeof outcome === "string") return outcome;
+    sayRefused(entry.path, outcome, "switch");
+    return "refused";
   };
 
   /** Switch the Tab to the worktree at `path`, which has a branch checked
@@ -677,16 +689,12 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   };
 
   /** Open `entry` in a Tab of its own (#516) — unless it is the Tab's own,
-   *  or is no working tree to show now, which is said. */
+   *  or is refused as `switchTo` refuses one, which is said. */
   const openInNewTab = async (entry: WorktreeEntry): Promise<void> => {
     const view = deps.worktrees;
     if (view === null || worktrees === null || entry.path === currentPath(worktrees)) return;
-    const why = await view.unusable(entry);
-    if (why !== null) {
-      void deps.stash.prompts.showError(l10n.t(CANNOT_OPEN[why], entry.path));
-      return;
-    }
-    await view.openInNewTab(entry.path);
+    const refused = await view.openInNewTab(entry.path);
+    if (refused !== null) sayRefused(entry.path, refused, "open");
   };
 
   /** Add a worktree through `add`, then switch the Tab to it, as choosing it
