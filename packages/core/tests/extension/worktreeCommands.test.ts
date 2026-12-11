@@ -859,6 +859,36 @@ describe("prune", () => {
   });
 });
 
+describe("lock, unlock and prune on a Tab whose repository folder is not there now (#677)", () => {
+  it.each([
+    [
+      "lock",
+      (c: ReturnType<typeof createWorktreeCommands>, r: string) =>
+        c.lock(r, path.join(r, "..", "feat"))
+    ],
+    [
+      "unlock",
+      (c: ReturnType<typeof createWorktreeCommands>, r: string) =>
+        c.unlock(r, path.join(r, "..", "feat"))
+    ],
+    ["prune", (c: ReturnType<typeof createWorktreeCommands>, r: string) => c.prune(r)]
+  ])("%s says why and answers false, asking nothing", async (command, run) => {
+    const r = repo();
+    // Deleted under the Tab: no git client can be made for it.
+    rmrf(r);
+    const h = harness(r);
+
+    expect(await run(h.commands, r)).toBe(false);
+    // Said once, with why, under the command's own key.
+    expect(h.errors()).toEqual([
+      expect.stringMatching(new RegExp(`^worktree\\.${command}\\.failed: \\S`))
+    ]);
+    expect(asked(h)).toEqual([]);
+    expect(h.mutated()).toBe(false);
+    expect(h.commands.busy()).toBe(false);
+  });
+});
+
 describe("one worktree command at a time", () => {
   it("starts no lock, unlock or prune while an add waits for its answer", async () => {
     const r = repo();

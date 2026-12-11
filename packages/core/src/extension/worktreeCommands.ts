@@ -404,6 +404,17 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
     }
   };
 
+  /** A git client for `repo`, or null after saying, under `failedKey`, why
+   *  none was made: its folder deleted under the Tab (#615, #677). */
+  const clientOrSay = (repo: string, failedKey: string): SimpleGit | null => {
+    try {
+      return deps.gitClientFor(repo);
+    } catch (e: unknown) {
+      sayFailed(failedKey, e);
+      return null;
+    }
+  };
+
   /** The worktrees of `repo` as git lists them after a change, to judge it
    *  by; a read stopped by its abort signal is logged under `failedKey`:
    *  whoever asked is gone (#450). */
@@ -472,7 +483,8 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
      */
     lock: (repo: string, folder: string): Promise<boolean> =>
       alone(false, async () => {
-        const git = deps.gitClientFor(repo);
+        const git = clientOrSay(repo, "worktree.lock.failed");
+        if (git === null) return false;
         const listed = await listOrSay(git, "worktree.lock.failed");
         const entry = listed === null ? null : linkedAt(listed, folder);
         if (entry === null || entry.locked) return false;
@@ -506,7 +518,8 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
      */
     unlock: (repo: string, folder: string): Promise<boolean> =>
       alone(false, async () => {
-        const git = deps.gitClientFor(repo);
+        const git = clientOrSay(repo, "worktree.unlock.failed");
+        if (git === null) return false;
         const listed = await listOrSay(git, "worktree.unlock.failed");
         const entry = listed === null ? null : linkedAt(listed, folder);
         if (entry === null || !entry.locked) return false;
@@ -528,7 +541,8 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
      */
     prune: (repo: string): Promise<boolean> =>
       alone(false, async () => {
-        const git = deps.gitClientFor(repo);
+        const git = clientOrSay(repo, "worktree.prune.failed");
+        if (git === null) return false;
         const listed = await listOrSay(git, "worktree.prune.failed");
         if (listed === null) return false;
         const prunable = listed
