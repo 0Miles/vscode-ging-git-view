@@ -32,7 +32,11 @@ import { getNonce } from "@ging/core/backend/utils/nonce";
 import { createRepoCloneCommand } from "@ging/core/extension/repoCloneCommand";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { createRepoInitCommand } from "@ging/core/extension/repoInitCommand";
-import { identifyRepository, storedWorktreeUnusable } from "@ging/core/extension/repoWorktrees";
+import {
+  identifyRepository,
+  loadWorktrees,
+  storedWorktreeUnusable
+} from "@ging/core/extension/repoWorktrees";
 import type { WebviewChannel } from "@ging/core/extension/webviewBridge";
 import { createWorktreeRemoval } from "@ging/core/extension/worktreeRemoval";
 import type { ExtensionState } from "@ging/core/extensionState";
@@ -108,6 +112,7 @@ import { createStatisticsWindow, type StatisticsWindow } from "./statisticsWindo
 import { createTabsShowing } from "./tabsShowing";
 import {
   type AskedOpen,
+  createTabTooltips,
   createTabWindow,
   isNewTab,
   isRepoTab,
@@ -389,6 +394,13 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   const emptyFocusedNewTab = () => tabWindow?.focusedEmptyNewTab() ?? null;
   /** The window, while it is there to draw in. */
   const liveWindow = () => (win !== null && !win.isDestroyed() ? win : null);
+  /** The strip's tooltips: a standalone worktree Tab's names a bare
+   *  repository by its own folder, as git lists it (#613). */
+  const tabTooltips = createTabTooltips({
+    list: (worktree) =>
+      loadWorktrees(createRepoGitClients({ gitPath: desktopGitPath }).gitClientFor(worktree)),
+    onLearned: () => postWindowState()
+  });
   /** Which Tab shows a worktree, as the Worktrees views mark it on every
    *  send (#516): by the folders' real paths learned off this thread, once
    *  each, never the disk as they send (#613). */
@@ -549,13 +561,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
                     path.basename(tab.content.worktree)
                   : newTab,
               (tab) => tab.content.page.asking,
-              (tab) => {
-                if (!isRepoTab(tab)) return newTab;
-                const { content } = tab;
-                return content.standalone
-                  ? l10n.t("desktop.tab.worktreeTooltip", content.worktree, content.repository)
-                  : content.worktree;
-              },
+              (tab) => (isRepoTab(tab) ? tabTooltips.tooltip(l10n, tab.content) : newTab),
               (tab) => isRepoTab(tab) && tab.content.standalone
             ),
       strings: {
