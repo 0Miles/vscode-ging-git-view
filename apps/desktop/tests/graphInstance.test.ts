@@ -212,6 +212,7 @@ function setUp() {
               return switches;
             },
             shownElsewhere: (target) => elsewhere.has(target),
+            listed: () => {},
             remove: async (worktree, listed, signal) =>
               void removed.push({ worktree, main: listed[0].path, signal }),
             asking: () => false

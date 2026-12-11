@@ -112,8 +112,13 @@ export type TabWorktrees = {
    *  another on it. Settles on whether it did: a busy Tab may be kept where
    *  it is. */
   switchTo: (path: string) => Promise<boolean>;
-  /** Whether a Tab other than its own shows the worktree at `path` (#516). */
+  /** Whether a Tab other than its own shows the worktree at `path` (#516):
+   *  asked of every row its Worktrees view sends, so never of the disk on
+   *  the main process's thread (#613). */
   shownElsewhere: (path: string) => boolean;
+  /** Told the worktrees each listing that landed lists, as git spells them:
+   *  their real paths are learned off the main process's thread (#613). */
+  listed: (paths: readonly string[]) => void;
   /** Remove `path`, a linked worktree its Worktrees view listed (#510) in
    *  `listed` — git's listing, the main worktree first, git run there (a
    *  bare repository's folder included). `signal` aborts once the instance
@@ -570,6 +575,7 @@ export function createGraphInstance(
     const before = paths(listedWorktrees);
     refused.clear();
     listedWorktrees = entries;
+    tabWorktrees?.listed(entries.map((entry) => entry.path));
     if (paths(entries) !== before) postRepos(shared.repoSource.getRepos());
   };
 

@@ -105,6 +105,7 @@ import { createSettingsWindow, type SettingsWindow } from "./settingsWindow";
 import { tellOfSettingWrites } from "./settingWrites";
 import { createSharedServices, desktopGitPath, type SharedServices } from "./sharedServices";
 import { createStatisticsWindow, type StatisticsWindow } from "./statisticsWindow";
+import { createTabsShowing } from "./tabsShowing";
 import {
   type AskedOpen,
   createTabWindow,
@@ -119,7 +120,6 @@ import {
 import { launchTerminal, terminalLaunches } from "./terminal";
 import { type Theme, themeFor } from "./theme";
 import { readThemeChoice, writeThemeChoice } from "./themeChoice";
-import { tabAskingOn } from "./worktreeRemovable";
 import { createWorktreeRemover } from "./worktreeRemoval";
 
 /**
@@ -332,7 +332,8 @@ function cannotOpenNotice({ l10n }: Pick<SharedServices, "l10n">, repo: string):
 }
 
 /** Whether a prompt of `tab`'s waits for an answer: what the Worktrees view
- *  and the remover ask of each Tab on a worktree (`tabAskingOn`, #620). */
+ *  (`TabsShowing.asking`) and the remover ask of each Tab on a worktree
+ *  (`tabAskingOn`, #620). */
 const tabAsks = (tab: { content: { page: { asking: boolean } } }) => tab.content.page.asking;
 
 const thisLaunch: LaunchCommandLine = { argv: process.argv, workingDirectory: process.cwd() };
@@ -388,6 +389,15 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
   const emptyFocusedNewTab = () => tabWindow?.focusedEmptyNewTab() ?? null;
   /** The window, while it is there to draw in. */
   const liveWindow = () => (win !== null && !win.isDestroyed() ? win : null);
+  /** Which Tab shows a worktree, as the Worktrees views mark it on every
+   *  send (#516): by the folders' real paths learned off this thread, once
+   *  each, never the disk as they send (#613). */
+  const tabsShowing = createTabsShowing<WebContentsView, TabPage, WelcomePage>({
+    window: () => tabWindow,
+    onLearned: () => {
+      for (const tab of tabList()) tab.content.page.instance?.tabsChanged();
+    }
+  });
 
   /** The application menu's commands. Each looks up where it runs when it is
    *  clicked, not when the menu was built, and never from the window a click
@@ -595,8 +605,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
     postWindowState();
     syncMenu();
     checkRecentWhileShown();
-    // Which worktree another Tab shows, marked in every Worktrees view (#516).
+    // Which worktree another Tab shows, marked in every Worktrees view (#516);
+    // a Tab's spelling not learned yet, marked again once it is (#613).
     for (const tab of tabList()) tab.content.page.instance?.tabsChanged();
+    void tabsShowing.learn([]);
   };
 
   /** Look at the recent list's folders again, while a new tab in front shows
@@ -1067,13 +1079,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
             logger.logError(`tabs: opening ${worktree} in a Tab of its own failed: ${String(e)}`)
           );
       };
-      /** Whether a Tab other than this view's shows `worktree` (#516). */
-      const shownElsewhere = (worktree: string): boolean => {
-        const shown = tabWindow?.resolve(worktree) ?? worktree;
-        return tabList().some(
-          (tab) => tab.content.view !== view && isRepoTab(tab) && tab.content.worktree === shown
-        );
-      };
+      /** Whether a Tab other than this view's shows `worktree` (#516): by
+       *  spellings learned off this thread, never the disk (#613). */
+      const shownElsewhere = (worktree: string): boolean =>
+        tabsShowing.shownElsewhere(worktree, (tab) => tab.content.view === view);
       const instance = createGraphInstance(host, {
         repo,
         // None in a standalone worktree Tab, which shows its own alone (#516).
@@ -1087,9 +1096,10 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
                 const tab = tabOf(view.webContents);
                 if (tab !== null) await worktreeRemover.remove(tab.id, worktree, listed, signal);
               },
-              // As the remover asks it (#620).
-              asking: (worktree) =>
-                tabWindow !== null && tabAskingOn(tabWindow, worktree, tabAsks) !== undefined
+              // As the remover asks it (#620), by spellings learned off this
+              // thread: asked of every row the view sends (#613).
+              asking: (worktree) => tabsShowing.asking(worktree, tabAsks),
+              listed: (paths) => void tabsShowing.learn(paths)
             },
         // In front, its own Tab kept: a standalone worktree Tab's added
         // worktree too (ruling 592-1).
