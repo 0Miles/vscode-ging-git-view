@@ -29,6 +29,8 @@ import type {
   GitOperation,
   GitResetMode,
   GitTagDetails,
+  RebaseChildren,
+  RebaseChildSkipReason,
   RedundancyCommit,
   SelectionConflict,
   SelectionDiff,
@@ -4444,11 +4446,11 @@ class GitGraphView {
               (this.config.signCommits ? "-S " : "") +
               (command.kind === "unchanged"
                 ? obj.label
-                : (command.kind === "interactive" ? "--interactive " : "") +
+                : (isInteractiveRebase(command) ? "--interactive " : "") +
                   "--onto " +
                   obj.label +
                   " " +
-                  (command.kind === "interactive" ? obj.label : abbrevCommit(command.upstream)) +
+                  (command.kind === "onto" ? abbrevCommit(command.upstream) : obj.label) +
                   (command.tip === null ? "" : " " + command.tip))
       );
     this.confirmForRepoAndHead(
@@ -4456,7 +4458,7 @@ class GitGraphView {
         l10n.dialogRebaseConfirm,
         "<b><i>" + escapeHtml(obj.label) + "</i></b>",
         this.currentBranchLabel()
-      ) + openRebasePick(replay, range, preview, null),
+      ) + openRebasePick(replay, range, preview, null, this.currentRepo!),
       (repo) => {
         const command = rebasePickCommand(range.tip);
         // The list stands on a reading of `obj..HEAD` taken when the dialog
@@ -4588,7 +4590,7 @@ class GitGraphView {
           ? null
           : "git rebase " +
               (this.config.signCommits ? "-S " : "") +
-              (command.kind === "interactive" ? "--interactive " : "") +
+              (isInteractiveRebase(command) ? "--interactive " : "") +
               "--onto " +
               newBase.label +
               " " +
@@ -4603,7 +4605,13 @@ class GitGraphView {
       // placeholder — the select below is what fills it.
       showSelectDialog(
         confirmMsg(abbrevCommit(range.tip)) +
-          openRebasePick(replay, pickRange, commandPreview("<branch>"), selected),
+          openRebasePick(
+            replay,
+            pickRange,
+            commandPreview("<branch>"),
+            selected,
+            this.currentRepo!
+          ),
         range.tipBranches[0],
         [
           ...range.tipBranches.map((branch) => ({ name: branch, value: branch })),
@@ -4614,6 +4622,13 @@ class GitGraphView {
         sourceElem
       );
       bindRebasePickHandlers();
+      // The 子分支 are the branches other than the one git moves, so another
+      // pick asks again — for the tip as `run` will spell it.
+      const repo = this.currentRepo!;
+      const select = <HTMLSelectElement | null>document.getElementById("dialogInput0");
+      select?.addEventListener("change", () =>
+        reaskRebaseChildren(repo, select.value === "" ? range.tip : select.value)
+      );
       return;
     }
     const branch = range.tipBranches[0];
@@ -4623,7 +4638,8 @@ class GitGraphView {
           replay,
           pickRange,
           commandPreview(branch !== undefined ? branch : abbrevCommit(range.tip)),
-          selected
+          selected,
+          this.currentRepo!
         ) +
         (branch === undefined
           ? '<span class="dialogNote">' +
@@ -8894,7 +8910,44 @@ let rebasePickState: {
    *  only it knows how to write its own refs; fed the same command the message
    *  is built from, so the two cannot disagree (ADR-0022). */
   preview: (command: RebasePickCommand) => string;
+  /** The **子分支** the dialog offers to move along (#706), or null when it
+   *  offers none: a list that may be short, or nothing to replay. */
+  children: RebaseChildrenPick | null;
 } | null = null;
+
+/**
+ * The open rebase dialog's 「一併搬動子分支」 (#194, #706): the rebaseChildren
+ * query's answer (#701) and what the user did with it.
+ *
+ * The answer arrives after the dialog has opened, so the section it fills is
+ * drawn into the dialog then ({@link showRebaseChildren}).
+ */
+interface RebaseChildrenPick {
+  /** Correlates the answer with the dialog that asked; a late one for a dialog
+   *  since closed or reopened is dropped. */
+  token: number;
+  /** The tip the query was asked about, as git's argument: a branch name, a
+   *  hash, or `HEAD` for a detached one. The answer only holds for that tip, so
+   *  a command for another one carries no children. */
+  tip: string;
+  /** The answer, once it came and when git could give one. */
+  answer: RebaseChildren | null;
+  /** Whether 「一併搬動子分支」 is ticked. */
+  move: boolean;
+  /** The child branches still ticked, by name. Every movable one to start
+   *  with: ticking the option is choosing them, and each can then be unticked. */
+  chosen: Set<string>;
+  /** Whether "Remember my choice" is ticked, and whether there was a choice to
+   *  remember when the dialog opened — as the merge dialog's form keeps them. */
+  remember: boolean;
+  hadMemory: boolean;
+}
+
+/** The dialogMemory key 「一併搬動子分支」 is remembered under, and the input
+ *  name its value is kept by (see dialogMemory.ts). */
+const REBASE_CHILDREN_MEMORY = "rebaseChildren";
+const REBASE_CHILDREN_MOVE_INPUT = "moveChildren";
+let rebaseChildrenSeq = 0;
 
 /** A rebase that moves the commit selection (#554): the range it bounds, and
  *  the selected commits the dialog opens ticked. */
@@ -8929,8 +8982,32 @@ type RebasePickCommand =
   | { kind: "onto"; newBase: string; upstream: string; tip: string }
   /** The interactive form, with a todo we write. */
   | { kind: "interactive"; newBase: string; upstream: string; tip: string | null; todo: string }
+  /** The interactive form carrying the chosen 子分支 along, with a todo the
+   *  backend writes (ADR-0038): the `rebaseWithChildren` action, field for
+   *  field. */
+  | ({ kind: "withChildren" } & ActionPayload<"rebaseWithChildren">)
   /** Nothing to run; the dialog says why instead. */
   | { kind: "none" };
+
+/** Whether a command runs `git rebase --interactive`, which is what the printed
+ *  line says of it. */
+function isInteractiveRebase(command: RebasePickCommand): boolean {
+  return command.kind === "interactive" || command.kind === "withChildren";
+}
+
+/** The child branches the ticks carry along for a rebase of `tip`: none unless
+ *  the answer is in, git can move them, 「一併搬動子分支」 is ticked, and the
+ *  answer was given for this very tip. */
+function rebaseChildrenChosen(
+  children: RebaseChildrenPick | null,
+  tip: string | null
+): { name: string; expectedTip: string }[] {
+  if (children === null || children.answer === null) return [];
+  if (!children.answer.supported || !children.move || children.tip !== (tip ?? "HEAD")) return [];
+  return children.answer.children
+    .filter((child) => children.chosen.has(child.name))
+    .map((child) => ({ name: child.name, expectedTip: child.tip }));
+}
 
 /** The replay list with the current ticks on it — what the plan, the todo and
  *  the ticked count are all worked out from. */
@@ -8971,6 +9048,21 @@ function rebasePickCommand(tip: string | null): RebasePickCommand {
   const commits = rebasePickCommits();
   const plan = rebasePickPlan(commits);
   const { newBase, upstream } = state.range;
+  // Child branches change the command whatever the ticks are, but not an empty
+  // list: that is still no rebase at all, children or not. With none chosen the
+  // command is the one the ticks alone make, so an option ticked and every
+  // child unticked runs what the untouched dialog runs.
+  const children = rebaseChildrenChosen(state.children, tip);
+  if (plan.kind !== "empty" && children.length > 0) {
+    return {
+      kind: "withChildren",
+      newBase,
+      upstream,
+      tip,
+      picks: commits.map(({ hash, message, keep }) => ({ hash, message, keep })),
+      children
+    };
+  }
   switch (plan.kind) {
     case "empty":
       return { kind: "none" };
@@ -9046,27 +9138,60 @@ function openRebasePick(
   replay: RebaseReplay,
   range: RebasePickRange,
   preview: (command: RebasePickCommand) => string,
-  selected: readonly string[] | null
+  selected: readonly string[] | null,
+  repo: string
 ): string {
   const ticked =
     selected === null || replay.incomplete
       ? replay.commits
       : replay.commits.filter((commit) => selected.includes(commit.hash));
+  // 子分支 are offered only over a list that can be trusted whole: the move
+  // writes the parent's commits into one todo with them, and a list that may
+  // be short would leave commits out of it that nobody was shown.
+  const offerChildren = !replay.incomplete && replay.commits.length > 0;
   const state = {
     replay,
     checked: new Set(ticked.map((commit) => commit.hash)),
     range,
-    preview
+    preview,
+    children: offerChildren ? requestRebaseChildren(repo, range.upstream, range.tip) : null
   };
   rebasePickState = state;
-  const command = rebasePickCommand(range.tip);
   return (
     '<div class="rebasePick"><div id="rebasePickCommand">' +
-    preview(command) +
+    rebasePickPreviewHtml(state) +
     "</div>" +
     (replay.commits.length === 0 ? "" : rebasePickList(state)) +
+    (state.children === null ? "" : '<div id="rebaseChildren" class="rebaseChildren"></div>') +
     "</div>"
   );
+}
+
+/** What the dialog prints for the command the ticks make now: the dialog's own
+ *  line, and under it the `update-ref` lines of the 子分支 the todo moves. Both
+ *  are read off the one command the message is built from (ADR-0022). */
+function rebasePickPreviewHtml(state: NonNullable<typeof rebasePickState>): string {
+  const command = rebasePickCommand(state.range.tip);
+  return (
+    state.preview(command) +
+    (command.kind === "withChildren"
+      ? command.children
+          .map(
+            (child) =>
+              '<span class="commandPreview rebaseUpdateRef">' +
+              escapeHtml("update-ref refs/heads/" + child.name) +
+              "</span>"
+          )
+          .join("")
+      : "")
+  );
+}
+
+/** Reprint the command after anything that can change it. */
+function redrawRebasePickCommand() {
+  const state = rebasePickState;
+  const printed = document.getElementById("rebasePickCommand");
+  if (state !== null && printed !== null) printed.innerHTML = rebasePickPreviewHtml(state);
 }
 
 /** Wire the row ticks. Re-bound after every render, since each replaces the
@@ -9079,11 +9204,197 @@ function bindRebasePickHandlers() {
       const hash = box.dataset.hash!;
       if (box.checked) state.checked.add(hash);
       else state.checked.delete(hash);
-      const command = rebasePickCommand(state.range.tip);
-      const printed = document.getElementById("rebasePickCommand");
-      if (printed !== null) printed.innerHTML = state.preview(command);
+      redrawRebasePickCommand();
     });
   });
+}
+
+/**
+ * Ask which 子分支 a rebase of `<upstream>..<tip>` has (#701), for the dialog
+ * opening now, and start its 「一併搬動子分支」 off as last remembered —
+ * unticked when nothing is.
+ *
+ * `tip` is the rebased branch's name, so that branch is kept out of its own
+ * children; null is a detached HEAD, asked as `HEAD`, which is also what the
+ * backend asks again with before it runs (ADR-0038).
+ */
+function requestRebaseChildren(
+  repo: string,
+  upstream: string,
+  tip: string | null
+): RebaseChildrenPick {
+  const token = ++rebaseChildrenSeq;
+  const asked = tip ?? "HEAD";
+  sendMessage({ command: "rebaseChildren", repo, upstream, tip: asked, token });
+  const memory = dialogMemory[REBASE_CHILDREN_MEMORY];
+  return {
+    token,
+    tip: asked,
+    answer: null,
+    move: memory?.[REBASE_CHILDREN_MOVE_INPUT] === "checked",
+    chosen: new Set(),
+    remember: memory !== undefined,
+    hadMemory: memory !== undefined
+  };
+}
+
+/**
+ * Ask again for another tip: the range dialog's branch select settles which
+ * branch git moves, and the children are the branches other than that one.
+ * Until the new answer is in, the option is gone and the command is the one
+ * the ticks alone make.
+ */
+function reaskRebaseChildren(repo: string, tip: string) {
+  const state = rebasePickState;
+  if (state === null || state.children === null) return;
+  state.range = { ...state.range, tip };
+  state.children = requestRebaseChildren(repo, state.range.upstream, tip);
+  const box = document.getElementById("rebaseChildren");
+  if (box !== null) box.innerHTML = "";
+  redrawRebasePickCommand();
+}
+
+/** The rebaseChildren query's answer, drawn into the dialog that asked for it
+ *  if it is still open. */
+function showRebaseChildren(msg: { token: number; result: RebaseChildren | null }) {
+  const children = rebasePickState?.children;
+  if (children === undefined || children === null || msg.token !== children.token) return;
+  if (document.getElementById("rebaseChildren") === null) return;
+  children.answer = msg.result;
+  children.chosen = new Set((msg.result?.children ?? []).map((child) => child.name));
+  renderRebaseChildren();
+}
+
+/** Why a skipped child branch stays where it is, one sentence each. */
+function rebaseChildSkipReason(reason: RebaseChildSkipReason): string {
+  switch (reason) {
+    case "checkedOutElsewhere":
+      return l10n.dialogRebaseChildrenSkippedCheckedOutElsewhere;
+    case "squashedMergeSide":
+      return l10n.dialogRebaseChildrenSkippedSquashedMergeSide;
+    case "containsMerge":
+      return l10n.dialogRebaseChildrenSkippedContainsMerge;
+  }
+}
+
+/**
+ * The section 「一併搬動子分支」 fills: nothing when there are no 子分支 (or
+ * git could not say); one line saying git 2.38+ is needed when this git cannot
+ * move them; otherwise the option, and once it is ticked every child branch —
+ * nested ones indented under their parent child, each with its own commit
+ * count and a tick of its own — with the skipped ones below, unticked,
+ * untickable, and why.
+ */
+function rebaseChildrenHtml(children: RebaseChildrenPick): string {
+  const answer = children.answer;
+  if (answer === null || answer.children.length + answer.skipped.length === 0) return "";
+  if (!answer.supported) {
+    return (
+      '<span class="dialogNote rebaseChildrenUnsupported">' +
+      escapeHtml(l10n.dialogRebaseChildrenUnsupported) +
+      "</span>"
+    );
+  }
+  const option = (id: string, checked: boolean, label: string) =>
+    '<tr><td><span class="dialogFormCheckbox"><label><input id="' +
+    id +
+    '" type="checkbox"' +
+    (checked ? " checked" : "") +
+    "/>" +
+    escapeHtml(label) +
+    "</label></span></td></tr>";
+  let html =
+    '<table class="dialogForm single">' +
+    option("rebaseChildrenMove", children.move, l10n.dialogRebaseChildrenMove) +
+    option("rebaseChildrenRemember", children.remember, l10n.dialogRememberChoice) +
+    "</table>";
+  if (!children.move) return html;
+  // `children` lists a parent child before the ones nested under it.
+  const depth = new Map<string, number>();
+  for (const child of answer.children) {
+    depth.set(child.name, child.parent === null ? 0 : (depth.get(child.parent) ?? 0) + 1);
+  }
+  const indent = (name: string) => ' style="padding-left: ' + 1.5 * (depth.get(name) ?? 0) + 'em"';
+  html +=
+    '<div class="rebasePickList rebaseChildrenList"><table>' +
+    answer.children
+      .map(
+        (child) =>
+          '<tr class="rebaseChildRow"><td><label' +
+          indent(child.name) +
+          '><input type="checkbox" data-name="' +
+          escapeHtml(child.name) +
+          '"' +
+          (children.chosen.has(child.name) ? " checked" : "") +
+          "/><span>" +
+          escapeHtml(child.name) +
+          '</span></label></td><td class="rebaseChildCommits">' +
+          escapeHtml(fillTemplate(l10n.dialogRebaseChildrenOwnCommits, String(child.ownCommits))) +
+          "</td></tr>"
+      )
+      .join("") +
+    answer.skipped
+      .map(
+        (child) =>
+          '<tr class="rebaseChildRow rebaseChildSkipped"><td colspan="2"><label>' +
+          '<input type="checkbox" disabled data-name="' +
+          escapeHtml(child.name) +
+          '"/><span>' +
+          escapeHtml(child.name) +
+          '</span></label><span class="dialogNote rebaseChildSkipReason">' +
+          escapeHtml(rebaseChildSkipReason(child.reason)) +
+          "</span></td></tr>"
+      )
+      .join("") +
+    "</table></div>";
+  return html;
+}
+
+/** Draw the section from its state and wire it; every change redraws it, and
+ *  the command with it. */
+function renderRebaseChildren() {
+  const children = rebasePickState?.children;
+  const box = document.getElementById("rebaseChildren");
+  if (children === undefined || children === null || box === null) return;
+  box.innerHTML = rebaseChildrenHtml(children);
+  document.getElementById("rebaseChildrenMove")?.addEventListener("change", (e) => {
+    children.move = (<HTMLInputElement>e.target).checked;
+    renderRebaseChildren();
+  });
+  document.getElementById("rebaseChildrenRemember")?.addEventListener("change", (e) => {
+    children.remember = (<HTMLInputElement>e.target).checked;
+  });
+  box.querySelectorAll<HTMLInputElement>(".rebaseChildRow input:not(:disabled)").forEach((tick) => {
+    tick.addEventListener("change", () => {
+      if (tick.checked) children.chosen.add(tick.dataset.name!);
+      else children.chosen.delete(tick.dataset.name!);
+      redrawRebasePickCommand();
+    });
+  });
+  redrawRebasePickCommand();
+}
+
+/** On consent, keep or forget 「一併搬動子分支」 as "Remember my choice" says
+ *  — the merge dialog's rule ({@link saveOrForgetDialogMemory}), for an option
+ *  drawn after its dialog opened, and so only when it was drawn. */
+function saveRebaseChildrenMemory() {
+  const children = rebasePickState?.children;
+  const answer = children?.answer;
+  if (children === undefined || children === null || answer === null || answer === undefined)
+    return;
+  if (!answer.supported || answer.children.length + answer.skipped.length === 0) return;
+  if (children.remember) {
+    const remembered = { [REBASE_CHILDREN_MOVE_INPUT]: children.move ? "checked" : "unchecked" };
+    dialogMemory[REBASE_CHILDREN_MEMORY] = remembered;
+    sendMessage({
+      command: "saveDialogMemory",
+      dialogKey: REBASE_CHILDREN_MEMORY,
+      values: remembered
+    });
+  } else if (children.hadMemory) {
+    delete dialogMemory[REBASE_CHILDREN_MEMORY];
+    sendMessage({ command: "saveDialogMemory", dialogKey: REBASE_CHILDREN_MEMORY, values: null });
+  }
 }
 
 /**
@@ -9093,6 +9404,7 @@ function bindRebasePickHandlers() {
  * untouched path stays the caller's *existing* message, field for field.
  */
 function sendRebasePick(repo: string, command: RebasePickCommand, sendUnchanged: () => void) {
+  saveRebaseChildrenMemory();
   switch (command.kind) {
     case "none":
       showErrorDialog(l10n.dialogRebasePickNothingChecked, null, null);
@@ -9117,6 +9429,17 @@ function sendRebasePick(repo: string, command: RebasePickCommand, sendUnchanged:
         upstream: command.upstream,
         tip: command.tip,
         todo: command.todo
+      });
+      break;
+    case "withChildren":
+      sendMessage({
+        command: "rebaseWithChildren",
+        repo,
+        newBase: command.newBase,
+        upstream: command.upstream,
+        tip: command.tip,
+        picks: command.picks,
+        children: command.children
       });
       break;
   }
@@ -10000,8 +10323,9 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
       showRedundancyCommitDetails(msg.commitHash, msg.commitDetails);
       break;
     case "rebaseChildren":
-      // Nothing asks yet: the rebase dialogs' child-branch list (#706) will,
-      // and will match the answer to its dialog by `token`.
+      // The rebase dialogs' 「一併搬動子分支」 (#706), matched to the dialog
+      // that asked by `token`.
+      showRebaseChildren(msg);
       break;
     case "predictConflicts": {
       const elem = document.getElementById("conflictPrediction");

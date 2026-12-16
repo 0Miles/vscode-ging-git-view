@@ -359,6 +359,16 @@ export function getWebviewLocalizedStrings(t: Translate) {
     dialogRebaseOntoDetached: t("dialog.rebaseOnto.detached"),
     dialogRebaseOntoTipMoved: t("dialog.rebaseOnto.tipMoved"),
     dialogRebasePickNothingChecked: t("dialog.rebase.pickNothingChecked"),
+    dialogRebaseChildrenMove: t("dialog.rebase.children.move"),
+    dialogRebaseChildrenUnsupported: t("dialog.rebase.children.unsupported"),
+    dialogRebaseChildrenOwnCommits: t("dialog.rebase.children.ownCommits"),
+    dialogRebaseChildrenSkippedCheckedOutElsewhere: t(
+      "dialog.rebase.children.skipped.checkedOutElsewhere"
+    ),
+    dialogRebaseChildrenSkippedSquashedMergeSide: t(
+      "dialog.rebase.children.skipped.squashedMergeSide"
+    ),
+    dialogRebaseChildrenSkippedContainsMerge: t("dialog.rebase.children.skipped.containsMerge"),
     dialogDropConfirm: t("dialog.drop.confirm"),
     dialogResetFileConfirm: t("dialog.resetFile.confirm"),
     dialogCancel: t("dialog.cancel"),

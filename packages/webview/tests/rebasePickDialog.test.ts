@@ -18,6 +18,11 @@ import {
   setupHtml
 } from "./setup";
 
+/** A message that runs a rebase. The dialogs also send the read-only
+ *  `rebaseChildren` query as they open (#706); asking is not running. */
+const isRebaseRun = (m: { command: string }) =>
+  m.command.startsWith("rebase") && m.command !== "rebaseChildren";
+
 // The rebase dialog's checklist: the commits the rebase would replay, each
 // tickable. The list is the whole of what the user is told will move, so what
 // this suite pins is the map from ticks to git command — above all the
@@ -176,6 +181,32 @@ describe("the rebase dialog's replay checklist", () => {
       });
     });
 
+    it("sends the command it always sent when the rebase has 子分支 left unmoved", () => {
+      openMenu("target");
+      clickItem(REBASE_ON);
+      // The backend answers that a branch grows from `w1` (#701, #706). The
+      // dialog now offers to move it along, and nobody ticked that.
+      const query = mock.sentMessages.find((m) => m.command === "rebaseChildren")!;
+      receive({
+        command: "rebaseChildren",
+        upstream: query.upstream,
+        tip: query.tip,
+        token: query.token,
+        result: {
+          supported: true,
+          children: [{ name: "child", tip: "c1", forkPoint: "w1", ownCommits: 1, parent: null }],
+          skipped: []
+        }
+      });
+      expect(document.getElementById("rebaseChildrenMove")).not.toBeNull();
+      expect(printedCommand()).toBe("git rebase target");
+      clickId("dialogAction");
+
+      expect(mock.sentMessages.filter(isRebaseRun)).toEqual([
+        { command: "rebaseOn", repo: DEFAULT_REPO, obj: "target" }
+      ]);
+    });
+
     it("moves the lower bound forward when only the oldest commits are dropped", () => {
       openMenu("target");
       clickItem(REBASE_ON);
@@ -220,10 +251,9 @@ describe("the rebase dialog's replay checklist", () => {
       untick("w2");
       clickId("dialogAction");
 
-      expect(
-        mock.sentMessages.filter((m) => m.command.startsWith("rebase")),
-        "a rebase was sent for an empty list"
-      ).toEqual([]);
+      expect(mock.sentMessages.filter(isRebaseRun), "a rebase was sent for an empty list").toEqual(
+        []
+      );
       expect(dialogText()).toContain(L.dialogRebasePickNothingChecked);
     });
   });
@@ -243,7 +273,7 @@ describe("the rebase dialog's replay checklist", () => {
       expect(printedCommand()).toBe("git rebase --interactive --onto target base topic");
 
       clickId("dialogAction");
-      expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+      expect(mock.sentMessages.filter(isRebaseRun)).toEqual([
         {
           command: "rebaseInteractive",
           repo: DEFAULT_REPO,
@@ -264,7 +294,7 @@ describe("the rebase dialog's replay checklist", () => {
       expect(tickedHashes()).toEqual(["w2", "keep", "base"]);
 
       clickId("dialogAction");
-      expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+      expect(mock.sentMessages.filter(isRebaseRun)).toEqual([
         {
           command: "rebaseInteractive",
           repo: DEFAULT_REPO,
@@ -284,7 +314,7 @@ describe("the rebase dialog's replay checklist", () => {
       expect(tickedHashes()).toEqual(["w2", "w1"]);
       expect(printedCommand()).toBe("git rebase --onto target keep topic");
       clickId("dialogAction");
-      expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+      expect(mock.sentMessages.filter(isRebaseRun)).toEqual([
         {
           command: "rebaseOnto",
           repo: DEFAULT_REPO,
@@ -306,7 +336,7 @@ describe("the rebase dialog's replay checklist", () => {
       expect(tickedHashes()).toEqual(["w2", "w1", "keep"]);
       expect(printedCommand()).toBe("git rebase --onto target base topic");
       clickId("dialogAction");
-      expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+      expect(mock.sentMessages.filter(isRebaseRun)).toEqual([
         {
           command: "rebaseOnto",
           repo: DEFAULT_REPO,
@@ -543,7 +573,7 @@ describe("the rebase dialog's replay checklist", () => {
     mock.clearMessages();
     clickId("dialogAction");
 
-    expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([]);
+    expect(mock.sentMessages.filter(isRebaseRun)).toEqual([]);
     expect(dialogText()).toContain(L.dialogHeadMoved.replace("{0}", "topic"));
   });
 });

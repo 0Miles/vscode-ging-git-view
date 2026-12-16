@@ -17,6 +17,11 @@ import {
   setupHtml
 } from "./setup";
 
+/** A message that runs a rebase. The dialogs also send the read-only
+ *  `rebaseChildren` query as they open (#706); asking is not running. */
+const isRebaseRun = (m: { command: string }) =>
+  m.command.startsWith("rebase") && m.command !== "rebaseChildren";
+
 // `rebase --onto` from the graph, end to end. There is no separate menu entry
 // for it (#173): while the commit selection bounds a range, the rebase entry
 // the commit and ref menus already carry changes label and moves the selection
@@ -611,7 +616,7 @@ describe("the rebase entry falling back to the plain rebase", () => {
     expect(rebaseEntryCount(entries), hash).toBe(1);
     clickItem(REBASE_ON);
     clickId("dialogAction");
-    expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+    expect(mock.sentMessages.filter(isRebaseRun)).toEqual([
       { command: "rebaseOn", repo: DEFAULT_REPO, obj: hash }
     ]);
     mock.clearMessages();
@@ -624,7 +629,7 @@ describe("the rebase entry falling back to the plain rebase", () => {
     expect(rebaseEntryCount(entries), name).toBe(1);
     clickItem(REBASE_ON_BRANCH);
     clickId("dialogAction");
-    expect(mock.sentMessages.filter((m) => m.command.startsWith("rebase"))).toEqual([
+    expect(mock.sentMessages.filter(isRebaseRun)).toEqual([
       { command: "rebaseOn", repo: DEFAULT_REPO, obj: name }
     ]);
     mock.clearMessages();
