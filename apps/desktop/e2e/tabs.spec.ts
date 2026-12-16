@@ -278,7 +278,15 @@ test("a Tab whose folder is deleted while it is open stops watching it, says so 
   const page = await focusedTabPage(electronApp, 2);
   await firstGraphDrawn(page, deleted.commits.length);
 
-  rmSync(deleted.path, { recursive: true, force: true });
+  // Deleted until it is gone, as a user deleting it in Explorer tries again:
+  // the page goes on asking after its first graph, and on Windows a folder
+  // that a running git holds open (its working directory) cannot be removed —
+  // `EBUSY` on the last `rmdir` — until that git ends (#709; as
+  // packages/core/tests/helpers.ts's `rmrf`).
+  await expect(() => rmSync(deleted.path, { recursive: true, force: true })).toPass({
+    intervals: [100, 250, 500, 1_000],
+    timeout: 15_000
+  });
   const stopped = `Stopped watching ${deletedSpelled}: the folder is not there any more`;
   const log = () => readFileSync(path.join(scratch, "userData", "logs", "main.log"), "utf8");
   await expect.poll(log).toContain(stopped);
