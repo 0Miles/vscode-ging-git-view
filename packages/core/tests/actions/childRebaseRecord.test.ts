@@ -5,6 +5,7 @@ import { simpleGit } from "simple-git";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { abortOperation, continueOperation } from "@ging/core/backend/actions/operation";
+import { rebaseOn } from "@ging/core/backend/actions/rebase";
 import {
   beginChildRebase,
   type ChildRebaseStart,
@@ -142,5 +143,62 @@ describe("the child branches a rebase GING finished moved (real git)", () => {
     resolve(repo);
 
     expect(await continueOperation(g, records)).toEqual([]);
+  });
+
+  // Review F1: the same branch rebased again from the same commit, by a
+  // plain rebase, is not the recorded one, though git's ORIG_HEAD after it
+  // says the same.
+  it("are not named for a plain rebase of the same commit after the recorded one was aborted from a terminal", async () => {
+    const { repo, todo, start, git: g, records } = setUp();
+    await beginChildRebase(g, start, records);
+    startChildRebase(repo, todo);
+    git(["rebase", "--abort"], repo);
+    // feature-b moves on its own, so a stale record would call it moved.
+    git(["checkout", "-q", "feature-b"], repo);
+    fs.writeFileSync(path.join(repo, "b2.txt"), "b2");
+    git(["add", "."], repo);
+    git(["commit", "-qm", "B3"], repo);
+    git(["checkout", "-q", "feature-a"], repo);
+
+    await expect(rebaseOn(g, { obj: "main" })).rejects.toThrow();
+    resolve(repo);
+
+    expect(await continueOperation(g, records)).toEqual([]);
+  });
+
+  // Review F2: a second child rebase git refuses, a rebase being paused
+  // already, leaves the paused one's record as it was.
+  it("are still named for the paused rebase after git refused another one", async () => {
+    const { repo, todo, start, git: g, records } = setUp();
+    await beginChildRebase(g, start, records);
+    startChildRebase(repo, todo); // stops on A2
+
+    await expect(
+      runChildRebase(
+        g,
+        { tip: "feature-a", children: [{ name: "side", expectedTip: rev(repo, "side") }] },
+        async () => {
+          await g.raw(["rebase", "main"]);
+        },
+        records
+      )
+    ).rejects.toThrow();
+    resolveAndContinue(repo); // past A2, on to B2
+    resolve(repo);
+
+    expect(await continueOperation(g, records)).toEqual(["feature-b"]);
+  });
+
+  // Review F3: a reset during the pause rewrites ORIG_HEAD; the rebase is
+  // still the recorded one.
+  it("are named after a reset during the pause", async () => {
+    const { repo, todo, start, git: g, records } = setUp();
+    await beginChildRebase(g, start, records);
+    startChildRebase(repo, todo);
+    resolveAndContinue(repo); // on to B2
+    git(["reset", "--hard", "HEAD"], repo);
+    resolve(repo);
+
+    expect(await continueOperation(g, records)).toEqual(["feature-b"]);
   });
 });

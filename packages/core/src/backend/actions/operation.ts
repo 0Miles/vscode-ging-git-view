@@ -4,6 +4,7 @@ import { resolveFiles } from "@ging/core/backend/actions/workingTree";
 import {
   type ChildRebaseRecords,
   childRebaseRecords,
+  claimChildRebase,
   forgetChildRebase,
   settleChildRebase
 } from "@ging/core/backend/childRebaseRecord";
@@ -32,8 +33,11 @@ export async function continueOperation(
   if (conflictedFiles.length > 0) {
     throw new Error(`Resolve the remaining conflicts first: ${conflictedFiles.join(", ")}`);
   }
+  // Matched to GING's record while the rebase is still paused: what git
+  // leaves once it ends cannot tell one rebase from another.
+  const recorded = operation === "rebase" && (await claimChildRebase(git, records));
   await git.raw([operationCommand(operation), "--continue"]);
-  return operation === "rebase" ? settleChildRebase(git, records) : [];
+  return recorded ? settleChildRebase(git, records) : [];
 }
 
 /** Abort the in-progress operation, restoring the pre-operation state. No-op if

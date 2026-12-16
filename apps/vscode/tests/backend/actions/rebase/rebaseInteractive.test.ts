@@ -12,6 +12,7 @@ import {
   rebaseWithChildren,
   type RebaseTodoStager
 } from "@ging/core/backend/actions/rebase";
+import { resetUncommittedChanges } from "@ging/core/backend/actions/workingTree";
 import { gitClientFactory } from "@ging/core/backend/gitClient";
 import { operationState } from "@ging/core/backend/queries/operationState";
 import { rebaseChildren } from "@ging/core/backend/queries/rebaseChildren";
@@ -417,6 +418,28 @@ describe("rebaseWithChildren", () => {
 
     expect(await continueOperation(client())).toEqual(["feat-b", "feat-d"]);
     expect(rebaseInProgress()).toBe(false);
+  });
+
+  // Review F2: a second move git refuses while one is paused leaves the
+  // paused one's record alone, so its Continue still names its children.
+  it("still names the paused move's children after git refused a second one", async () => {
+    await expect(move("main", ["feat-b", "feat-d"])).rejects.toThrow();
+    await expect(move("quiet", ["feat-d"])).rejects.toThrow();
+    fs.writeFileSync(path.join(repo, "shared.txt"), "resolved\n");
+    git(["add", "shared.txt"], repo);
+
+    expect(await continueOperation(client())).toEqual(["feat-b", "feat-d"]);
+  });
+
+  // Review F3: GING's Reset Uncommitted Changes during the pause rewrites
+  // ORIG_HEAD; the Continue still names the children.
+  it("names the children after Reset Uncommitted Changes during the pause", async () => {
+    await expect(move("main", ["feat-b", "feat-d"])).rejects.toThrow();
+    await resetUncommittedChanges(client());
+    fs.writeFileSync(path.join(repo, "shared.txt"), "resolved\n");
+    git(["add", "shared.txt"], repo);
+
+    expect(await continueOperation(client())).toEqual(["feat-b", "feat-d"]);
   });
 
   it("says which child it stopped in, and how many branches are left, on a child's conflict", async () => {

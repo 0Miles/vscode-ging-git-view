@@ -22,11 +22,13 @@ type Recorded = { origHead: string; children: readonly ChildRebaseChild[] };
  * panel — can say which branches it moved.
  *
  * Kept in memory only, on purpose: after a reload there is no record, and a
- * rebase finished from a terminal never asks for it; either way nothing is
- * said, and nothing fails. A record outliving its rebase that way is dropped
- * the next time GING finishes a rebase there: that one is told apart by the
- * commit it started from, which git keeps as `orig-head` while it runs and as
- * `ORIG_HEAD` after.
+ * rebase finished or aborted from a terminal never asks for it; either way
+ * nothing is said, and nothing fails. A record that outlived its rebase that
+ * way is told apart from the rebase a Continue goes on with while that one is
+ * still paused, by what git keeps of it in `rebase-merge/`: the commit it
+ * started from (`orig-head`) and the branches its todo moves (`update-refs`).
+ * Nothing read after the rebase ends is trusted: `ORIG_HEAD` is rewritten by
+ * any reset meanwhile.
  */
 export class ChildRebaseRecords {
   private readonly byGitDir = new Map<string, Recorded>();
@@ -55,17 +57,35 @@ function readGitFile(gitDir: string, ...name: string[]): string | null {
   }
 }
 
-/** Note that a rebase of `start.tip` moving `start.children` along is about
- *  to start. Throws when `tip` names no commit, as the rebase would. */
+/** Whether the rebase paused in `gitDir` is the one `recorded` notes: it
+ *  started from the same commit, and its todo moves every recorded child. A
+ *  plain rebase of the same branch keeps no `update-refs` at all. */
+function isPausedRebase(gitDir: string, recorded: Recorded): boolean {
+  if (readGitFile(gitDir, "rebase-merge", "orig-head") !== recorded.origHead) return false;
+  const updateRefs = readGitFile(gitDir, "rebase-merge", "update-refs");
+  if (updateRefs === null) return false;
+  // Three lines a ref: its name, then where it was and where it goes.
+  const refs = new Set(updateRefs.split(/\r?\n/));
+  return recorded.children.every((child) => refs.has(`refs/heads/${child.name}`));
+}
+
+/**
+ * Note that a rebase of `start.tip` moving `start.children` along is about
+ * to start, and say whether it was noted. It is not while an operation is
+ * already in progress there: git will refuse to start this one, and the
+ * record of the one paused stays as it is. Throws when `tip` names no
+ * commit, as the rebase would.
+ */
 export async function beginChildRebase(
   git: SimpleGit,
   start: ChildRebaseStart,
   records: ChildRebaseRecords = childRebaseRecords
-): Promise<void> {
+): Promise<boolean> {
   const gitDir = await absoluteGitDir(git);
-  if (gitDir === null) return;
+  if (gitDir === null || (await detectOperation(git)) !== null) return false;
   const origHead = (await git.raw(["rev-parse", "--verify", `${start.tip}^{commit}`])).trim();
   records.set(gitDir, { origHead, children: [...start.children] });
+  return true;
 }
 
 /** Drop the repository's record: its rebase was aborted. */
@@ -78,10 +98,29 @@ export async function forgetChildRebase(
 }
 
 /**
- * After one of GING's actions ran a rebase on: the child branches it moved,
- * once it has finished. None while it is still paused — the record is kept
- * for the Continue that finishes it, unless the rebase paused there is
- * another one — and none without a record.
+ * Before a Continue of the rebase paused in the repository: whether it is the
+ * one GING recorded, so that {@link settleChildRebase} may name its children
+ * once it ends. A record of any other rebase is dropped here: that one ended
+ * where GING did not see it.
+ */
+export async function claimChildRebase(
+  git: SimpleGit,
+  records: ChildRebaseRecords = childRebaseRecords
+): Promise<boolean> {
+  const gitDir = await absoluteGitDir(git);
+  if (gitDir === null) return false;
+  const recorded = records.get(gitDir);
+  if (recorded === undefined) return false;
+  if (isPausedRebase(gitDir, recorded)) return true;
+  records.delete(gitDir);
+  return false;
+}
+
+/**
+ * After one of GING's actions ran the recorded rebase on — the one that
+ * started it, or a Continue that {@link claimChildRebase} matched to it — the
+ * child branches it moved, once it has finished. None while it is still
+ * paused: the record is kept for the Continue that finishes it.
  *
  * A branch counts as moved when it now points somewhere other than where it
  * did when the rebase started. One git could not move (deleted, or moved by
@@ -96,14 +135,8 @@ export async function settleChildRebase(
   if (gitDir === null) return [];
   const recorded = records.get(gitDir);
   if (recorded === undefined) return [];
-  if ((await detectOperation(git)) === "rebase") {
-    if (readGitFile(gitDir, "rebase-merge", "orig-head") !== recorded.origHead) {
-      records.delete(gitDir);
-    }
-    return [];
-  }
+  if ((await detectOperation(git)) === "rebase") return [];
   records.delete(gitDir);
-  if (readGitFile(gitDir, "ORIG_HEAD") !== recorded.origHead) return [];
   if (recorded.children.length === 0) return [];
   const tips = new Map<string, string>();
   const listed = await git.raw([
@@ -128,7 +161,8 @@ export async function settleChildRebase(
  * starts, and answer the children it moved when it finished at once. When it
  * stops on a conflict the record stays for the Continue that finishes it, and
  * the conflict goes on to the caller; when it fails without starting, the
- * record goes too.
+ * record goes too. With an operation already in progress nothing is recorded
+ * (git refuses the rebase), so the paused one's record is left alone.
  */
 export async function runChildRebase(
   git: SimpleGit,
@@ -136,7 +170,10 @@ export async function runChildRebase(
   rebase: () => Promise<void>,
   records: ChildRebaseRecords = childRebaseRecords
 ): Promise<string[]> {
-  await beginChildRebase(git, start, records);
+  if (!(await beginChildRebase(git, start, records))) {
+    await rebase();
+    return [];
+  }
   try {
     await rebase();
   } catch (e: unknown) {
