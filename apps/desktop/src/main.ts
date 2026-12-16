@@ -957,7 +957,12 @@ if (cliArgs !== null) {
     shared = host;
     // Made here, not run: it first looks a minute after the window is there.
     updates = createUpdateController({
-      kind: updateKind({ platform: process.platform, packaged: app.isPackaged, env: process.env }),
+      kind: updateKind({
+        platform: process.platform,
+        packaged: app.isPackaged,
+        env: process.env,
+        execPath: process.execPath
+      }),
       // Loaded only for a copy that updates itself, at its first check: a
       // helper start (ADR-0039) or another copy never loads it.
       createUpdater: async (kind) => {

@@ -14,6 +14,8 @@
  *   found, or why it failed; GING's own checks only write the log. Every
  *   check, what it found, the download and the install are in the main log. */
 
+import path from "node:path";
+
 import type { HostLogger, L10n } from "@ging/core/host/ports";
 
 import type { NativeDialogs } from "./ports/prompts";
@@ -38,19 +40,37 @@ export type UpdateWhere = {
   /** `app.isPackaged`. */
   packaged: boolean;
   env: Readonly<Record<string, string | undefined>>;
+  /** `process.execPath`: the executable this process runs. */
+  execPath: string;
 };
+
+/** Whether `file` is inside the folder `dir`, as POSIX paths: Linux's. */
+function isInside(file: string, dir: string): boolean {
+  const relative = path.posix.relative(dir, file);
+  return relative !== "" && !relative.startsWith("..") && !path.posix.isAbsolute(relative);
+}
 
 /**
  * The updater this copy uses, or `null` for none. Windows' packaged app is
  * the NSIS installer's: no other Windows target is built. On Linux only the
- * AppImage, whose runtime sets APPIMAGE to the image's path, replaces
- * itself; the .deb needs root to install, so it is left to the user.
+ * AppImage replaces itself; the .deb needs root to install, so it is left to
+ * the user.
+ *
+ * An AppImage's runtime mounts the image, sets APPDIR to the mount and
+ * APPIMAGE to the image's file, and runs the executable from the mount. Both
+ * variables are inherited by whatever that app starts, so a .deb GING
+ * started from a terminal inside another AppImage app has them too, naming
+ * that app's image, which electron-updater's AppImageUpdater would delete and
+ * replace with GING's (#711 F1). So this copy is an AppImage only when its
+ * own executable is inside APPDIR.
  */
-export function updateKind({ platform, packaged, env }: UpdateWhere): UpdateKind | null {
+export function updateKind({ platform, packaged, env, execPath }: UpdateWhere): UpdateKind | null {
   if (!packaged) return null;
   if (platform === "win32") return "nsis";
-  if (platform === "linux" && (env.APPIMAGE ?? "") !== "") return "appImage";
-  return null;
+  if (platform !== "linux") return null;
+  const image = env.APPIMAGE ?? "";
+  const mount = env.APPDIR ?? "";
+  return image !== "" && mount !== "" && isInside(execPath, mount) ? "appImage" : null;
 }
 
 /** electron-updater's logger. */

@@ -100,20 +100,49 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("which copies of GING update themselves", () => {
+  // Where each copy's executable is: the AppImage runtime mounts the image at
+  // APPDIR and runs the executable from there; the .deb's is in /opt/GING.
+  const OWN_MOUNT = { APPIMAGE: "/home/a/GING.AppImage", APPDIR: "/tmp/.mount_GINGab12" };
+  const IN_OWN_MOUNT = "/tmp/.mount_GINGab12/ging";
+  const DEB = "/opt/GING/ging";
   it.each([
     // The NSIS installer is the only Windows target built.
-    ["win32", true, {}, "nsis"],
-    // An AppImage's runtime sets APPIMAGE to the image's path.
-    ["linux", true, { APPIMAGE: "/home/a/GING.AppImage" }, "appImage"],
+    ["win32", true, {}, "C:\\Users\\a\\AppData\\Local\\Programs\\GING\\GING.exe", "nsis"],
+    // An AppImage's runtime sets APPIMAGE to the image's path and APPDIR to
+    // where it mounted it, which the executable runs from.
+    ["linux", true, OWN_MOUNT, IN_OWN_MOUNT, "appImage"],
     // The .deb: no APPIMAGE.
-    ["linux", true, {}, null],
-    ["darwin", true, {}, null],
-    ["win32", false, {}, null],
-    ["linux", false, { APPIMAGE: "/home/a/GING.AppImage" }, null],
-    ["darwin", false, {}, null]
-  ] as const)("%s, packaged %s, env %j: %s", (platform, packaged, env, kind) => {
-    expect(updateKind({ platform, packaged, env })).toBe(kind);
-  });
+    ["linux", true, {}, DEB, null],
+    // The .deb started from a shell inside another AppImage app (`ging` keeps
+    // the terminal's environment, cliShim.ts): that app's APPIMAGE and APPDIR
+    // are inherited. Updating would replace the other app's image (#711 F1).
+    [
+      "linux",
+      true,
+      { APPIMAGE: "/home/u/Cursor-1.7.52.AppImage", APPDIR: "/tmp/.mount_Cursor" },
+      DEB,
+      null
+    ],
+    // An APPIMAGE with no APPDIR to say the executable is the image's.
+    ["linux", true, { APPIMAGE: "/home/a/GING.AppImage" }, IN_OWN_MOUNT, null],
+    // APPDIR naming a folder whose name only begins like the executable's.
+    [
+      "linux",
+      true,
+      { APPIMAGE: "/home/u/Other.AppImage", APPDIR: "/tmp/.mount_GING" },
+      IN_OWN_MOUNT,
+      null
+    ],
+    ["darwin", true, {}, "/Applications/GING.app/Contents/MacOS/GING", null],
+    ["win32", false, {}, "C:\\dev\\electron.exe", null],
+    ["linux", false, OWN_MOUNT, IN_OWN_MOUNT, null],
+    ["darwin", false, {}, "/dev/Electron", null]
+  ] as const)(
+    "%s, packaged %s, env %j, executable %s: %s",
+    (platform, packaged, env, execPath, kind) => {
+      expect(updateKind({ platform, packaged, env, execPath })).toBe(kind);
+    }
+  );
 
   it("makes no updater and so goes on no network where it does not, whatever the time", async () => {
     const updater = fakeUpdater(upToDate);
