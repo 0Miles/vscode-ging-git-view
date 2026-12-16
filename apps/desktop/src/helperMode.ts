@@ -96,6 +96,7 @@ export type MainProcessApp = {
   requestSingleInstanceLock(additionalData: LaunchCommandLine): boolean;
   disableHardwareAcceleration(): void;
   readonly dock?: { hide(): void } | undefined;
+  whenReady(): Promise<void>;
   exit(code: number): void;
 };
 
@@ -108,6 +109,13 @@ export type MainProcessApp = {
  * A helper start takes no lock (it is not the app, and must not be handed to
  * the running one as a launch), shows no Dock icon on macOS and starts no GPU
  * process: it draws nothing.
+ *
+ * The helper runs once the app is ready, as everything else of the app's
+ * does. Before that Electron's main loop is not running: what the helper
+ * left in flight (the askpass's request to GING) would wait on Chromium's
+ * start-up, and an exit then is the C runtime's exit() under Chromium's
+ * threads, not Electron's shutdown. The installed app on Windows died that
+ * way, 0x80000003 with nothing written (ADR-0039).
  */
 export function startMainProcess(options: {
   app: MainProcessApp;
@@ -126,10 +134,11 @@ export function startMainProcess(options: {
   if (call === null) return app.requestSingleInstanceLock(commandLine) ? "first" : "later";
   app.dock?.hide();
   app.disableHardwareAcceleration();
-  // Exits once its output is out: on Windows a pipe's writes are
-  // asynchronous, and exiting at once loses the askpass's line on stderr
-  // saying why it gave up (#529).
-  void run(call)
+  // Exits once its output is out, so the askpass's line on stderr saying
+  // why it gave up (#529) is not lost to an exit ahead of a pipe's write.
+  void app
+    .whenReady()
+    .then(() => run(call))
     .catch(() => 1)
     .then((code) => flushOutput().then(() => app.exit(code)));
   return "helper";
