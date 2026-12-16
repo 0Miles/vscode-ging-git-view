@@ -5,6 +5,7 @@ import type { GitCommitNode } from "@ging/shared/backend/types";
 import {
   contextMenuEntries,
   createVscodeMock,
+  DEFAULT_REPO,
   graphRow,
   hideMenu,
   makeViewState,
@@ -44,9 +45,11 @@ const commits: GitCommitNode[] = [
   }
 ];
 
+let mock: ReturnType<typeof createVscodeMock>;
+
 beforeAll(async () => {
   vi.resetModules();
-  createVscodeMock();
+  mock = createVscodeMock();
   setupHtml(makeViewState());
   await import("@ging/webview/main");
   receive({ command: "loadRemotes", remotes: ["origin"], pushDefault: null } as never);
@@ -159,9 +162,39 @@ describe("the graph's branch and commit menus in the VS Code entry (#513)", () =
         checkoutInNewWorktree: "Checkout in New Worktree…",
         checkoutInNewWorktreeHead: "head",
         checkoutInNewWorktreeElsewhere: "elsewhere",
-        createWorktreeFromCommit: "Create Worktree from This Commit…"
+        createWorktreeFromCommit: "Create Worktree from This Commit…",
+        openInMergeEditor: "Open in Merge Editor",
+        openInMergeTool: "Open in Merge Tool"
       }
     } as never);
     expectUnchanged();
+  });
+});
+
+// The conflict banner's files (#411): the desktop entry adds a menu of the
+// ways to open one (conflictBannerMenu.test.ts); the VS Code entry adds none,
+// and a file's name opens VS Code's merge editor as it always did.
+describe("the conflict banner's files in the VS Code entry (#411)", () => {
+  it("have no menu, a desktop side view's state or not, and open VS Code's merge editor", () => {
+    receive({ command: "operationState", operation: "merge", conflictedFiles: ["src/a.txt"] });
+    receive({
+      command: "sideViewState",
+      repo: "/repo",
+      worktreesShown: true,
+      strings: { openInMergeEditor: "Open in Merge Editor", openInMergeTool: "Open in Merge Tool" }
+    } as never);
+    const file = document.querySelector<HTMLElement>("#conflictBanner .conflictFile")!;
+    expect(file.textContent).toBe("src/a.txt");
+    mock.clearMessages();
+
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    file.dispatchEvent(event);
+    expect(document.querySelector("#contextMenu.active")).toBeNull();
+    expect(mock.sentMessages).toEqual([]);
+
+    file.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(mock.sentMessages).toEqual([
+      { command: "openMergeEditor", repo: DEFAULT_REPO, filePath: "src/a.txt" }
+    ]);
   });
 });

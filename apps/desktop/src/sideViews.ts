@@ -356,6 +356,8 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       checkoutInNewWorktreeHead: t("desktop.sideView.checkoutInNewWorktree.head"),
       checkoutInNewWorktreeElsewhere: t("desktop.sideView.checkoutInNewWorktree.elsewhere"),
       createWorktreeFromCommit: t("desktop.graph.createWorktreeFromCommit"),
+      openInMergeEditor: t("desktop.conflict.openInMergeEditor"),
+      openInMergeTool: t("desktop.conflict.openInMergeTool"),
       lockWorktree: t("desktop.sideView.lockWorktree"),
       unlockWorktree: t("desktop.sideView.unlockWorktree"),
       mainWorktreeNotLocked: t("desktop.worktree.mainNotLocked"),

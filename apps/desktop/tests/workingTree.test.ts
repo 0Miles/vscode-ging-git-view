@@ -53,7 +53,9 @@ describe("workingTreeStrings", () => {
     );
     for (const locale of ["zh-tw", "zh-cn"]) {
       const translated = workingTreeStrings(createDesktopL10n(locale), "linux");
-      expect(translated.openMergeTool, locale).not.toBe(strings.openMergeTool);
+      expect(translated.openConflict, locale).not.toBe(strings.openConflict);
+      expect(translated.openInMergeEditor, locale).not.toBe(strings.openInMergeEditor);
+      expect(translated.openInMergeTool, locale).not.toBe(strings.openInMergeTool);
       expect(translated.inProgress, locale).toContain("{0}");
     }
   });

@@ -2,8 +2,8 @@
  * (ADR-0031's layout), listing what is staged, what is not and what is in
  * conflict, staging and unstaging whole files, and committing what is staged
  * or amending the last commit, signed off or not (#407); in a conflict
- * (#410), handing a file to the user's merge tool, marking it resolved, and
- * continuing or aborting the operation in progress. Every change is the
+ * (#410), opening a file in the merge tool or the merge editor (#411),
+ * marking it resolved, and continuing or aborting the operation in progress. Every change is the
  * host's to make; the panel only asks, and draws the status each answer
  * brings back. */
 
@@ -15,6 +15,7 @@ import type {
   WorkingTreeStatus
 } from "@ging/shared/backend/types";
 import { childRebaseProgressText } from "@ging/webview/childRebaseProgress";
+import { conflictOpenItems } from "@ging/webview/desktop/conflictOpen/conflictMenu";
 import { postToHost } from "@ging/webview/desktop/postToHost";
 import { escapeHtml } from "@ging/webview/utils/html";
 import { svgIcons } from "@ging/webview/utils/icons";
@@ -181,6 +182,14 @@ export type WorkingTreePanelOptions = {
    * nothing that needs asking is done, and why is said instead.
    */
   confirm?: (html: string, actionName: string, confirmed: () => void) => void;
+  /**
+   * Raise the page's context menu of `items` on `source` (#411): a
+   * conflicted file's, of the two ways to open it by name — its button opens
+   * it the host's default way. The desktop entry gives the graph's
+   * (`GraphInPage.showContextMenu`). Without it, a conflicted file has no
+   * menu.
+   */
+  contextMenu?: (event: Event, items: ContextMenuElement[], source: HTMLElement) => void;
 };
 
 /** A tick box under the message, `action` naming it. */
@@ -316,9 +325,10 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
   const iconButton = (action: string, label: string, text: string, off: boolean) =>
     `<button class="wtIconButton" type="button" data-action="${action}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"${off ? ' aria-disabled="true"' : ""}>${text}</button>`;
 
-  /** The rows of `area`, each with its button — a conflict with two: its
-   *  merge tool, and marking it resolved — and a submodule with none; at most
-   *  `MAX_ROWS`, the rest counted. */
+  /** The rows of `area`, each with its button — a conflict with two: opening
+   *  it the default way, and marking it resolved — and a submodule with none;
+   *  at most `MAX_ROWS`, the rest counted. A conflict with a menu takes the
+   *  keyboard, for the menu's key. */
   const fileRows = (files: WorkingTreeFile[], area: Area, s: WorkingTreeStrings) =>
     files
       .slice(0, MAX_ROWS)
@@ -333,12 +343,13 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
               ? iconButton("unstage", s.unstage, "&minus;", busy)
               : area === "unstaged"
                 ? iconButton("stage", s.stage, "+", busy)
-                : iconButton("mergeTool", s.openMergeTool, svgIcons.gitMerge, busy) +
+                : iconButton("openConflict", s.openConflict, svgIcons.gitMerge, busy) +
                   iconButton("resolve", s.markResolved, svgIcons.check, busy);
         const where = file.oldPath === undefined ? file.path : `${file.oldPath} → ${file.path}`;
         const tooltip = file.submodule === true ? `${where}\n${s.submodule}` : where;
         const opens = opensDiff(file, area);
-        return `<div class="wtFile${file.submodule === true ? " submodule" : ""}${opens ? " opensDiff" : ""}" role="listitem" data-area="${area}" data-index="${index}" data-path="${escapeHtml(file.path)}" title="${escapeHtml(tooltip)}"${opens ? ' tabindex="0"' : ""}><span class="wtName">${escapeHtml(name)}</span><span class="wtDir">${escapeHtml(dir)}</span>${action}<span class="wtLetter ${file.change}" title="${escapeHtml(s.changes[file.change])}">${LETTERS[file.change]}</span></div>`;
+        const focusable = opens || (area === "conflicted" && options.contextMenu !== undefined);
+        return `<div class="wtFile${file.submodule === true ? " submodule" : ""}${opens ? " opensDiff" : ""}" role="listitem" data-area="${area}" data-index="${index}" data-path="${escapeHtml(file.path)}" title="${escapeHtml(tooltip)}"${focusable ? ' tabindex="0"' : ""}><span class="wtName">${escapeHtml(name)}</span><span class="wtDir">${escapeHtml(dir)}</span>${action}<span class="wtLetter ${file.change}" title="${escapeHtml(s.changes[file.change])}">${LETTERS[file.change]}</span></div>`;
       })
       .join("") +
     (files.length > MAX_ROWS
@@ -579,9 +590,9 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
         case "unstage":
           if (file !== null) sendPaths("workingTreeUnstage", pathsOf(file));
           break;
-        // A conflicted file's (#410).
-        case "mergeTool":
-          if (file !== null) send({ command: "workingTreeMergeTool", path: file.path });
+        // A conflicted file's (#410), opened the host's default way (#411).
+        case "openConflict":
+          if (file !== null) send({ command: "workingTreeOpenConflict", path: file.path });
           break;
         case "resolve":
           if (file !== null) sendPaths("workingTreeResolve", [file.path]);
@@ -597,6 +608,26 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
     }
     const row = target?.closest<HTMLElement>(".wtFile") ?? null;
     if (row !== null) openRow(row);
+  });
+  /** Raise a conflicted file's menu on its `row` (#411): the two ways to
+   *  open it, by name. Not while a request is out, as its buttons are not. */
+  const conflictMenu = (event: Event, row: HTMLElement) => {
+    const file = fileOf(row);
+    if (options.contextMenu === undefined || strings === null || file === null || busy) return;
+    event.preventDefault();
+    event.stopPropagation();
+    options.contextMenu(
+      event,
+      conflictOpenItems(strings, (using) =>
+        send({ command: "workingTreeOpenConflict", path: file.path, using })
+      ),
+      row
+    );
+  };
+  panel.addEventListener("contextmenu", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const row = target?.closest<HTMLElement>('.wtFile[data-area="conflicted"]') ?? null;
+    if (row !== null) conflictMenu(event, row);
   });
   panel.addEventListener("change", (event) => {
     const box = event.target;
@@ -624,8 +655,16 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
       return;
     }
     // A row with the keyboard on it opens as a click does; not on keys
-    // pressed on its buttons, which are theirs.
+    // pressed on its buttons, which are theirs. A conflicted one raises its
+    // menu on the keyboard's menu keys.
     const row = event.target instanceof HTMLElement ? event.target : null;
+    if (
+      (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) &&
+      row?.matches('.wtFile[data-area="conflicted"]') === true
+    ) {
+      conflictMenu(event, row);
+      return;
+    }
     if ((event.key === "Enter" || event.key === " ") && row?.classList.contains("opensDiff")) {
       event.preventDefault();
       openRow(row);

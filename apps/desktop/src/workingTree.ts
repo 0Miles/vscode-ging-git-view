@@ -6,6 +6,7 @@
 import type { ConflictCommands } from "@ging/core/extension/conflictCommands";
 import type { WorkingTreeService } from "@ging/core/extension/workingTreeService";
 import type { L10n } from "@ging/core/host/ports";
+import type { ConflictOpener } from "@ging/webview/desktop/conflictOpen/protocol";
 import type {
   WorkingTreeRequest,
   WorkingTreeShowDiffRequest,
@@ -60,7 +61,11 @@ export function workingTreeStrings(
     amendPushed: t("amendPushed", "{0}"),
     amendPushedConfirm: t("amendPushedConfirm"),
     identityUnknown: t("identityUnknown"),
-    openMergeTool: t("openMergeTool"),
+    // Its button opens a conflicted file the default way (#411); its menu
+    // names both ways, as the graph's banner's menu does.
+    openConflict: t("openConflict"),
+    openInMergeEditor: l10n.t("desktop.conflict.openInMergeEditor"),
+    openInMergeTool: l10n.t("desktop.conflict.openInMergeTool"),
     // The graph's conflict banner's words, for the same buttons.
     markResolved: l10n.t("conflict.markResolved"),
     // Filled in by the panel, which knows the operation.
@@ -82,15 +87,22 @@ export function workingTreeStrings(
   };
 }
 
+/** How the panel's conflicts are worked (#410, #411): a file opened in the
+ *  merge tool or the merge editor (`DesktopOpener.openConflict`), and the
+ *  question before one still holding markers is marked resolved. */
+export type WorkingTreeConflicts = Pick<ConflictCommands, "confirmResolve"> & {
+  openConflict(file: string, using?: ConflictOpener): Promise<void>;
+};
+
 /** Answer one of the panel's requests: the working tree after it, why it
  *  failed, if it did, and the panel's `strings`. A conflict's (#410) go
  *  through `conflicts` first: a file still holding markers is marked resolved
- *  only once the user says so, and the merge tool is started, not waited on —
- *  it is open as long as the user works in it, and its end refreshes the
- *  graph, which reads the panel anew. */
+ *  only once the user says so, and a file is opened, not waited on — the
+ *  merge tool or the merge editor is open as long as the user works in it,
+ *  and what it changes refreshes the graph, which reads the panel anew. */
 export async function answerWorkingTree(
   service: WorkingTreeService,
-  conflicts: Pick<ConflictCommands, "mergeTool" | "confirmResolve">,
+  conflicts: WorkingTreeConflicts,
   strings: WorkingTreeStrings,
   request: Exclude<WorkingTreeRequest, WorkingTreeShowDiffRequest>
 ): Promise<WorkingTreeStatusMessage> {
@@ -109,8 +121,8 @@ export async function answerWorkingTree(
           signOff: request.signOff === true,
           rewritePushed: request.rewritePushed
         });
-      case "workingTreeMergeTool":
-        void conflicts.mergeTool(request.path);
+      case "workingTreeOpenConflict":
+        void conflicts.openConflict(request.path, request.using);
         return service.status();
       case "workingTreeResolve":
         return (await conflicts.confirmResolve(request.paths))

@@ -30,6 +30,8 @@ const isMonaco = (path: string) => path.includes("monaco-editor/");
 // under `src/desktop/`, so the boundary read covers them; named all the same,
 // with what they ask of the host, so the criterion has a check of its own.
 const isGraphWorktreeMenu = (path: string) => path.endsWith("src/desktop/graphWorktreeMenu.ts");
+// And the conflict banner's files' menu (#411), likewise.
+const isConflictMenu = (path: string) => path.endsWith("src/desktop/conflictOpen/conflictMenu.ts");
 
 type Bundle = { text: string; inputs: string[] };
 let bundles: { vscode: Bundle; desktop: Bundle };
@@ -119,6 +121,16 @@ describe("the webview entries' bundles", () => {
     // The control: the same reads find them in the desktop entry's.
     expect(bundles.desktop.inputs.filter(isGraphWorktreeMenu)).toHaveLength(1);
     for (const ask of asks) expect(bundles.desktop.text).toContain(ask);
+  });
+
+  it("leave the conflict banner's menu out of the extension's bundle (#411)", () => {
+    // The module that makes it, and what choosing an item asks of the host.
+    const ask = '"graphOpenConflict"';
+    expect(bundles.vscode.inputs.filter(isConflictMenu)).toEqual([]);
+    expect(bundles.vscode.text).not.toContain(ask);
+    // The control: the same reads find them in the desktop entry's.
+    expect(bundles.desktop.inputs.filter(isConflictMenu)).toHaveLength(1);
+    expect(bundles.desktop.text).toContain(ask);
   });
 
   it("bring no Monaco into the extension's bundle (#404)", () => {
