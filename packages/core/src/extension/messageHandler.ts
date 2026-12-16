@@ -321,12 +321,16 @@ export function registerMessageHandlers(
       stager: deps.sequenceEditor
     })
   );
-  registerAction("rebaseWithChildren", (msg) =>
-    rebaseWithChildren(gitClient.getInstance(), msg, {
-      signCommits: config.signCommits(),
-      stager: deps.sequenceEditor,
-      findChildren: rebaseChildren
-    })
+  registerAction("rebaseWithChildren", async (msg) =>
+    reportMovedChildBranches(
+      prompts,
+      l10n,
+      await rebaseWithChildren(gitClient.getInstance(), msg, {
+        signCommits: config.signCommits(),
+        stager: deps.sequenceEditor,
+        findChildren: rebaseChildren
+      })
+    )
   );
   registerAction("applyStash", (msg) => applyStash(gitClient.getInstance(), msg), stashApplyFacts);
   registerAction("popStash", (msg) => popStash(gitClient.getInstance(), msg), stashApplyFacts);
