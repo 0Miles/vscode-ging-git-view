@@ -1,0 +1,130 @@
+/* The app's helper mode (ADR-0039). The packaged app's RunAsNode fuse is off,
+ * so git's askpass and sequence editor helpers cannot run its executable as
+ * Node: git runs a helper's shell script, which starts the app itself with the
+ * helper's bundled script and git's arguments. Before anything of the app's
+ * own — the single-instance lock, a window, the log, the recent list — the
+ * main process tells such a start from a user's, runs that helper in process
+ * and exits with its exit code. */
+
+import path from "node:path";
+
+import { runAskpass } from "@ging/core/extension/askpass/askpassHelper";
+import type { HelperLaunch } from "@ging/core/extension/helperLaunch";
+import { runSequenceEditor } from "@ging/core/extension/sequenceEditor/sequenceEditorHelper";
+
+import {
+  appArgument,
+  type LaunchCommandLine,
+  type LaunchRuntime,
+  userArguments
+} from "./launchArgs";
+
+/** git's helpers, each by the name of its bundled script in the helper
+ *  folder (esbuild.js): the path the managers hand git, and so the argument
+ *  git's start of the app carries. */
+export const HELPER_SCRIPTS = {
+  askpass: "askpassMain.js",
+  sequenceEditor: "sequenceEditorMain.js"
+} as const;
+
+export type HelperName = keyof typeof HELPER_SCRIPTS;
+
+/** A start of the app that is git running one of its helpers: which, and
+ *  git's arguments to it (the prompt; the todo file). */
+export type HelperCall = { helper: HelperName; args: string[] };
+
+/** The one switch that names a value of its own (launchArgs.ts). */
+const REPO_SWITCH = "--repo";
+
+/**
+ * The helper `commandLine` runs, or null for any other start of the app. The
+ * helper's script is the first of the user's arguments that is no switch —
+ * the Electron switches the app passes its helpers come before it
+ * (`desktopHelperLaunch`) — and it is the helper's own script in
+ * `helperDir`, no other file of that name.
+ */
+export function helperCall(
+  commandLine: LaunchCommandLine,
+  runtime: LaunchRuntime,
+  helperDir: string,
+  platform: NodeJS.Platform = process.platform
+): HelperCall | null {
+  const args = userArguments(commandLine.argv, runtime);
+  const at = args.findIndex((arg) => !arg.startsWith("-"));
+  if (at === -1 || args.slice(0, at).includes(REPO_SWITCH)) return null;
+  const paths = platform === "win32" ? path.win32 : path.posix;
+  const spell = (file: string) => {
+    const resolved = paths.resolve(commandLine.workingDirectory, file);
+    // Windows' file names are the same whatever their case.
+    return platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  const script = spell(args[at]);
+  for (const helper of Object.keys(HELPER_SCRIPTS) as HelperName[]) {
+    if (script === spell(paths.join(helperDir, HELPER_SCRIPTS[helper]))) {
+      return { helper, args: args.slice(at + 1) };
+    }
+  }
+  return null;
+}
+
+/**
+ * How the app's helpers start it again (helperLaunch.ts): as the app, not as
+ * Node; with `--no-sandbox` when it was started with it — the sandbox a helper
+ * start would need is the one this start went without, as under Playwright on
+ * Linux — and, unpackaged, with the app's path ahead of the helper's script.
+ */
+export function desktopHelperLaunch(
+  commandLine: LaunchCommandLine,
+  runtime: LaunchRuntime
+): HelperLaunch {
+  return {
+    kind: "app",
+    switches: commandLine.argv.includes("--no-sandbox") ? ["--no-sandbox"] : [],
+    appPath: appArgument(commandLine, runtime)
+  };
+}
+
+/** Run `call` in this process: its exit code. */
+export function runHelper({ helper, args }: HelperCall, env: NodeJS.ProcessEnv): Promise<number> {
+  return helper === "askpass"
+    ? runAskpass(args, env)
+    : Promise.resolve().then(() => runSequenceEditor(args, env));
+}
+
+/** What of Electron's `app` the start goes through. */
+export type MainProcessApp = {
+  requestSingleInstanceLock(additionalData: LaunchCommandLine): boolean;
+  disableHardwareAcceleration(): void;
+  readonly dock?: { hide(): void } | undefined;
+  exit(code: number): void;
+};
+
+/**
+ * How this process starts: `helper`, git running a helper — run, and the
+ * process exits with its code; `first`, the app, holding the single-instance
+ * lock; `later`, the app already running elsewhere, handed this command line
+ * through the lock. Only `first` goes on to the app's windows.
+ *
+ * A helper start takes no lock (it is not the app, and must not be handed to
+ * the running one as a launch), shows no Dock icon on macOS and starts no GPU
+ * process: it draws nothing.
+ */
+export function startMainProcess(options: {
+  app: MainProcessApp;
+  commandLine: LaunchCommandLine;
+  runtime: LaunchRuntime;
+  helperDir: string;
+  run: (call: HelperCall) => Promise<number>;
+  platform?: NodeJS.Platform;
+}): "helper" | "first" | "later" {
+  const { app, commandLine, runtime, helperDir, run, platform } = options;
+  const call = helperCall(commandLine, runtime, helperDir, platform);
+  if (call === null) return app.requestSingleInstanceLock(commandLine) ? "first" : "later";
+  app.dock?.hide();
+  app.disableHardwareAcceleration();
+  void run(call).then(
+    (code) => app.exit(code),
+    () => app.exit(1)
+  );
+  return "helper";
+}

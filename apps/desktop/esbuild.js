@@ -13,7 +13,10 @@ const esbuild = require("esbuild");
 const webviewCss = require.resolve("@ging/webview/media/main.css");
 // The helpers git runs as GIT_ASKPASS and GIT_SEQUENCE_EDITOR, and the shell
 // scripts that start them; the main process points git at them in out/, beside
-// itself (#388), as the extension does at its own out/.
+// itself (#388), as the extension does at its own out/. With the RunAsNode fuse
+// off, a script starts the app itself with the helper's bundle as an argument,
+// and the main process runs that helper's code in process (helperMode.ts,
+// ADR-0039): the bundle's path is what it recognises the helper by.
 const askpassMain = require.resolve("@ging/core/extension/askpass/askpassMain");
 const sequenceEditorMain =
   require.resolve("@ging/core/extension/sequenceEditor/sequenceEditorMain");
@@ -104,7 +107,8 @@ async function main() {
       outdir: "out",
       external: ["electron"]
     }),
-    // The git helpers: plain Node programs, run by Electron as Node.
+    // The git helpers: plain Node programs, as the extension's. The app names
+    // them to itself and runs the same code in its main process (above).
     esbuild.build({
       ...common(production),
       entryPoints: { askpassMain, sequenceEditorMain },
