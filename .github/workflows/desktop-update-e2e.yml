@@ -1,0 +1,159 @@
+name: Desktop Update E2E
+
+# The desktop app updating itself, end to end (#712; the updater is #711's):
+# on Windows (NSIS) and Linux (AppImage), an installed GING 0.0.1 checks a
+# feed, downloads 0.0.2, is answered Restart Now, and once it has quit 0.0.2
+# is what is installed, nobody at the keyboard. Beside it, a feed at the
+# installed version (the channel file is all that is asked for, no box) and
+# a feed whose sha512 does not match its installer (nothing installed, the
+# mismatch in the main log): apps/desktop/e2e/autoUpdate.spec.ts. macOS and
+# the .deb do not update themselves (#291), so have no job here.
+#
+# Both versions are built here, from the same tree, published to a generic
+# server on 127.0.0.1 rather than to GitHub (apps/desktop/smoke/
+# localFeedConfig.js): the product has no way to be pointed elsewhere
+# (ADR-0032), only these two builds are, when they are built. The server is
+# the spec's own (e2e/updateFeed.ts): 0.0.2's build folder, or 0.0.1's for
+# the feed with nothing new, at that address.
+#
+# 0.0.1 is installed as a user would — the NSIS installer silently, the
+# AppImage put in a folder — and Playwright drives its inspectable copy
+# (ADR-0039): the install folder copied on Windows, the AppImage's contents
+# on Linux, each with EnableNodeCliInspectArguments turned back on. The
+# NSIS installer 0.0.1 downloads updates the install the registry names; on
+# Linux the copy is started with APPIMAGE naming the installed AppImage, as
+# the AppImage runtime would, and that is the file the updater replaces.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/desktop-update-e2e.yml
+      # The packaging, and what is packaged with it: electron-updater's
+      # version among the lockfile's.
+      - apps/desktop/electron-builder.yml
+      - apps/desktop/build-resources/**
+      - apps/desktop/package.json
+      - apps/desktop/esbuild.js
+      - pnpm-lock.yaml
+      # The update controller (#711), and the main process that starts it.
+      - apps/desktop/src/update*.ts
+      - apps/desktop/src/main.ts
+      # This E2E, and what it uses.
+      - apps/desktop/smoke/**
+      - apps/desktop/playwright.config.ts
+      - apps/desktop/e2e/autoUpdate.spec.ts
+      - apps/desktop/e2e/updateFeed.ts
+      - apps/desktop/e2e/launch.ts
+      - apps/desktop/e2e/mainProcess.ts
+      - apps/desktop/e2e/fixtureRepo.ts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: --win nsis --x64
+          - os: ubuntu-latest
+            target: --linux AppImage --x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      # Where both builds read their updates from, and the spec serves them.
+      GING_UPDATE_FEED: http://127.0.0.1:47123/
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          # electron and its dependencies require Node >=22.12
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # `--config` alone (localFeedConfig.js says why), the version and the
+      # output folder through the env. No CSC_* secrets: unsigned, as the
+      # release's are.
+      - name: Build 0.0.2 and 0.0.1, both fed from the local server
+        shell: bash
+        run: |
+          for version in 0.0.2 0.0.1; do
+            GING_UPDATE_VERSION="$version" GING_UPDATE_OUTPUT="dist-update/$version" \
+              pnpm --filter @ging/desktop run package ${{ matrix.target }} \
+                --config smoke/localFeedConfig.js
+            ls apps/desktop/dist-update/$version
+          done
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # What 0.0.1 reads its updates from, as electron-builder wrote it into
+      # the app; and 0.0.2's channel file, which the feed serves.
+      - name: Check where the builds point
+        shell: bash
+        run: |
+          yml=$(ls apps/desktop/dist-update/0.0.1/*-unpacked/resources/app-update.yml)
+          cat "$yml"
+          grep -q "provider: generic" "$yml"
+          grep -qF "$GING_UPDATE_FEED" "$yml"
+          for version in 0.0.1 0.0.2; do
+            channel=$(ls apps/desktop/dist-update/$version/latest*.yml)
+            cat "$channel"
+            grep -q "^version: $version$" "$channel"
+          done
+      - name: Install 0.0.1 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-Item apps/desktop/dist-update/0.0.1/GING-Setup-*.exe | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP 'ging-installed'
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList '/S', '/currentuser', "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installer exited $($p.ExitCode)" }
+          $exe = Join-Path $dir 'GING.exe'
+          if (-not (Test-Path $exe)) { throw "No $exe after installing" }
+          Write-Output "Installed: $exe"
+          "GING_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "GING_E2E_UPDATE_INSTALLED=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # The AppImage as downloaded, in a folder of the run's. Its contents
+      # are extracted by its own runtime, which needs no FUSE for that, for
+      # the inspectable copy to be made of.
+      - name: Install 0.0.1 (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/ging-installed"
+          mkdir -p "$dir" "$RUNNER_TEMP/ging-extracted"
+          cp apps/desktop/dist-update/0.0.1/*.AppImage "$dir/"
+          image=$(ls "$dir"/*.AppImage)
+          chmod +x "$image"
+          (cd "$RUNNER_TEMP/ging-extracted" && "$image" --appimage-extract > /dev/null)
+          exe="$RUNNER_TEMP/ging-extracted/squashfs-root/ging"
+          test -x "$exe"
+          echo "Installed: $image, its app $exe"
+          echo "GING_EXE=$exe" >> "$GITHUB_ENV"
+          echo "GING_E2E_UPDATE_INSTALLED=$dir" >> "$GITHUB_ENV"
+      - name: Make the inspectable copy
+        shell: bash
+        run: node apps/desktop/smoke/installedApp.js inspectable "$GING_EXE" "$RUNNER_TEMP/ging-inspectable"
+      - name: Run the update E2E on the inspectable copy
+        shell: bash
+        run: |
+          echo "GING_E2E_APP=$GING_INSPECTABLE_EXE GING_E2E_UPDATE_INSTALLED=$GING_E2E_UPDATE_INSTALLED"
+          export GING_E2E_APP="$GING_INSPECTABLE_EXE"
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a pnpm --filter @ging/desktop exec playwright test e2e/autoUpdate.spec.ts
+          else
+            pnpm --filter @ging/desktop exec playwright test e2e/autoUpdate.spec.ts
+          fi
+        env:
+          GING_E2E_UPDATE_FEED: ${{ env.GING_UPDATE_FEED }}
+          GING_E2E_UPDATE_OLD: ${{ github.workspace }}/apps/desktop/dist-update/0.0.1
+          GING_E2E_UPDATE_NEW: ${{ github.workspace }}/apps/desktop/dist-update/0.0.2
+      - name: Keep the E2E results of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-e2e-results-${{ runner.os }}
+          path: apps/desktop/e2e-results
+          if-no-files-found: ignore
