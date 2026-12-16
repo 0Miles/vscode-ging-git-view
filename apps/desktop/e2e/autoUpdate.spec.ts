@@ -5,13 +5,14 @@ import path from "node:path";
 
 import { type ElectronApplication, expect, test } from "@playwright/test";
 
+import { type FeedRequest, type FeedServer, startFeedServer } from "./feedServer";
 import { isolatedGitEnv } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
 import { answerMessageBoxes } from "./mainProcess";
-import { type FeedRequest, type FeedServer, startFeedServer } from "./feedServer";
 
-/** #711's reading of a channel file (smoke/updateFeed.js, plain CommonJS). */
-const { readFeed } = require("../smoke/updateFeed.js") as {
+/** #711's reading of a channel file: smoke/updateFeed.js, plain CommonJS,
+ *  which desktop-release.yml checks the release's feed with. */
+const { readFeed } = require(path.join(APP_DIR, "smoke", "updateFeed.js")) as {
   readFeed(text: string): { version: string | null; files: { url: string }[] };
 };
 
