@@ -13,6 +13,11 @@ GING 執行在其中、並向它要設定、儲存、提示、開檔等能力的
 這個檔裡另外兩種 host 不是它:單寫 host 或「host 端」時,指的是與 webview 相對、跑 git 的那一側(在 VS Code 裡是 extension host 行程);**Pull request provider** 裡的 host 是 remote 所在主機的名稱。所以指這個意思時不單寫 host,寫「VS Code host」「桌面 host」或「宿主」。
 _Avoid_: platform, 平台, 編輯器
 
+**`ging` 命令**:
+從終端機在桌面版開啟存放庫的命令([#710](https://github.com/0Miles/vscode-ging-git-view/issues/710))。`ging` 開啟終端機所在資料夾的存放庫,`ging <path>` 開啟該路徑的(相對路徑以終端機的資料夾解析);其他 switch 原樣交給 app。開的是不是存放庫、開在哪一個 Tab,和其他啟動一樣由 app 決定:app 已在跑時交給它，開在既有的視窗，記一筆 `launch: repository …`。命令一啟動 app 就結束，終端機立刻回來;app 與終端機脫離。
+它是 app 資源裡的 **shim**(`resources/bin` 的 `ging`,Windows 是 `ging.cmd`),只把參數接在 `--ging-cli` 後面交給 app 自己的執行檔;參數由 app 的 main process 解讀、再以脫離終端機的方式重新啟動自己(`cliShim.ts`),因為安裝包關掉了 `RunAsNode` fuse(#708),而批次檔讀不好自己的參數。放上 PATH 的方式依平台:.deb 的 `/usr/bin/ging` 連到 shim;Windows 安裝程式把 shim 的資料夾加進使用者 PATH,解除安裝時移除;macOS 由應用程式選單的「Install 'ging' Command in PATH」在 `/usr/local/bin` 建立連結。AppImage 沒有。桌面 host 專屬。
+_Avoid_: CLI, code 命令, launcher
+
 ### 存放庫的身分
 
 **Focused repository**:
