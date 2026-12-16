@@ -93,6 +93,7 @@ jobs:
       # No CSC_* secrets: the macOS app is ad-hoc signed (electron-builder.yml)
       # and the Windows installer unsigned.
       - name: Build the installers
+        id: build
         shell: bash
         run: |
           version="${TAG#v}"
@@ -194,8 +195,10 @@ jobs:
           TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+      # Kept whenever they were built, the smoke red or green: a failed
+      # smoke is what one most wants the installers of.
       - name: Keep the dry run's installers
-        if: success() && inputs.tag == ''
+        if: ${{ !cancelled() && inputs.tag == '' && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
           name: installers-${{ runner.os }}
