@@ -97,7 +97,7 @@ export const FIRST_GRAPH_BUDGET_MS = 30_000;
 /**
  * How long a question git asks once it has started — a credential, ssh's
  * host key — may take to be asked in the page: git starting, reaching the
- * remote, starting the askpass helper (the app's own binary run as Node), and
+ * remote, starting the askpass helper (the app's own binary in its helper mode), and
  * the helper reaching the page. Not Playwright's 5 s default, which it once
  * used by omission (#490, from #470's review). On a Windows machine at 85%
  * CPU, other E2E runs beside it, an askpass question took 2 s to be asked, a

@@ -10,9 +10,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { getNonce } from "@ging/core/backend/utils/nonce";
+import {
+  type HelperLaunch,
+  type HelperLaunchEnvironment,
+  helperLaunchEnv,
+  RUN_AS_NODE
+} from "@ging/core/extension/helperLaunch";
 import type { ChooseAction, HostLogger, Prompts } from "@ging/core/host/ports";
 
-export interface AskpassEnvironment {
+export interface AskpassEnvironment extends HelperLaunchEnvironment {
   // Index signature so this is a valid env dict (assignable to NodeJS.ProcessEnv
   // when handed to the git client as extra child-process variables).
   [key: string]: string | undefined;
@@ -24,7 +30,6 @@ export interface AskpassEnvironment {
    *  and a git that still has one — a pull, from a GING started in a
    *  terminal — must not have ssh ask on it, where nobody sees (#597). */
   SSH_ASKPASS_REQUIRE?: string;
-  ELECTRON_RUN_AS_NODE?: string;
   NEO_GIT_GRAPH_ASKPASS_NODE?: string;
   NEO_GIT_GRAPH_ASKPASS_MAIN?: string;
   NEO_GIT_GRAPH_ASKPASS_HANDLE?: string;
@@ -52,6 +57,9 @@ export interface AskpassOptions {
    *  SSH_ASKPASS and for where the server's handle goes; `process.env` when
    *  not given. */
   env?: NodeJS.ProcessEnv;
+  /** How the helper starts this host's executable; as Node
+   *  (`ELECTRON_RUN_AS_NODE`) when not given. */
+  launch?: HelperLaunch;
 }
 
 /** A way for git's prompts to reach one asker: run git with `env`, and what it
@@ -135,6 +143,7 @@ export class AskpassManager {
   private readonly routes = new Map<string, AskpassPrompts>();
   private readonly logger: Pick<HostLogger, "log"> | undefined;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly launch: HelperLaunch;
   /** Settles once the bind has an outcome — the server listening, or the
    *  fallback in place — and never rejects. Whoever fixes `getEnv()` into a
    *  git client waits for it, or a failed bind's fallback never reaches that
@@ -150,6 +159,7 @@ export class AskpassManager {
   ) {
     this.logger = options.logger;
     this.env = options.env ?? process.env;
+    this.launch = options.launch ?? RUN_AS_NODE;
     this.ipcHandlePath = getIPCHandlePath(getNonce(), this.env);
     this.server = http.createServer((req, res) => this.onRequest(req, res));
     let settle!: () => void;
@@ -254,7 +264,7 @@ export class AskpassManager {
       };
     }
     const env: AskpassEnvironment = {
-      ELECTRON_RUN_AS_NODE: "1",
+      ...helperLaunchEnv(this.launch),
       GIT_ASKPASS: helper,
       NEO_GIT_GRAPH_ASKPASS_NODE: process.execPath,
       NEO_GIT_GRAPH_ASKPASS_MAIN: path.join(this.helperDir, "askpassMain.js"),
@@ -269,9 +279,9 @@ export class AskpassManager {
   }
 }
 
-/** What `getEnv` and a route's env point at GING's helper with.
- *  ELECTRON_RUN_AS_NODE is not among them: the sequence editor's env sets it
- *  too. */
+/** What `getEnv` and a route's env point at GING's helper with. How the
+ *  helper starts (`helperLaunchEnv`) is not among them: the sequence editor's
+ *  env sets it too. */
 const ASKPASS_KEYS = [
   "GIT_ASKPASS",
   "SSH_ASKPASS",

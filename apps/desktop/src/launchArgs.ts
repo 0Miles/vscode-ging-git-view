@@ -40,6 +40,23 @@ function userArgs(argv: string[], { defaultApp }: LaunchRuntime): { start: numbe
   return app === -1 ? { start: argv.length, app } : { start: app + 1, app };
 }
 
+/** The user's arguments in `argv`: after the executable, and in an
+ *  unpackaged build after the runtime's switches and the app's path. */
+export function userArguments(argv: string[], runtime: LaunchRuntime): string[] {
+  return argv.slice(userArgs(argv, runtime).start);
+}
+
+/** What an unpackaged build was started with as its app (`electron <app>`),
+ *  taken from its working directory; null in a packaged build, or when there
+ *  is none. */
+export function appArgument(
+  { argv, workingDirectory }: LaunchCommandLine,
+  runtime: LaunchRuntime
+): string | null {
+  const { app } = userArgs(argv, runtime);
+  return app === -1 ? null : path.resolve(workingDirectory, argv[app]);
+}
+
 /** Each of the user's arguments once, in order, with the repository it would
  *  open, if any; and the one claim taken, when exactly one names one. */
 function readClaims(argv: string[], runtime: LaunchRuntime) {
@@ -66,7 +83,9 @@ function readClaims(argv: string[], runtime: LaunchRuntime) {
  * than one repository: that is not a user being ambiguous but something else
  * launching the app. With the RunAsNode fuse off, git running the askpass or
  * sequence editor helper starts the app itself, with the helper's script and
- * the prompt (`Username for '…'`) or the todo file as arguments (#386). Whether
+ * the prompt (`Username for '…'`) or the todo file as arguments (#386); the
+ * main process tells those apart before it gets here (helperMode.ts,
+ * ADR-0039), and any that reach a later launch are reported as above. Whether
  * the path is a repository is not decided here (#388).
  */
 export function parseLaunchArgs(

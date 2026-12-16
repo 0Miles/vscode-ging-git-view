@@ -303,7 +303,7 @@ export function createGraphInstance(
   // Its own askpass route, and its own rebase todo: two instances rebasing at
   // once must not run each other's todo, nor read each other's `wasApplied`.
   const askpass = shared.askpass.route(prompts);
-  const sequenceEditor = new SequenceEditorManager(shared.helperDir);
+  const sequenceEditor = new SequenceEditorManager(shared.helperDir, shared.helperLaunch);
   const gitEnv = { ...askpass.env, ...sequenceEditor.getEnv() };
   /** Its gits out on the network now. */
   let networkRuns = 0;

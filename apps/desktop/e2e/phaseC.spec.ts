@@ -48,7 +48,7 @@ const WEBVIEW_FAILURE = /ERROR: webview |"reportError"/;
 /**
  * How long a wait on git's work may take (ADR-0032's #401 addendum): a clone,
  * a push or a fetch through the guarded remote — each question git asks
- * starts the askpass helper, the app's own binary run as Node — or the
+ * starts the askpass helper, the app's own binary in its helper mode — or the
  * graph's reload after git changed the repository. Each wait is on what the
  * product shows once git is done; none is on a race. On a loaded Windows
  * machine (85% CPU, other E2E runs beside it) an askpass question took 2 s to

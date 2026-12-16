@@ -8,6 +8,7 @@ import * as esbuild from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { gitChildEnv } from "@ging/core/backend/gitSpawn";
+import { runAskpass } from "@ging/core/extension/askpass/askpassHelper";
 import { AskpassManager } from "@ging/core/extension/askpass/askpassManager";
 import type { Prompts } from "@ging/core/host/ports";
 
@@ -410,6 +411,47 @@ describe("AskpassManager", () => {
     expect(env.GIT_ASKPASS!.startsWith(os.tmpdir())).toBe(true);
     expect(env.NEO_GIT_GRAPH_ASKPASS_MAIN!.startsWith(os.tmpdir())).toBe(true);
   });
+
+  // VS Code's way, unchanged by the desktop app's (ADR-0039).
+  it("has the helper run this executable as Node when told nothing of how", () => {
+    start(async () => undefined);
+    const env = manager!.getEnv();
+    expect(env.NEO_GIT_GRAPH_ASKPASS_NODE).toBe(process.execPath);
+    expect(env.ELECTRON_RUN_AS_NODE).toBe("1");
+    expect(env.GING_HELPER_SWITCHES).toBe("");
+    expect(env.GING_HELPER_APP).toBe("");
+  });
+
+  // The desktop app's (ADR-0039): its RunAsNode fuse is off, so the helper
+  // starts the app itself, which runs the helper in its main process.
+  it("has the helper start the app itself, in its env and every route's, when told so", () => {
+    manager = new AskpassManager({ input: async () => undefined, choose: dismiss }, os.tmpdir(), {
+      env: {},
+      launch: { kind: "app", switches: ["--no-sandbox"], appPath: "/repo/apps/desktop" }
+    });
+    for (const env of [
+      manager.getEnv(),
+      manager.route({ input: async () => undefined, choose: dismiss }).env
+    ]) {
+      expect(env).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
+      expect(env.NEO_GIT_GRAPH_ASKPASS_NODE).toBe(process.execPath);
+      expect(env.GING_HELPER_SWITCHES).toBe("--no-sandbox");
+      expect(env.GING_HELPER_APP).toBe("/repo/apps/desktop");
+    }
+  });
+
+  // Empty, not absent: a value GING itself was started with must not reach
+  // the helper through git's environment.
+  it("passes the packaged app no switches and no app path, as empty values", () => {
+    manager = new AskpassManager({ input: async () => undefined, choose: dismiss }, os.tmpdir(), {
+      env: {},
+      launch: { kind: "app", switches: [], appPath: null }
+    });
+    const env = manager.getEnv();
+    expect(env).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
+    expect(env.GING_HELPER_SWITCHES).toBe("");
+    expect(env.GING_HELPER_APP).toBe("");
+  });
 });
 
 // The helper half, as git runs it (#445): git execs `askpass.sh` with its
@@ -443,6 +485,20 @@ beforeAll(async () => {
   fs.writeFileSync(
     path.join(helperDir, "stub.js"),
     'require("fs").writeFileSync(process.env.NEO_GIT_GRAPH_ASKPASS_PIPE, JSON.stringify(process.argv.slice(2)));'
+  );
+  // Answers "alice", having printed a blank line of its own first, as an
+  // executable may on its stdout before the helper's code runs.
+  fs.writeFileSync(
+    path.join(helperDir, "noisy.js"),
+    'process.stdout.write("\\r\\n"); require("fs").writeFileSync(process.env.NEO_GIT_GRAPH_ASKPASS_PIPE, "alice\\n");'
+  );
+  // Stands in for the desktop app (ADR-0039), in a folder with a space: run
+  // as Node's script, it writes the runtime's switches it was started with
+  // and every argument after it.
+  fs.mkdirSync(path.join(helperDir, "the app"));
+  fs.writeFileSync(
+    path.join(helperDir, "the app", "main.js"),
+    'require("fs").writeFileSync(process.env.NEO_GIT_GRAPH_ASKPASS_PIPE, JSON.stringify({ switches: process.execArgv, args: process.argv.slice(2) }));'
   );
 }, 60_000);
 
@@ -516,6 +572,48 @@ describe("askpass helper", () => {
     } finally {
       fs.rmSync(cwd, { recursive: true, force: true });
     }
+  });
+
+  // The desktop app's helper start (ADR-0039): Electron's switches, then an
+  // unpackaged build's app, then the helper's script and git's prompt.
+  it("starts the executable with the host's switches and app ahead of the helper's script", async () => {
+    const prompt = "Username for 'https://example.com': ";
+    const res = await runScript(prompt, {
+      NEO_GIT_GRAPH_ASKPASS_NODE: process.execPath,
+      GING_HELPER_SWITCHES: "--no-warnings --no-deprecation",
+      GING_HELPER_APP: path.join(helperDir, "the app", "main.js"),
+      NEO_GIT_GRAPH_ASKPASS_MAIN: path.join(helperDir, "askpassMain.js")
+    });
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.stdout)).toEqual({
+      switches: ["--no-warnings", "--no-deprecation"],
+      args: [path.join(helperDir, "askpassMain.js"), prompt]
+    });
+  });
+
+  it("starts the executable with the helper's script alone when the switches and app are empty", async () => {
+    const prompt = "Username for 'https://example.com': ";
+    const res = await runScript(prompt, {
+      NEO_GIT_GRAPH_ASKPASS_NODE: process.execPath,
+      GING_HELPER_SWITCHES: "",
+      GING_HELPER_APP: "",
+      NEO_GIT_GRAPH_ASKPASS_MAIN: path.join(helperDir, "stub.js")
+    });
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.stdout)).toEqual([prompt]);
+  });
+
+  // git takes the first line of what GIT_ASKPASS prints as the answer: a
+  // line the executable printed first would answer git's username prompt
+  // with nothing (ADR-0039, the installed app on Windows).
+  it("prints git the answer file alone, whatever the executable printed on its stdout", async () => {
+    const res = await runScript("Username for 'https://example.com': ", {
+      NEO_GIT_GRAPH_ASKPASS_NODE: process.execPath,
+      GING_HELPER_SWITCHES: "",
+      GING_HELPER_APP: "",
+      NEO_GIT_GRAPH_ASKPASS_MAIN: path.join(helperDir, "noisy.js")
+    });
+    expect(res).toMatchObject({ code: 0, stdout: "alice\n" });
   });
 
   it("prints and removes its answer file when the temp folder's path has a space", async () => {
@@ -782,5 +880,80 @@ describe("askpassMain", () => {
     const { body, res } = await posted([]);
     expect(body).toEqual({ request: "", host: "" });
     expect(res.code).toBe(0);
+  });
+});
+
+/** Where `runAskpass` says why it gave up, and what it said. */
+function lines() {
+  const written: string[] = [];
+  return { written, stderr: { write: (text: string) => written.push(text) } };
+}
+
+// The same helper run in process, as the desktop app's main process runs it
+// (ADR-0039): an exit code back instead of the process's own.
+describe("runAskpass", () => {
+  let pipe: string;
+  beforeEach(() => {
+    pipe = path.join(helperDir, `answer-${Math.random().toString(36).slice(2)}`);
+  });
+  afterEach(() => fs.rmSync(pipe, { force: true }));
+
+  it("asks the manager and writes its answer for askpass.sh, returning 0", async () => {
+    const { asked } = start(async () => "s3cret");
+    const { written, stderr } = lines();
+    const code = await runAskpass(
+      ["Password for 'https://alice@example.com': "],
+      { ...manager!.getEnv(), NEO_GIT_GRAPH_ASKPASS_PIPE: pipe },
+      stderr
+    );
+    expect(code).toBe(0);
+    expect(fs.readFileSync(pipe, "utf8")).toBe("s3cret\n");
+    expect(asked).toEqual([
+      {
+        placeholder: "Password for 'https://alice@example.com': ",
+        prompt: "GING: https://alice@example.com",
+        password: true
+      }
+    ]);
+    expect(written).toEqual([]);
+  });
+
+  it("returns 1 and says why when run without GING's handle", async () => {
+    const { written, stderr } = lines();
+    const code = await runAskpass(["Password: "], { NEO_GIT_GRAPH_ASKPASS_PIPE: pipe }, stderr);
+    expect(code).toBe(1);
+    expect(written).toEqual(["GING askpass: no answer, run without GING's handle\n"]);
+    expect(fs.existsSync(pipe)).toBe(false);
+  });
+
+  it("returns 1 and says why when GING is no longer running", async () => {
+    const id = Math.random().toString(36).slice(2);
+    const gone =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\ging-askpass-gone-${id}`
+        : path.join(helperDir, `gone-${id}.sock`);
+    const { written, stderr } = lines();
+    const code = await runAskpass(
+      ["Password: "],
+      { NEO_GIT_GRAPH_ASKPASS_HANDLE: gone, NEO_GIT_GRAPH_ASKPASS_PIPE: pipe },
+      stderr
+    );
+    expect(code).toBe(1);
+    expect(written).toEqual([
+      expect.stringMatching(/^GING askpass: no answer, GING is not running/)
+    ]);
+    expect(fs.existsSync(pipe)).toBe(false);
+  });
+
+  it("returns 1 and says why when the manager's input rejects", async () => {
+    start(() => Promise.reject(new Error("no UI")));
+    const { written, stderr } = lines();
+    const code = await runAskpass(
+      ["Username for 'https://example.com': "],
+      { ...manager!.getEnv(), NEO_GIT_GRAPH_ASKPASS_PIPE: pipe },
+      stderr
+    );
+    expect(code).toBe(1);
+    expect(written).toEqual(["GING askpass: no answer, GING failed to answer (status 500)\n"]);
   });
 });

@@ -14,6 +14,7 @@ import {
   type BranchFilterStore,
   createBranchFilterStore
 } from "@ging/core/extension/branchFilterStore";
+import type { HelperLaunch } from "@ging/core/extension/helperLaunch";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { resolveShowRemoteBranches } from "@ging/core/extension/repoSettings";
 import { ExtensionState } from "@ging/core/extensionState";
@@ -40,6 +41,8 @@ type SharedServicesOptions = {
   locale: string;
   /** The folder the askpass and sequence editor helpers are shipped in. */
   helperDir: string;
+  /** How those helpers start the app again (helperMode.ts, ADR-0039). */
+  helperLaunch: HelperLaunch;
   logger: HostLogger;
   clipboard: Clipboard;
   os: OsShell;
@@ -96,6 +99,7 @@ export type SharedServices = {
    *  back to the instance whose git raised it. */
   askpass: Pick<AskpassManager, "route">;
   helperDir: string;
+  helperLaunch: HelperLaunch;
   gitPath: () => string;
   /** GING's version and the host's, as Version Information lists them. */
   hostVersions: readonly { name: string; version: string }[];
@@ -110,6 +114,7 @@ export function createSharedServices({
   userDataPath,
   locale,
   helperDir,
+  helperLaunch,
   logger,
   clipboard,
   os,
@@ -170,7 +175,7 @@ export function createSharedServices({
       }
     },
     helperDir,
-    { logger }
+    { logger, launch: helperLaunch }
   );
 
   return {
@@ -192,6 +197,7 @@ export function createSharedServices({
     branchCleanup,
     askpass,
     helperDir,
+    helperLaunch,
     gitPath: desktopGitPath,
     hostVersions,
     stoppingGits: createStoppedGits(),

@@ -4,6 +4,12 @@ import * as path from "node:path";
 
 import { getNonce } from "@ging/core/backend/utils/nonce";
 import { shellCommandPath } from "@ging/core/backend/utils/shellPath";
+import {
+  type HelperLaunch,
+  type HelperLaunchEnvironment,
+  helperLaunchEnv,
+  RUN_AS_NODE
+} from "@ging/core/extension/helperLaunch";
 
 /**
  * Lets the extension hand `git rebase -i` a todo of its own making.
@@ -16,10 +22,9 @@ import { shellCommandPath } from "@ging/core/backend/utils/shellPath";
  * a success, which is the one outcome a "drop these commits" dialog must never
  * quietly produce.
  */
-export interface SequenceEditorEnvironment {
+export interface SequenceEditorEnvironment extends HelperLaunchEnvironment {
   [key: string]: string | undefined;
   GIT_SEQUENCE_EDITOR: string;
-  ELECTRON_RUN_AS_NODE?: string;
   GING_SEQUENCE_EDITOR_NODE?: string;
   GING_SEQUENCE_EDITOR_MAIN?: string;
   GING_REBASE_TODO?: string;
@@ -30,7 +35,10 @@ export class SequenceEditorManager {
 
   constructor(
     /** The folder the helper script and `sequenceEditorMain.js` are shipped in. */
-    private readonly helperDir: string
+    private readonly helperDir: string,
+    /** How the helper starts this host's executable; as Node
+     *  (`ELECTRON_RUN_AS_NODE`) when not given. */
+    private readonly launch: HelperLaunch = RUN_AS_NODE
   ) {
     this.todoPath = path.join(os.tmpdir(), `ging-rebase-todo-${getNonce()}`);
     fs.chmod(path.join(this.helperDir, "sequenceEditor.sh"), "755", () => {});
@@ -42,7 +50,7 @@ export class SequenceEditorManager {
 
   public getEnv(): SequenceEditorEnvironment {
     return {
-      ELECTRON_RUN_AS_NODE: "1",
+      ...helperLaunchEnv(this.launch),
       // A command string for the shell, not a path git will exec — see
       // shellCommandPath.
       GIT_SEQUENCE_EDITOR: shellCommandPath(path.join(this.helperDir, "sequenceEditor.sh")),
