@@ -145,8 +145,16 @@ function run(command, args, { cwd, env }) {
       stdio: ["ignore", "pipe", "pipe"]
     });
     let output = "";
-    child.stdout.on("data", (d) => (output += d));
-    child.stderr.on("data", (d) => (output += d));
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => {
+      output += d;
+      stdout += d;
+    });
+    child.stderr.on("data", (d) => {
+      output += d;
+      stderr += d;
+    });
     const timer = setTimeout(() => child.kill(), RUN_TIMEOUT_MS);
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -154,7 +162,9 @@ function run(command, args, { cwd, env }) {
     });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
-      resolve({ code, signal, output: output.trim() });
+      // `stdout` and `stderr` as written, for a probe: git takes the first
+      // line of an askpass's stdout, a blank one included.
+      resolve({ code, signal, output: output.trim(), stdout, stderr });
     });
   });
 }
@@ -314,7 +324,9 @@ function tryRun(command, args, options) {
   return run(command, args, options).catch((e) => ({
     code: null,
     signal: `not started (${e.code ?? e.message})`,
-    output: ""
+    output: "",
+    stdout: "",
+    stderr: ""
   }));
 }
 
@@ -346,7 +358,8 @@ async function probeAskpass(exe, helperDir, scratch, helperEnv, askpass) {
   });
   log(
     `askpass probe, the app as the helper without GING's handle: ` +
-      `exit ${noHandle.code ?? noHandle.signal}, output ${JSON.stringify(noHandle.output)}`
+      `exit ${noHandle.code ?? noHandle.signal}, stdout ${JSON.stringify(noHandle.stdout)}, ` +
+      `stderr ${JSON.stringify(noHandle.stderr)}`
   );
   askpass.asked.length = 0;
   const direct = await tryRun(exe, [script, prompt], {
@@ -356,7 +369,8 @@ async function probeAskpass(exe, helperDir, scratch, helperEnv, askpass) {
   const answer = fs.existsSync(answerFile) ? fs.readFileSync(answerFile, "utf8") : null;
   log(
     `askpass probe, the app as the helper: exit ${direct.code ?? direct.signal}, ` +
-      `output ${JSON.stringify(direct.output)}, asked ${JSON.stringify(askpass.asked)}, ` +
+      `stdout ${JSON.stringify(direct.stdout)}, stderr ${JSON.stringify(direct.stderr)}, ` +
+      `asked ${JSON.stringify(askpass.asked)}, ` +
       `answer ${JSON.stringify(answer)}`
   );
   if (direct.code !== 0) {
@@ -382,8 +396,49 @@ async function probeAskpass(exe, helperDir, scratch, helperEnv, askpass) {
   const viaSh = await tryRun(sh, [shScript, prompt], { cwd: scratch, env: helperEnv });
   log(
     `askpass probe, askpass.sh with ${sh}: exit ${viaSh.code ?? viaSh.signal}, ` +
-      `output ${JSON.stringify(viaSh.output)}, asked ${JSON.stringify(askpass.asked)}`
+      `stdout ${JSON.stringify(viaSh.stdout)}, stderr ${JSON.stringify(viaSh.stderr)}, ` +
+      `asked ${JSON.stringify(askpass.asked)}`
   );
+}
+
+/**
+ * After a failed clone, the same clone once more with the installed
+ * `askpass.sh` run under `sh -x` by a wrapper of this script's: what git's
+ * own start of it did (the answer file `mktemp` gave, the executable's
+ * command line, its exit status) and the bytes it printed to git, as `od -c`
+ * shows them. A diagnosis only: the clone that counts ran the installed
+ * `askpass.sh` itself.
+ */
+async function tracedClone(helperDir, scratch, helperEnv, url) {
+  const trace = path.join(scratch, "askpass-trace.log");
+  const wrapper = path.join(scratch, "askpass-traced.sh");
+  fs.writeFileSync(
+    wrapper,
+    [
+      "#!/bin/sh",
+      'log="$GING_SMOKE_TRACE"',
+      'echo "--- askpass $* (TMPDIR=$TMPDIR)" >> "$log"',
+      'sh -x "$GING_SMOKE_ASKPASS" "$@" > "$log.out" 2>> "$log"',
+      "status=$?",
+      'echo "status $status, stdout as git reads it:" >> "$log"',
+      'od -c "$log.out" >> "$log"',
+      'cat "$log.out"',
+      'exit "$status"',
+      ""
+    ].join("\n")
+  );
+  fs.chmodSync(wrapper, 0o755);
+  const res = await tryRun("git", ["clone", "-q", url, path.join(scratch, "traced-clone")], {
+    cwd: scratch,
+    env: {
+      ...helperEnv,
+      GIT_ASKPASS: wrapper.split("\\").join("/"),
+      GING_SMOKE_ASKPASS: path.join(helperDir, "askpass.sh").split("\\").join("/"),
+      GING_SMOKE_TRACE: trace.split("\\").join("/")
+    }
+  });
+  const logged = fs.existsSync(trace) ? fs.readFileSync(trace, "utf8") : "(no trace written)";
+  log(`askpass traced clone: exit ${res.code ?? res.signal}; trace:\n${tail(logged, 80)}`);
 }
 
 /** The askpass, through the app: a clone the remote lets in only with the
@@ -428,6 +483,7 @@ async function askpassClone(exe, helperDir, scratch, env) {
     });
     if (res.code !== 0) {
       log(`askpass: asked ${JSON.stringify(askpass.asked)}`);
+      await tracedClone(helperDir, scratch, helperEnv, remote.url);
       fail(`git clone exited ${res.code ?? res.signal}:\n${res.output}`);
     }
     log(`askpass: clone through the remote's credentials took ${Date.now() - started} ms`);
@@ -545,57 +601,95 @@ function killTree(child) {
   }
 }
 
-/**
- * The installed app started as itself, the way a user starts it, with
- * Chromium's logging on stderr, once plain and once with each of `variants`
- * of Chromium's switches: whether it is still running after
- * APP_START_WATCH_MS, or how it ended, with its log's warning, error and
- * fatal lines. Windows only, where a start of the installed app that got
- * past its main script died 0x80000003 with nothing written (ADR-0039):
- * whether that is any start or a helper start only, and which of Chromium's
- * parts it is. Never fails the smoke.
- */
-async function probeAppStarts(exe, scratch, env) {
-  const variants = [[], ["--disable-gpu-sandbox"], ["--no-sandbox"], ["--disable-gpu"]];
-  for (const switches of variants) {
-    const args = ["--enable-logging=stderr", "--v=0", ...switches];
-    // One after another: a second start would hand itself to the first.
-    // eslint-disable-next-line no-await-in-loop
-    const outcome = await new Promise((resolve) => {
-      let output = "";
-      let child;
-      try {
-        child = childProcess.spawn(exe, args, {
-          cwd: scratch,
-          env,
-          stdio: ["ignore", "pipe", "pipe"]
-        });
-      } catch (e) {
-        resolve({ ended: `not started (${e.message})`, output });
-        return;
-      }
-      child.stdout.on("data", (d) => (output += d));
-      child.stderr.on("data", (d) => (output += d));
-      const timer = setTimeout(() => {
-        killTree(child);
-        resolve({ ended: `still running after ${APP_START_WATCH_MS} ms`, output });
-      }, APP_START_WATCH_MS);
-      child.on("error", (e) => {
-        clearTimeout(timer);
-        resolve({ ended: `not started (${e.code ?? e.message})`, output });
+/** Where Windows' debugger may be: the Windows SDK's Debugging Tools. */
+const CDB_PATHS = [
+  "C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe",
+  "C:\\Program Files\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe"
+];
+
+/** Starts `exe` with `args`, watched for APP_START_WATCH_MS: how it ended,
+ *  and all it wrote. */
+function watchStart(exe, args, scratch, env) {
+  return new Promise((resolve) => {
+    let output = "";
+    let child;
+    try {
+      child = childProcess.spawn(exe, args, {
+        cwd: scratch,
+        env,
+        stdio: ["ignore", "pipe", "pipe"]
       });
-      child.on("exit", (code, signal) => {
-        clearTimeout(timer);
-        resolve({ ended: `exited ${code ?? signal}`, output });
-      });
+    } catch (e) {
+      resolve({ ended: `not started (${e.message})`, output, crashed: false });
+      return;
+    }
+    child.stdout.on("data", (d) => (output += d));
+    child.stderr.on("data", (d) => (output += d));
+    const timer = setTimeout(() => {
+      killTree(child);
+      resolve({ ended: `still running after ${APP_START_WATCH_MS} ms`, output, crashed: false });
+    }, APP_START_WATCH_MS);
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      resolve({ ended: `not started (${e.code ?? e.message})`, output, crashed: false });
     });
-    const notable = outcome.output
-      .split(/\r?\n/)
-      .filter((line) => /:(?:WARNING|ERROR|FATAL):|Check failed|isn't usable/.test(line));
-    log(
-      `app start probe [${switches.join(" ") || "plain"}]: ${outcome.ended}; ` +
-        `${notable.length} warning/error lines${notable.length > 0 ? ":\n" + tail(notable.join("\n"), 40) : ""}`
+    child.on("exit", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ ended: `exited ${code ?? signal}`, output, crashed: code !== 0 });
+    });
+  });
+}
+
+/**
+ * `exe` started as an app, the way a user starts it (`leading` first: the
+ * app folder for a stock Electron), with Chromium's logging on stderr, once
+ * plain and once with each of a few of Chromium's switches: whether it is
+ * still running after APP_START_WATCH_MS, or how it ended, and the end of
+ * all it wrote. When the plain start died and Windows' debugger is there, the
+ * start once more under it: the exception, the stack by module offset, and
+ * the modules loaded. desktop-release.yml runs it on Windows, where the
+ * installed app died 0x80000003 on every start that went past its main
+ * script (ADR-0039), for the installed app, electron-builder's unpacked one
+ * and a stock Electron with the app: packaging or runtime, and where. Never
+ * fails.
+ */
+async function startsCommand(exe, leading) {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ging-starts-")));
+  const label = [exe, ...leading].join(" ");
+  try {
+    const env = isolatedEnv(scratch);
+    const variants = [[], ["--disable-gpu-sandbox"], ["--no-sandbox"], ["--disable-gpu"]];
+    let plainCrashed = false;
+    for (const switches of variants) {
+      const args = [...leading, "--enable-logging=stderr", "--v=1", ...switches];
+      // One after another: a second start would hand itself to the first.
+      // eslint-disable-next-line no-await-in-loop
+      const outcome = await watchStart(exe, args, scratch, env);
+      if (switches.length === 0) plainCrashed = outcome.crashed;
+      log(
+        `app start probe [${switches.join(" ") || "plain"}] ${label}: ${outcome.ended}; ` +
+          `${outcome.output.length} bytes written, the last lines:\n${tail(outcome.output.trim(), 30)}`
+      );
+    }
+    const cdb = CDB_PATHS.find((candidate) => fs.existsSync(candidate));
+    if (!plainCrashed) return;
+    if (cdb === undefined) {
+      log("app start probe under the debugger: no cdb.exe");
+      return;
+    }
+    // -g: past the loader's breakpoint; -G: none at the exit. The commands
+    // run at the first break, the crash's.
+    const debugged = await tryRun(
+      cdb,
+      ["-g", "-G", "-c", ".lastevent; r; kn 40; lm; q", exe, ...leading],
+      { cwd: scratch, env }
     );
+    log(
+      `app start probe under the debugger ${label}: exit ${debugged.code ?? debugged.signal}, ` +
+        `the last lines:\n${tail(debugged.output, 150)}`
+    );
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -616,7 +710,6 @@ async function helpersCommand(exe, options) {
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ging-smoke-")));
   try {
     const env = isolatedEnv(scratch);
-    if (process.platform === "win32") await probeAppStarts(exe, scratch, env);
     await timeHelperStarts(exe, dir, scratch, env);
     await askpassClone(exe, dir, scratch, env);
     await sequenceEditorRebase(exe, dir, scratch, env);
@@ -655,7 +748,7 @@ async function inspectable(exe, into) {
 
 async function main(argv) {
   const [command, exe, ...rest] = argv;
-  if (exe === undefined) fail("usage: installedApp.js fuses|helpers|inspectable <exe> …");
+  if (exe === undefined) fail("usage: installedApp.js fuses|helpers|inspectable|starts <exe> …");
   const executable = path.resolve(exe);
   if (!fs.existsSync(executable)) fail(`no executable at ${executable}`);
   if (command === "fuses") return fuses(executable);
@@ -666,6 +759,7 @@ async function main(argv) {
     });
   }
   if (command === "inspectable" && rest[0] !== undefined) return inspectable(executable, rest[0]);
+  if (command === "starts") return startsCommand(executable, rest);
   return fail(`unknown command: ${argv.join(" ")}`);
 }
 

@@ -486,6 +486,12 @@ beforeAll(async () => {
     path.join(helperDir, "stub.js"),
     'require("fs").writeFileSync(process.env.NEO_GIT_GRAPH_ASKPASS_PIPE, JSON.stringify(process.argv.slice(2)));'
   );
+  // Answers "alice", having printed a blank line of its own first, as an
+  // executable may on its stdout before the helper's code runs.
+  fs.writeFileSync(
+    path.join(helperDir, "noisy.js"),
+    'process.stdout.write("\\r\\n"); require("fs").writeFileSync(process.env.NEO_GIT_GRAPH_ASKPASS_PIPE, "alice\\n");'
+  );
   // Stands in for the desktop app (ADR-0039), in a folder with a space: run
   // as Node's script, it writes the runtime's switches it was started with
   // and every argument after it.
@@ -595,6 +601,19 @@ describe("askpass helper", () => {
     });
     expect(res.code).toBe(0);
     expect(JSON.parse(res.stdout)).toEqual([prompt]);
+  });
+
+  // git takes the first line of what GIT_ASKPASS prints as the answer: a
+  // line the executable printed first would answer git's username prompt
+  // with nothing (ADR-0039, the installed app on Windows).
+  it("prints git the answer file alone, whatever the executable printed on its stdout", async () => {
+    const res = await runScript("Username for 'https://example.com': ", {
+      NEO_GIT_GRAPH_ASKPASS_NODE: process.execPath,
+      GING_HELPER_SWITCHES: "",
+      GING_HELPER_APP: "",
+      NEO_GIT_GRAPH_ASKPASS_MAIN: path.join(helperDir, "noisy.js")
+    });
+    expect(res).toMatchObject({ code: 0, stdout: "alice\n" });
   });
 
   it("prints and removes its answer file when the temp folder's path has a space", async () => {
