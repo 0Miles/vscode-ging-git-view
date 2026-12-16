@@ -11,14 +11,14 @@ import { firstGraphDrawn, focusedTabPage } from "./tabPages";
 import { startUnauthorizedRemote, type UnauthorizedRemote } from "./unauthorizedRemote";
 
 // askpass through Electron, end to end (#392): git, spawned by the main
-// process, runs the app's GIT_ASKPASS helper, which is the app's own binary
-// run as Node (`ELECTRON_RUN_AS_NODE` with `process.execPath`). The helper asks
-// the main process's askpass server, which routes the question to the
-// instance's `Prompts.input`, asked in the page's host prompt overlay. The
-// answer goes back the same way to git, which sends it to the remote. The
-// Electron run here is the one in node_modules, whose fuses are all on: this
-// catches a helper that cannot run, not a RunAsNode fuse turned off, until
-// phase E points `executablePath` at the packaged app (ADR-0032).
+// process, runs the app's GIT_ASKPASS helper, which starts the app's own
+// binary again in its helper mode (`process.execPath` with the helper's
+// script; ADR-0039). The helper asks the main process's askpass server, which
+// routes the question to the instance's `Prompts.input`, asked in the page's
+// host prompt overlay. The answer goes back the same way to git, which sends
+// it to the remote. It runs on the unpackaged build in node_modules (CI's
+// desktop-e2e) and, with `GING_E2E_APP`, on the installed app with its
+// RunAsNode fuse off (desktop-release.yml; launch.ts, ADR-0032).
 
 /** What the page's failure report leaves in the log (graph.spec.ts). */
 const WEBVIEW_FAILURE = /ERROR: webview |"reportError"/;
