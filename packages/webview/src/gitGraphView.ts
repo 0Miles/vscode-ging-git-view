@@ -9990,6 +9990,10 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
     case "redundancyCommitDetails":
       showRedundancyCommitDetails(msg.commitHash, msg.commitDetails);
       break;
+    case "rebaseChildren":
+      // Nothing asks yet: the rebase dialogs' child-branch list (#706) will,
+      // and will match the answer to its dialog by `token`.
+      break;
     case "predictConflicts": {
       const elem = document.getElementById("conflictPrediction");
       // Ignore a response whose dialog has closed or been superseded.

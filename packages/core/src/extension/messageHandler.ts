@@ -64,6 +64,7 @@ import { loadCommits } from "@ging/core/backend/queries/loadCommits";
 import { loadRemotes } from "@ging/core/backend/queries/loadRemotes";
 import { operationState } from "@ging/core/backend/queries/operationState";
 import { predictConflicts } from "@ging/core/backend/queries/predictConflicts";
+import { rebaseChildren } from "@ging/core/backend/queries/rebaseChildren";
 import { getNewPathOfRenamedFile } from "@ging/core/backend/queries/renamedFilePath";
 import { tagDetails } from "@ging/core/backend/queries/tagDetails";
 import { fileChangeRevision } from "@ging/core/backend/utils/fileChangeRevision";
@@ -705,6 +706,23 @@ export function registerMessageHandlers(
           ours: msg.ours,
           theirs: msg.theirs
         }))
+      });
+    },
+    { mutatesRepo: false }
+  );
+
+  bridge.onMessage(
+    "rebaseChildren",
+    async (msg) => {
+      bridge.post({
+        command: "rebaseChildren",
+        upstream: msg.upstream,
+        tip: msg.tip,
+        token: msg.token,
+        result: await rebaseChildren(gitClient.getInstance(), {
+          upstream: msg.upstream,
+          tip: msg.tip
+        })
       });
     },
     { mutatesRepo: false }
