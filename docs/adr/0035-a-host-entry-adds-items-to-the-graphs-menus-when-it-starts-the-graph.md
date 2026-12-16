@@ -36,3 +36,10 @@ _取代 ADR-0033 #509 補記中「宿主拿分支名稱去比對自己最後一�
 
 - **之後任何宿主專屬的圖形選單項目，都從 `GraphMenuContributions` 進來。** 要加新的選單種類(例如 tag),在型別上多一個欄位，並在 `gitGraphView.ts` 那個選單的建構處接上;共用程式碼仍然不 import `desktop/` 的任何東西。
 - **VS Code 的選單由固定清單守住。** 動到圖形本身的選單時，graphMenusVscode.test.ts 的清單要跟著改 —— 這是刻意的：它要求每次改動都看得見 VS Code 那一側。
+
+## 補記(2026-12-16,#411)
+
+**`GraphMenuContributions` 多了 `conflictFile(filePath)`:圖形衝突橫幅上檔名的右鍵選單。** 橫幅本來沒有選單;這一欄回答的項目就是整個選單，回答空的(VS Code 入口沒有交這一欄)就不打開選單，右鍵什麼都不做。點檔名照舊送圖形的 `openMergeEditor`。
+
+- 桌面的項目在 [conflictMenu.ts](../../packages/webview/src/desktop/conflictOpen/conflictMenu.ts):「以 merge editor 開啟」「以 merge tool 開啟」,選了送桌面自己的 `graphOpenConflict`(檔名與方式),graph instance 交給 opener 的 `openConflict`(ADR-0027 的同日補記)。字與 worktree 項目一樣跟著側檢視的 `sideViewState` 來(`SideViewStrings.openInMergeEditor` / `openInMergeTool`,l10n 鍵 `desktop.conflict.*`),state 還沒到時沒有選單。working tree 面板衝突列的選單用同一組項目，經 `GraphInPage.showContextMenu` 打開。
+- VS Code 那一側由 [graphMenusVscode.test.ts](../../packages/webview/tests/graphMenusVscode.test.ts) 新增的一條守住：收到桌面側檢視的 state 之後，橫幅檔名右鍵仍不打開選單、不送任何東西，點下去仍送 `openMergeEditor`。[webviewEntries.test.ts](../../apps/vscode/tests/backend/webviewEntries.test.ts) 另外確認做選單的模組與 `graphOpenConflict` 都不在 VS Code 的 bundle 裡。
