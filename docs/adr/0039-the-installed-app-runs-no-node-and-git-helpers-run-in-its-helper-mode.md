@@ -15,7 +15,7 @@ status: accepted
 - **桌面版的 main process 在做任何事之前先辨識 helper 呼叫([helperMode.ts](../../apps/desktop/src/helperMode.ts) 的 `startMainProcess`)。** 使用者的參數裡第一個不是 switch 的，正是 `helperDir`(main bundle 自己的資料夾)裡的 `askpassMain.js` 或 `sequenceEditorMain.js` 時(Windows 不分大小寫;`--repo` 後面的路徑不算),就是 helper 呼叫：
   - 不拿 single-instance lock(不是一次 launch,也不能交給正在跑的 GING),不建視窗、不開 log、不碰最近使用清單 —— main.ts 只有在 `first` 時才做這些。
   - macOS 先 `app.dock.hide()`,並 `disableHardwareAcceleration()`:helper 什麼都不畫。
-  - 在 main process 裡跑 core 的同一份邏輯(`askpassHelper.ts` 的 `runAskpass`、`sequenceEditorHelper.ts` 的 `runSequenceEditor`;VS Code 跑的 `askpassMain` / `sequenceEditorMain` 只是把它們包成 Node 程式),以它們的 exit code `app.exit`。
+  - 在 main process 裡跑 core 的同一份邏輯(`askpassHelper.ts` 的 `runAskpass`、`sequenceEditorHelper.ts` 的 `runSequenceEditor`;VS Code 跑的 `askpassMain` / `sequenceEditorMain` 只是把它們包成 Node 程式),以它們的 exit code `app.exit`。結束前先等 stdout 與 stderr 寫完(最多 1 秒):Windows 上 pipe 的寫入是非同步的，立刻結束會把 askpass 說明「為什麼沒有答案」的那一行(#529)丟掉。
 - **未打包的建置走同一條路。** `electron <switches> <app> askpassMain.js <prompt>`:`GING_HELPER_APP` 讓 Electron 跑的仍是 app 的 main,`desktop-e2e`(未打包、fuse 全開)因此驗的也是 helper 模式，而不是 `RunAsNode`。
 - **app 帶著 `--no-sandbox` 時 helper 也帶。** Linux 上 Chromium 的 sandbox 在 main process 的 JS 跑之前就要起來;app 自己是在沒有 sandbox 的情況下跑的(Playwright 在 Linux 上一律加 `--no-sandbox`,而 CI 的「可檢查副本」複製出來後 `chrome-sandbox` 不再是 setuid),由它啟動的 helper 也拿不到。照抄 app 自己的選擇，不替 helper 另做決定。
 
@@ -37,13 +37,13 @@ status: accepted
 
 **量法。** `apps/desktop/smoke/installedApp.js helpers` 對裝好的執行檔啟動三次 sequence editor helper(沒有 staged todo,什麼都不改、exit 0),從 spawn 到結束各計一次，寫在 `desktop-release.yml` 的「Run git's helpers through the installed app」step 的 log 裡:`helper start-up (ms, <platform> <arch>): a, b, c`。最慢的一次超過 3 秒時，那一步打一個 `::warning::`,不讓 step 失敗(慢的 runner 不該擋住一次 release;要不要換 trampoline 是決定，不是 smoke 的結論)。Linux 在 `xvfb-run` 底下量:Electron 在 Linux 上沒有 display 就起不來，使用者的 git 由 GING 啟動，本來就帶著 GING 的 display。
 
-**實測(#708 的 PR dry run,待填)。** 本篇寫成時 dry run 還沒跑過;三個平台的數字由該 run 的 log 填進下表，超過門檻時照上面改做 trampoline。
+**實測(#708 的 PR dry run,`desktop-release.yml` run [49731145058](https://github.com/0Miles/vscode-ging-git-view/actions/runs/49731145058),head `c85624b`)。** 三個平台最慢的一次都在 1 秒以內，離 3 秒的門檻很遠，所以不改 trampoline。第一次啟動比後兩次慢(macOS 681 ms、Linux 985 ms),應是冷啟動(檔案還不在系統的快取裡);這只是推測，沒有另外驗證。
 
-| 平台                    | 三次啟動(ms) |
-| ----------------------- | ------------ |
-| windows-latest(x64)     | 待填         |
-| macos-latest(arm64)     | 待填         |
-| ubuntu-latest(x64,xvfb) | 待填         |
+| 平台                    | 三次啟動(ms)  |
+| ----------------------- | ------------- |
+| windows-latest(x64)     | 113, 111, 98  |
+| macos-latest(arm64)     | 681, 247, 193 |
+| ubuntu-latest(x64,xvfb) | 985, 154, 160 |
 
 **Dock 圖示 CI 看不到。** `app.dock.hide()` 在 app ready 之前呼叫;有沒有閃一下 Dock 圖示只能在一台有人看著的 Mac 上確認，是人的工作，結果補記在這裡。
 
