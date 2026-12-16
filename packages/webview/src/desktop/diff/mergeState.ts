@@ -8,7 +8,10 @@
  * - Both: ours, then theirs.
  * - Neither: the conflict left unresolved, written with conflict markers.
  * - Lines of a conflict edited by hand are not written over by its boxes any
- *   more: the boxes are off, and say so. */
+ *   more: the boxes are off, and say so.
+ *
+ * The result starts as the working tree's file, never as a text made anew:
+ * what the user, or git's rerere, already did there is kept (`placed`). */
 
 import type { LineRange, MergeBlock, MergeChoice } from "@ging/shared/backend/types";
 import { resolveMergeBlocks } from "@ging/shared/backend/utils/mergeBlocks";
@@ -43,9 +46,92 @@ export function choiceOf(taken: Record<MergeSide, boolean>): MergeChoice {
 const before = (a: ResultPosition, b: ResultPosition) =>
   a.line < b.line || (a.line === b.line && a.column < b.column);
 
+/** Each conflict's place in the working tree's file, found by `placeConflicts`. */
+type Placed = {
+  taken: Record<MergeSide, boolean>;
+  edited: boolean;
+  /** Its lines in the file. */
+  lines: LineRange;
+};
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** `text` as a pattern, ending in a line break of either kind — git writes
+ *  one after a side whose last line had none — unless it is empty. */
+const sidePattern = (text: string) =>
+  text === "" || text.endsWith("\n") ? escapeRegExp(text) : `${escapeRegExp(text)}\\r?\\n`;
+
+/** `conflict` as git leaves it in the working tree when nobody has touched
+ *  it: its two sides between markers of any label and size, with the base
+ *  between them too when git wrote it so (diff3), the last marker ending the
+ *  file or a line. Matched at the start of the text alone. */
+function markedPattern(conflict: Conflict): RegExp {
+  const marker = (char: string) => `${escapeRegExp(char)}{7,}(?:[ \\t][^\\r\\n]*)?`;
+  return new RegExp(
+    `^${marker("<")}\\r?\\n${sidePattern(conflict.ours)}` +
+      `(?:${marker("|")}\\r?\\n${sidePattern(conflict.base)})?` +
+      `${marker("=")}\\r?\\n${sidePattern(conflict.theirs)}` +
+      `${marker(">")}(?:\\r?\\n|$)`
+  );
+}
+
+/**
+ * Where each conflict of `blocks` is in `working`, the working tree's file,
+ * and what became of it there: the merged text of `blocks` is looked for, in
+ * order, between them. A conflict still as git marked it is unresolved; one
+ * that reads as a side, or both, has that taken; any other text in its place
+ * was edited — by hand, or by git's rerere — and its boxes never write over
+ * it. Null when the merged text is not all there, in order: the file was
+ * changed elsewhere too, and no conflict can be placed in it.
+ */
+export function placeConflicts(blocks: readonly MergeBlock[], working: string): Placed[] | null {
+  const placed: Placed[] = [];
+  let at = 0;
+  const lineAt = (offset: number) => lineCount(working.slice(0, offset)) + 1;
+  for (const [index, block] of blocks.entries()) {
+    if (block.kind === "merged") {
+      if (!working.startsWith(block.text, at)) return null;
+      at += block.text.length;
+      continue;
+    }
+    const marked = markedPattern(block).exec(working.slice(at));
+    const isMarked = marked !== null;
+    const next = blocks[index + 1];
+    let end: number;
+    if (marked !== null) {
+      end = at + marked[0].length;
+    } else if (next === undefined) {
+      end = working.length;
+    } else if (next.kind === "merged") {
+      end = working.indexOf(next.text, at);
+      if (end === -1) return null;
+    } else {
+      return null;
+    }
+    const text = working.slice(at, end);
+    const taken = (["ours", "theirs", "both"] as const).find(
+      (choice) => resolveMergeBlocks([block], [choice]) === text
+    );
+    placed.push({
+      taken: {
+        ours: taken === "ours" || taken === "both",
+        theirs: taken === "theirs" || taken === "both"
+      },
+      edited: !isMarked && taken === undefined,
+      lines: { start: lineAt(at), count: lineCount(text) }
+    });
+    at = end;
+  }
+  return at === working.length ? placed : null;
+}
+
 export type MergeState = {
-  /** The result to start with: the merge, every conflict unresolved. */
+  /** The result to start with: the working tree's file, as it is. */
   readonly initial: string;
+  /** The working tree's file could not be read as the merge with its
+   *  conflicts in it (`placeConflicts`): every conflict is taken as edited by
+   *  hand, its boxes off. */
+  readonly unplaced: boolean;
   /** Each conflict's lines in ours and in theirs. */
   readonly conflicts: readonly Conflict[];
   /** Tick (`taken`) or clear the box of `side` on conflict `index`: the
@@ -61,21 +147,18 @@ export type MergeState = {
   unresolved(): number;
 };
 
-export function createMergeState(blocks: readonly MergeBlock[]): MergeState {
+/** The merge editor's state over `blocks`, its result starting as `working`,
+ *  the working tree's file. */
+export function createMergeState(blocks: readonly MergeBlock[], working: string): MergeState {
   const conflicts = blocks.filter((block): block is Conflict => block.kind === "conflict");
-  const kept = conflicts.map(() => ({
-    taken: { ours: false, theirs: false },
-    edited: false,
-    lines: { start: 1, count: 0 }
-  }));
-  // Where each conflict starts out: after the lines of every block above it.
-  let line = 1;
-  let nth = 0;
-  for (const block of blocks) {
-    const count = lineCount(resolveMergeBlocks([block], []));
-    if (block.kind === "conflict") kept[nth++].lines = { start: line, count };
-    line += count;
-  }
+  const placed = placeConflicts(blocks, working);
+  const kept: Placed[] =
+    placed ??
+    conflicts.map(() => ({
+      taken: { ours: false, theirs: false },
+      edited: true,
+      lines: { start: 1, count: 0 }
+    }));
 
   /** The conflicts after conflict `index` moved down by `by` lines. */
   const shiftAfter = (index: number, by: number) => {
@@ -107,7 +190,8 @@ export function createMergeState(blocks: readonly MergeBlock[]): MergeState {
   };
 
   return {
-    initial: resolveMergeBlocks(blocks, []),
+    initial: working,
+    unplaced: placed === null,
     conflicts,
     accept: (index, side, taken) => {
       const conflict = kept[index];

@@ -104,7 +104,8 @@ const STRINGS: MergeEditorStrings = {
   stagesChanged: "file.txt's conflict changed.",
   stillConflicted: "file.txt is still in conflict.",
   saveFailed: "Could not save: {0}",
-  cannotShow: "No merge editor"
+  cannotShow: "No merge editor",
+  unplaced: "file.txt was changed elsewhere too"
 };
 
 /** Two conflicts between three merged lines: one line a side, then one line
@@ -133,6 +134,14 @@ const BLOCKS: MergeBlock[] = [
 
 const STAGES = { base: "1".repeat(40), ours: "2".repeat(40), theirs: "3".repeat(40) };
 
+const lines = (...each: string[]) => each.map((line) => `${line}\n`).join("");
+const unresolved = (ours: string[], theirs: string[]) =>
+  lines("<<<<<<< ours", ...ours, "=======", ...theirs, ">>>>>>> theirs");
+
+/** The working tree's file as the merge opens: both conflicts unresolved. */
+const INITIAL =
+  lines("a") + unresolved(["O1"], ["T1"]) + lines("c") + unresolved(["O2"], ["T2a", "T2b"]) + "e\n";
+
 const message = (overrides: Partial<ShowMergeMessage> = {}): ShowMergeMessage => ({
   command: "showMerge",
   title: "Merging file.txt",
@@ -141,19 +150,12 @@ const message = (overrides: Partial<ShowMergeMessage> = {}): ShowMergeMessage =>
   base: "a\nb\nc\nd\ne\n",
   ours: "a\nO1\nc\nO2\ne\n",
   theirs: "a\nT1\nc\nT2a\nT2b\ne\n",
+  working: INITIAL,
   blocks: BLOCKS,
   stages: STAGES,
   strings: STRINGS,
   ...overrides
 });
-
-const lines = (...each: string[]) => each.map((line) => `${line}\n`).join("");
-const unresolved = (ours: string[], theirs: string[]) =>
-  lines("<<<<<<< ours", ...ours, "=======", ...theirs, ">>>>>>> theirs");
-
-/** The result as the merge opens: both conflicts unresolved. */
-const INITIAL =
-  lines("a") + unresolved(["O1"], ["T1"]) + lines("c") + unresolved(["O2"], ["T2a", "T2b"]) + "e\n";
 
 function setUp() {
   const { editors, made } = fakeEditors();
@@ -309,6 +311,21 @@ describe("the merge editor", () => {
     // The other's still do, at its new place.
     viewer.tick(1, "theirs", true);
     expect(viewer.result()).toBe(lines("a", "O1!", "mine", "c", "T2a", "T2b", "e"));
+  });
+
+  it("leaves a conflict as it is when the line just below it is typed at", async () => {
+    const { merges, made } = setUp();
+    await merges.showMerge(message());
+    const viewer = made[0];
+
+    // The first conflict takes lines 2 to 6; "c" is line 7.
+    viewer.type({ start: { line: 7, column: 1 }, end: { line: 7, column: 1 }, text: "x" });
+
+    expect(viewer.drawn.at(-1)![0]).toMatchObject({ edited: false, unresolved: true });
+    viewer.tick(0, "ours", true);
+    expect(viewer.result()).toBe(
+      lines("a", "O1", "xc") + unresolved(["O2"], ["T2a", "T2b"]) + "e\n"
+    );
   });
 
   it("counts the conflicts left unresolved in its bar", async () => {
@@ -469,5 +486,122 @@ describe("the merge editor", () => {
 
     expect(made).toEqual([]);
     expect(document.getElementById("diffViewer")).toBeNull();
+  });
+});
+
+describe("the merge editor's result, started from the working tree's file (#707's review, F2)", () => {
+  it("keeps a conflict already resolved by hand, its boxes off: ticking one does not write over it", async () => {
+    const { merges, made, saved } = setUp();
+    const working = lines("a", "mine, by hand", "c") + unresolved(["O2"], ["T2a", "T2b"]) + "e\n";
+    await merges.showMerge(message({ working }));
+    const viewer = made[0];
+
+    expect(viewer.options.result).toBe(working);
+    expect(viewer.drawn.at(-1)).toEqual([
+      {
+        ours: false,
+        theirs: false,
+        edited: true,
+        unresolved: false,
+        result: { start: 2, count: 1 }
+      },
+      {
+        ours: false,
+        theirs: false,
+        edited: false,
+        unresolved: true,
+        result: { start: 4, count: 6 }
+      }
+    ]);
+    expect(remaining()).toBe("1 conflict left");
+
+    viewer.tick(0, "theirs", true);
+    viewer.tick(1, "ours", true);
+    button("diffViewerSave").click();
+
+    expect(saved[0].text).toBe(lines("a", "mine, by hand", "c", "O2", "e"));
+  });
+
+  it("reads git's own markers, of any label and with the base between them, as a conflict left unresolved", async () => {
+    const { merges, made } = setUp();
+    const working =
+      lines("a", "<<<<<<< HEAD", "O1", "||||||| merged common ancestors", "b", "=======", "T1") +
+      lines(
+        ">>>>>>> feature",
+        "c",
+        "<<<<<<< HEAD",
+        "O2",
+        "=======",
+        "T2a",
+        "T2b",
+        ">>>>>>> feature"
+      ) +
+      "e\n";
+    await merges.showMerge(message({ working }));
+    const viewer = made[0];
+
+    expect(viewer.drawn.at(-1)!.map((c) => [c.unresolved, c.result])).toEqual([
+      [true, { start: 2, count: 7 }],
+      [true, { start: 10, count: 6 }]
+    ]);
+    viewer.tick(0, "theirs", true);
+    viewer.tick(1, "ours", true);
+    expect(viewer.result()).toBe(lines("a", "T1", "c", "O2", "e"));
+  });
+
+  it("shows a conflict already resolved as one side — by git's rerere, say — with that side ticked", async () => {
+    const { merges, made } = setUp();
+    await merges.showMerge(message({ working: lines("a", "T1", "c", "O2", "T2a", "T2b", "e") }));
+
+    expect(made[0].drawn.at(-1)!.map((c) => [c.ours, c.theirs, c.edited])).toEqual([
+      [false, true, false],
+      [true, true, false]
+    ]);
+    expect(remaining()).toBe("No conflicts left");
+    // Its box still works: back to the conflict.
+    made[0].tick(0, "theirs", false);
+    expect(made[0].result()).toBe(
+      lines("a") + unresolved(["O1"], ["T1"]) + lines("c", "O2", "T2a", "T2b", "e")
+    );
+  });
+
+  it("shows a file changed beyond its conflicts as it is, says so, and turns every box off", async () => {
+    const { merges, made } = setUp();
+    const working = lines("A changed by hand") + INITIAL.slice(2);
+    await merges.showMerge(message({ working }));
+    const viewer = made[0];
+
+    expect(viewer.options.result).toBe(working);
+    expect(viewer.drawn.at(-1)!.every((c) => c.edited)).toBe(true);
+    const said = panel().querySelector<HTMLElement>(".diffViewerSaid")!;
+    expect(said.hidden).toBe(false);
+    expect(said.textContent).toBe("file.txt was changed elsewhere too");
+    viewer.tick(1, "ours", true);
+    expect(viewer.result()).toBe(working);
+  });
+
+  it("asks nothing on Escape when the editor changed only how the text it opened was held", async () => {
+    const { editors, made } = fakeEditors();
+    const normalising: EditorFactory = {
+      ...editors,
+      // Monaco may write a file's line endings anew as it opens it.
+      createMergeViewer: (container, options) =>
+        editors.createMergeViewer(container, {
+          ...options,
+          result: options.result.replaceAll("\r\n", "\n")
+        })
+    };
+    const asked: string[] = [];
+    const merges = createDiffPanel(normalising, {
+      storage: null,
+      merge: { save: () => {}, confirm: (question) => asked.push(question), tell: () => {} }
+    });
+    await merges.showMerge(message({ working: INITIAL.replaceAll("\n", "\r\n") }));
+    expect(made).toHaveLength(1);
+
+    escape();
+
+    expect(asked).toEqual([]);
+    expect(panel().hidden).toBe(true);
   });
 });

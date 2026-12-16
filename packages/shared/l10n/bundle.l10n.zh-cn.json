@@ -634,6 +634,7 @@
   "desktop.merge.saveFailed": "无法保存合并结果：{0}",
   "desktop.merge.cannotShow": "无法加载合并编辑器。",
   "desktop.merge.cannotRead": "无法在合并编辑器中打开 {0}。",
+  "desktop.merge.unplaced": "Git 停在冲突之后，{0} 有了合并编辑器无法对应的变动：结果显示文件当前的内容，“接受”勾选都已停用。",
   "desktop.menu.fileHistory": "文件历史...",
   "desktop.fileHistory.menuItem": "查看文件历史",
   "desktop.fileHistory.title": "{0} 的历史",

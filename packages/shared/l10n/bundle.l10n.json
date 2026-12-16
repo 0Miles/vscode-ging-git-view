@@ -634,6 +634,7 @@
   "desktop.merge.saveFailed": "The merge could not be saved: {0}",
   "desktop.merge.cannotShow": "The merge editor could not be loaded.",
   "desktop.merge.cannotRead": "{0} could not be opened in the merge editor.",
+  "desktop.merge.unplaced": "{0} was changed after Git stopped on its conflict, in a way the merge editor cannot follow: the result shows it as it is, and the Accept boxes are off.",
   "desktop.menu.fileHistory": "File History...",
   "desktop.fileHistory.menuItem": "View File History",
   "desktop.fileHistory.title": "History of {0}",

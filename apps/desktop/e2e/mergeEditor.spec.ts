@@ -108,12 +108,15 @@ test("a text conflict resolved in the merge editor by taking the incoming side i
   await expect(viewer.locator(".diffViewerRemaining")).toHaveText("1 conflict left");
   // Ours and theirs, each drawn against the base; the result with the
   // conflict left in it, marked unresolved.
+  // Each editor's own lines: not the base's lines an inline diff shows
+  // deleted, in a view zone that is a `.view-lines` too.
   const lines = (pane: string) =>
-    viewer.locator(`.mergeViewer-${pane} .editor.modified .view-lines`);
+    viewer.locator(`.mergeViewer-${pane} .editor.modified .lines-content > .view-lines`);
   await expect(lines("ours")).toContainText("Third commit");
   await expect(lines("theirs")).toContainText("Feature commit");
-  const result = viewer.locator(".mergeViewer-result .view-lines");
-  await expect(result).toContainText("<<<<<<< ours");
+  const result = viewer.locator(".mergeViewer-result .lines-content > .view-lines");
+  // The result starts as the working tree's file: git's own markers.
+  await expect(result).toContainText("<<<<<<< HEAD");
   await expect(viewer.locator(".mergeViewer-result .mergeViewerUnresolved").first()).toBeAttached();
 
   // The incoming side taken: the conflict's lines are theirs.

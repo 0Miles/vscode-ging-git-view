@@ -634,6 +634,7 @@
   "desktop.merge.saveFailed": "無法儲存合併結果：{0}",
   "desktop.merge.cannotShow": "無法載入合併編輯器。",
   "desktop.merge.cannotRead": "無法在合併編輯器中開啟 {0}。",
+  "desktop.merge.unplaced": "Git 停在衝突之後，{0} 有了合併編輯器無法對應的變動：結果顯示檔案目前的內容，「接受」勾選都已停用。",
   "desktop.menu.fileHistory": "檔案歷史...",
   "desktop.fileHistory.menuItem": "檢視檔案歷史",
   "desktop.fileHistory.title": "{0} 的歷史",

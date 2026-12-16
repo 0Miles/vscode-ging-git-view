@@ -63,7 +63,8 @@ export function mergeEditorStrings(l10n: Pick<L10n, "t">, file: string): MergeEd
     stagesChanged: l10n.t("desktop.merge.stagesChanged", file),
     stillConflicted: l10n.t("desktop.merge.stillConflicted", file),
     saveFailed: l10n.t("desktop.merge.saveFailed"),
-    cannotShow: l10n.t("desktop.merge.cannotShow")
+    cannotShow: l10n.t("desktop.merge.cannotShow"),
+    unplaced: l10n.t("desktop.merge.unplaced", file)
   };
 }
 
@@ -84,6 +85,8 @@ export function createShowMerge(deps: MergeEditorDeps): ShowMerge {
       base: sides.base,
       ours: sides.ours,
       theirs: sides.theirs,
+      // What the result starts as: whatever was done in the file is kept.
+      working: sides.working,
       blocks: sides.blocks,
       stages: sides.stages,
       strings: mergeEditorStrings(l10n, file)

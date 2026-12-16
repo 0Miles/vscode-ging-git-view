@@ -513,8 +513,12 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
     merging: NonNullable<DiffPanelOptions["merge"]>
   ): Showing {
     const words = message.strings;
-    const state = createMergeState(message.blocks);
+    // The result starts as the working tree's file (#707's review, F2).
+    const state = createMergeState(message.blocks, message.working);
     let made: MergeViewer | null = null;
+    /** The result as its editor first held it: Monaco may have changed its
+     *  line endings, which is no change of the user's. */
+    let opened: string | null = null;
     let mine = -1;
     let saving = false;
     /** Draw each conflict as it is now, and count those left in the bar. */
@@ -550,12 +554,12 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
       close: words.cancel,
       cannotShow: words.cannotShow,
       layouts: null,
-      said: null,
+      said: state.unplaced ? words.unplaced : null,
       blame: null,
       merge: {
         save: words.save,
         guard: {
-          dirty: () => made !== null && made.result() !== state.initial,
+          dirty: () => made !== null && opened !== null && made.result() !== opened,
           question: words.discardQuestion,
           discard: words.discard
         },
@@ -634,6 +638,7 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
             render();
           }
         });
+        opened = made.result();
         return made;
       },
       ready: render

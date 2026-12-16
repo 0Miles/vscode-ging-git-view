@@ -56,6 +56,7 @@ describe("showing a conflict in a Tab's merge editor", () => {
         base: "base\n",
         ours: "main\n",
         theirs: "side\n",
+        working: fs.readFileSync(path.join(repo, "file.txt"), "utf8"),
         blocks: [
           {
             kind: "conflict",
@@ -86,6 +87,16 @@ describe("showing a conflict in a Tab's merge editor", () => {
     ]);
     // Every word the page needs is the host's.
     for (const word of Object.values(posted[0].strings)) expect(word).toMatch(/^<desktop\.merge\./);
+  });
+
+  it("hands the page the working tree's file as it is, a conflict already resolved there included", async () => {
+    const { repo, posted, showMerge } = setUp(["file.txt"]);
+    // Resolved by hand, not yet marked resolved: still unmerged in the index.
+    fs.writeFileSync(path.join(repo, "file.txt"), "resolved by hand\n");
+
+    expect(await showMerge(repo, "file.txt")).toBe("shown");
+
+    expect(posted[0].working).toBe("resolved by hand\n");
   });
 
   it("keeps the merged lines around a conflict in its blocks, in file order", async () => {

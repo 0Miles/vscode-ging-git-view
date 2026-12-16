@@ -168,6 +168,10 @@ export type MergeEditorStrings = {
   saveFailed: string;
   /** Said in the panel when the editor could not be loaded. */
   cannotShow: string;
+  /** Said over the editor when the working tree's file is not the merge
+   *  with its conflicts in it — changed elsewhere as well — so the result
+   *  shows it as it is and no box writes over it. */
+  unplaced: string;
 };
 
 /** Host → page: show this conflicted file in the merge editor over the graph,
@@ -184,6 +188,9 @@ export type ShowMergeMessage = {
   base: string;
   ours: string;
   theirs: string;
+  /** The working tree's file: what the result starts as, so nothing already
+   *  done in it — by hand, or by git's rerere — is lost. */
+  working: string;
   /** The merge cut into blocks, which the result is made of. */
   blocks: MergeBlock[];
   /** The stages read, which the save checks are still the file's. */
@@ -354,7 +361,8 @@ const MERGE_STRINGS: readonly (keyof MergeEditorStrings)[] = [
   "stagesChanged",
   "stillConflicted",
   "saveFailed",
-  "cannotShow"
+  "cannotShow",
+  "unplaced"
 ];
 
 /** Whether `data`, heard on the page's `message` channel, is a conflict to
@@ -371,6 +379,7 @@ export function isShowMergeMessage(data: unknown): data is ShowMergeMessage {
     typeof data.base === "string" &&
     typeof data.ours === "string" &&
     typeof data.theirs === "string" &&
+    typeof data.working === "string" &&
     Array.isArray(data.blocks) &&
     data.blocks.every(isMergeBlock) &&
     isRecord(stages) &&
