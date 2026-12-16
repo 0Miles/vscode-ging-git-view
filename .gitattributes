@@ -12,3 +12,6 @@
 *.woff binary
 *.woff2 binary
 *.ttf binary
+
+# cmd.exe misreads a batch file with LF line endings in places
+*.cmd text eol=crlf

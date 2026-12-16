@@ -1,0 +1,27 @@
+#!/bin/sh
+# GING's `ging` command (#710) for Linux and macOS: `ging [path]` opens the
+# repository at path, or the one the terminal is in, in GING.
+#
+# It hands its arguments to GING's own executable after --ging-cli and does
+# nothing else: the app makes the paths absolute, starts itself detached from
+# the terminal and exits, and with it this script (apps/desktop/src/cliShim.ts).
+#
+# Installed in the app's resources/bin: /opt/GING/resources/bin on Linux,
+# linked from /usr/bin/ging by the .deb; GING.app/Contents/Resources/bin on
+# macOS, linked from /usr/local/bin/ging by the app menu's Install 'ging'
+# Command in PATH. So the executable is found from this script's own path,
+# through those links.
+script=$0
+while [ -L "$script" ]; do
+  target=$(readlink "$script")
+  case $target in
+    /*) script=$target ;;
+    *) script=$(dirname "$script")/$target ;;
+  esac
+done
+bin=$(cd "$(dirname "$script")" && pwd -P) || exit 1
+case $(uname -s) in
+  Darwin) app=$bin/../../MacOS/GING ;;
+  *) app=$bin/../../ging ;;
+esac
+exec "$app" --ging-cli "$@"
