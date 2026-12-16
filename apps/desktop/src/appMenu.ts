@@ -52,7 +52,10 @@ export const MENU_IDS = {
   nextTab: "ging.nextTab",
   previousTab: "ging.previousTab",
   helpMenu: "ging.helpMenu",
-  versionInfo: "ging.versionInfo"
+  versionInfo: "ging.versionInfo",
+  /** #711's, on Windows and Linux only: the app updates itself there
+   *  (ADR-0040). */
+  checkForUpdates: "ging.checkForUpdates"
 } as const;
 
 /** The id of Open Recent's entry for `repo`: stable for as long as the
@@ -101,6 +104,9 @@ export type AppMenuCommands = {
   /** macOS: put the `ging` command on the PATH (#710), saying how it went.
    *  The installers do it on the other platforms. */
   installCliCommand(): void;
+  /** Windows and Linux: look for a new version now, saying what was found
+   *  (#711, updates.ts). */
+  checkForUpdates(): void;
   // #394's: each entry is in the menu once its handler is given here.
   openFolder?(): void;
   /** Open `repo`, one of `AppMenuState.recentRepos`. */
@@ -191,7 +197,10 @@ export function tabSwitchStep(
  *
  * Settings… is in the app menu on macOS, as the platform has it, and in the
  * File menu elsewhere. So is Install 'ging' Command in PATH (#710), on macOS
- * only: elsewhere the installer puts the command there.
+ * only: elsewhere the installer puts the command there. Check for Updates...
+ * (#711) is in the Help menu on Windows and Linux only, where the app updates
+ * itself (ADR-0040); always offered there, whether this copy updates itself or
+ * not, which the command says.
  */
 export function appMenuTemplate(
   l10n: L10n,
@@ -391,7 +400,19 @@ export function appMenuTemplate(
       label: label(l10n.t("desktop.menu.help")),
       // The Help menu macOS knows as one, with its search field.
       ...(mac && { role: "help" as const }),
-      submenu: [item(MENU_IDS.versionInfo, "desktop.menu.versionInfo", commands.versionInfo)]
+      submenu: [
+        item(MENU_IDS.versionInfo, "desktop.menu.versionInfo", commands.versionInfo),
+        ...(mac
+          ? []
+          : [
+              separator,
+              item(
+                MENU_IDS.checkForUpdates,
+                "desktop.menu.checkForUpdates",
+                commands.checkForUpdates
+              )
+            ])
+      ]
     }
   ];
 }

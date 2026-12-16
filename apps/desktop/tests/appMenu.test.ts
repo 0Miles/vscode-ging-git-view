@@ -44,6 +44,7 @@ function mockCommands(): { [K in keyof AppMenuCommands]-?: Mock<(repo?: string) 
     toggleSideViews: vi.fn(),
     hideApp: vi.fn(),
     installCliCommand: vi.fn(),
+    checkForUpdates: vi.fn(),
     openFolder: vi.fn(),
     openRecent: vi.fn(),
     initRepository: vi.fn(),
@@ -513,6 +514,34 @@ describe("the application menu", () => {
         entry(template(mockCommands(), { focus: "graph" }, platform), MENU_IDS.installCli)
       ).toBeUndefined();
     }
+  });
+
+  // #711's: the app updates itself on Windows and Linux alone (ADR-0040).
+  it("offers Check for Updates... in the Help menu on Windows and Linux, not on macOS", () => {
+    for (const platform of ["win32", "linux"] as const) {
+      for (const focus of FOCUSES) {
+        const commands = mockCommands();
+        const items = template(commands, { focus }, platform);
+        const help = entry(items, MENU_IDS.helpMenu);
+        expect(shape(help?.submenu as MenuItemConstructorOptions[])).toEqual([
+          MENU_IDS.versionInfo,
+          "separator",
+          MENU_IDS.checkForUpdates
+        ]);
+        const check = entry(items, MENU_IDS.checkForUpdates);
+        expect(check?.label).toBe("<desktop.menu.checkForUpdates>");
+        expect(check?.enabled).toBeUndefined();
+        expect(check?.accelerator).toBeUndefined();
+        click(check);
+        expect(commands.checkForUpdates).toHaveBeenCalledTimes(1);
+        expect(commands.checkForUpdates).toHaveBeenCalledWith();
+      }
+    }
+    const mac = template(mockCommands(), { focus: "graph" }, "darwin");
+    expect(entry(mac, MENU_IDS.checkForUpdates)).toBeUndefined();
+    expect(shape(entry(mac, MENU_IDS.helpMenu)?.submenu as MenuItemConstructorOptions[])).toEqual([
+      MENU_IDS.versionInfo
+    ]);
   });
 
   it("spells the View menu out without Reload, which would take the graph's refresh", () => {
