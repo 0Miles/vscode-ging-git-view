@@ -86,7 +86,8 @@ function fakeEditors() {
       };
       files.push(viewer);
       return viewer;
-    }
+    },
+    createMergeViewer: () => Promise.reject(new Error("not asked"))
   };
   return {
     editors,
@@ -415,7 +416,8 @@ describe("the diff viewer", () => {
     let fail!: (e: Error) => void;
     const editors: EditorFactory = {
       createDiffViewer: () => new Promise((_resolve, reject) => (fail = reject)),
-      createFileViewer: () => Promise.reject(new Error("not asked"))
+      createFileViewer: () => Promise.reject(new Error("not asked")),
+      createMergeViewer: () => Promise.reject(new Error("not asked"))
     };
     const diffs = createDiffPanel(editors, { storage: memoryStorage() });
     const showing = diffs.show(message());
@@ -431,7 +433,8 @@ describe("the diff viewer", () => {
   it("says so in the panel when there is no editor to show the diff in, and rejects", async () => {
     const editors: EditorFactory = {
       createDiffViewer: () => Promise.reject(new Error("monaco.js did not load")),
-      createFileViewer: () => Promise.reject(new Error("not asked"))
+      createFileViewer: () => Promise.reject(new Error("not asked")),
+      createMergeViewer: () => Promise.reject(new Error("not asked"))
     };
     const diffs = createDiffPanel(editors, { storage: memoryStorage() });
 
@@ -577,7 +580,8 @@ describe("a file shown read-only in the diff viewer (#405)", () => {
   it("says so in the panel, in its own words, when there is no editor to show it in", async () => {
     const editors: EditorFactory = {
       createDiffViewer: () => Promise.reject(new Error("not asked")),
-      createFileViewer: () => Promise.reject(new Error("monaco.js did not load"))
+      createFileViewer: () => Promise.reject(new Error("monaco.js did not load")),
+      createMergeViewer: () => Promise.reject(new Error("not asked"))
     };
     const viewer = createDiffPanel(editors, { storage: memoryStorage() });
 

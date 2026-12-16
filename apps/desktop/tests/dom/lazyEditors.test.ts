@@ -29,7 +29,8 @@ const fileViewer: FileViewer = {
 };
 const monaco: EditorFactory = {
   createDiffViewer: async () => viewer,
-  createFileViewer: async () => fileViewer
+  createFileViewer: async () => fileViewer,
+  createMergeViewer: () => Promise.reject(new Error("no merge editor in this suite"))
 };
 
 const script = () =>

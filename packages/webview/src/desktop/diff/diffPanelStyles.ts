@@ -12,7 +12,9 @@
  * its right, the list it was opened from still in view. Between the graph's
  * floating layers (300) and the graph's dialog backing (400): a dialog the
  * graph raises meanwhile is still seen, over it. A file's blame (#409) is
- * drawn by its viewer in the annotation class the two agree on. */
+ * drawn by its viewer in the annotation class the two agree on; the merge
+ * editor (#707) in the `mergeViewer*` classes, its boxes on the hunk
+ * buttons' rows. */
 
 import { BLAME_ANNOTATION_CLASS } from "@ging/webview/desktop/editors";
 
@@ -179,5 +181,92 @@ export const DIFF_PANEL_STYLES = `
 }
 #diffViewer .diffViewerHunk button:hover {
   background-color: var(--vscode-button-secondaryHoverBackground);
+}
+#diffViewer .diffViewerRemaining {
+  flex: none;
+  color: var(--vscode-descriptionForeground);
+}
+#diffViewer .diffViewerRemaining[hidden],
+#diffViewer .diffViewerSave[hidden],
+#diffViewer .diffViewerCancel[hidden] {
+  display: none;
+}
+#diffViewer .diffViewerSave,
+#diffViewer .diffViewerCancel {
+  flex: none;
+  border-radius: 2px;
+}
+#diffViewer .diffViewerSave {
+  color: var(--vscode-button-foreground);
+  background-color: var(--vscode-button-background);
+  border-color: var(--vscode-button-border, transparent);
+}
+#diffViewer .diffViewerSave:hover {
+  background-color: var(--vscode-button-hoverBackground);
+}
+#diffViewer .diffViewerSave:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+#diffViewer .mergeViewer {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+#diffViewer .mergeViewerPane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+#diffViewer .mergeViewer-ours {
+  border-right: 1px solid var(--vscode-panel-border);
+}
+#diffViewer .mergeViewer-result {
+  grid-column: 1 / 3;
+  border-top: 1px solid var(--vscode-panel-border);
+}
+#diffViewer .mergeViewerHeading {
+  flex: none;
+  margin: 0;
+  padding: 2px 8px;
+  font-size: inherit;
+  font-weight: normal;
+  color: var(--vscode-descriptionForeground);
+}
+#diffViewer .mergeViewerEditor {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+#diffViewer .mergeViewerBox label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  cursor: pointer;
+}
+#diffViewer .mergeViewerBox input {
+  margin: 0;
+}
+#diffViewer .mergeViewerBox label:has(input:disabled) {
+  color: var(--vscode-disabledForeground);
+  cursor: default;
+}
+#diffViewer .mergeViewerEdited {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+}
+#diffViewer .mergeViewerEdited[hidden] {
+  display: none;
+}
+#diffViewer .mergeViewerUnresolved {
+  background-color: var(--vscode-inputValidation-warningBackground);
+}
+#diffViewer .mergeViewerUnresolvedMark {
+  border-left: 3px solid var(--vscode-editorWarning-foreground);
 }
 `;

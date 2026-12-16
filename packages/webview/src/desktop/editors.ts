@@ -8,9 +8,10 @@
  * a diff (#404) or one file read-only (#405), so the factory makes those two.
  * Hunk staging (#406) is a choice a `DiffViewer` offers on each hunk it is
  * given; blame (#409) grows what a `FileViewer` can: annotations beside its
- * lines, each with a hover. Each when it has a caller (ADR-0027). */
+ * lines, each with a hover. The merge editor (#707) is a third: two sides
+ * read-only above an editable result. Each when it has a caller (ADR-0027). */
 
-import type { FileHunk } from "@ging/shared/backend/types";
+import type { FileHunk, LineRange } from "@ging/shared/backend/types";
 
 import type { BlameLink } from "./diff/blameProtocol";
 import type { DiffDocument } from "./diff/protocol";
@@ -121,6 +122,86 @@ export interface FileViewer {
   dispose(): void;
 }
 
+/** A side of a conflict in the merge editor (#707): ours (stage 2), on the
+ *  left, or theirs (stage 3), on the right. */
+export type MergeSide = "ours" | "theirs";
+
+/** A place in the merge editor's result, both from 1, as Monaco counts. */
+export type ResultPosition = { line: number; column: number };
+
+/** One change the user made to the result: the text from `start` up to `end`
+ *  — places in the result as it was before — replaced by `text`. */
+export type ResultEdit = { start: ResultPosition; end: ResultPosition; text: string };
+
+/** How one conflict is drawn now. */
+export type MergeConflictState = {
+  /** Whether each side's box is ticked. */
+  ours: boolean;
+  theirs: boolean;
+  /** Its lines in the result were edited by hand: its boxes are off, and say
+   *  so — they no longer write over them. */
+  edited: boolean;
+  /** Neither side taken, nor edited: its lines in the result are marked. */
+  unresolved: boolean;
+  /** Its lines in the result now. */
+  result: LineRange;
+};
+
+export type MergeViewerOptions = {
+  /** The file's path, `/`-separated: tells the editors what language to
+   *  colour it as. */
+  path: string;
+  /** The three sides: ours and theirs are each drawn against the base. */
+  base: string;
+  ours: string;
+  theirs: string;
+  /** The result's text to start with. */
+  result: string;
+  /** Each conflict's lines in ours and in theirs, in file order: a box above
+   *  each, on each side. */
+  conflicts: { ours: LineRange; theirs: LineRange }[];
+  theme: ThemeKind;
+  /** The words of its headings and boxes, and each box's name for assistive
+   *  technology, in `conflicts`' order. */
+  words: {
+    ours: string;
+    theirs: string;
+    result: string;
+    acceptOurs: string;
+    acceptTheirs: string;
+    edited: string;
+    unresolved: string;
+    keyboard: string;
+    names: Record<MergeSide, string[]>;
+  };
+  /** The user ticked (`taken`) or cleared the box of `side` on conflict
+   *  `index`, with the mouse or from the context menu. */
+  accept(index: number, side: MergeSide, taken: boolean): void;
+  /** The user changed the result: not called for `MergeViewer.replace`. */
+  edited(edits: ResultEdit[]): void;
+};
+
+/** The merge editor (#707): ours and theirs read-only above, each drawn
+ *  against the base with a box on each conflict, and the result, editable,
+ *  below. */
+export interface MergeViewer {
+  /** The result's text now. */
+  result(): string;
+  /** Put `text` in place of the result's `lines` — none, for a range of
+   *  none: inserted before its `start` — as a box ticked or cleared does.
+   *  Not reported as an edit (`MergeViewerOptions.edited`). */
+  replace(lines: LineRange, text: string): void;
+  /** Draw each conflict's boxes, and its lines in the result, as `states`
+   *  say, in `conflicts`' order. */
+  setConflicts(states: MergeConflictState[]): void;
+  /** As `DiffViewer.setTheme`. */
+  setTheme(theme: ThemeKind): void;
+  /** Give the result the keyboard. */
+  focus(): void;
+  /** Take it out of the page; done with for good. */
+  dispose(): void;
+}
+
 export interface EditorFactory {
   /** A diff viewer filling `container`, and keeping to its size as that
    *  changes. Rejects when there is no editor to make one with — its code
@@ -129,4 +210,7 @@ export interface EditorFactory {
   /** A read-only view of one file filling `container`, as `createDiffViewer`
    *  makes a diff's. */
   createFileViewer(container: HTMLElement, options: FileViewerOptions): Promise<FileViewer>;
+  /** The merge editor (#707) filling `container`, as `createDiffViewer`
+   *  makes a diff's. */
+  createMergeViewer(container: HTMLElement, options: MergeViewerOptions): Promise<MergeViewer>;
 }

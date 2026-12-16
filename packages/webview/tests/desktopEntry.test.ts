@@ -41,7 +41,8 @@ const editors: EditorFactory = {
       focus: () => {},
       dispose: () => {}
     };
-  }
+  },
+  createMergeViewer: () => Promise.reject(new Error("no merge editor in this suite"))
 };
 
 const branchesResponse: GG.ResponseMessage = {

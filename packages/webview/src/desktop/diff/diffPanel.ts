@@ -5,7 +5,10 @@
  * close button or Escape, the keyboard then back where it was before. The
  * same panel shows one file read-only (`ShowFileMessage`, #405), in place of
  * a diff as one diff takes another's: one view over the graph at a time. A
- * file's blame (#409) is toggled from the bar (fileBlame.ts).
+ * file's blame (#409) is toggled from the bar (fileBlame.ts). So does a
+ * conflicted file in the merge editor (`ShowMergeMessage`, #707), saved from
+ * the bar — and, while its result holds changes not saved, closed or
+ * replaced only once the user says to throw them away.
  *
  * It does not take the page over: the graph stays where it is under it, and
  * a dialog the graph raises meanwhile shows over it (diffPanelStyles.ts).
@@ -13,19 +16,33 @@
  * document, and an arrow key or Escape meant for the diff must not move the
  * graph's selection or close its Commit Details View. */
 
+import type { RequestMessage } from "@ging/shared/types";
 import type {
   DiffLayout,
   DiffViewer,
   EditorFactory,
   FileViewer,
   HunkActions,
+  MergeSide,
+  MergeViewer,
   ThemeKind
 } from "@ging/webview/desktop/editors";
 
 import type { FileBlameHostMessage, FileBlameOffer, FileBlameRequest } from "./blameProtocol";
 import { DIFF_PANEL_STYLES } from "./diffPanelStyles";
 import { createFileBlameControl } from "./fileBlame";
-import type { DiffHunkRequest, ShowDiffMessage, ShowFileMessage } from "./protocol";
+import { createMergeState } from "./mergeState";
+import type {
+  DiffHunkRequest,
+  MergeSaveDeclinedMessage,
+  SaveMergeAnswer,
+  ShowDiffMessage,
+  ShowFileMessage,
+  ShowMergeMessage
+} from "./protocol";
+
+/** The merge editor's save (#707): the graph's own action (#703). */
+export type SaveMergeRequest = Extract<RequestMessage, { command: "saveMergeResult" }>;
 
 /** Where the layout last chosen is kept: the page's own origin, for this
  *  user, across sessions. A convenience — lost, the viewer opens side by side. */
@@ -42,7 +59,14 @@ export type DiffPanel = {
   showFile(message: ShowFileMessage): Promise<void>;
   /** The host's answer about the blame of the file shown (#409). */
   blame(message: FileBlameHostMessage): void;
-  /** Close it, if it is open. */
+  /** Show `message`'s conflicted file in the merge editor (#707), in place
+   *  of any view shown. Rejects as `show` does. */
+  showMerge(message: ShowMergeMessage): Promise<void>;
+  /** The graph's answer to the merge editor's save. */
+  mergeSaved(answer: SaveMergeAnswer): void;
+  /** The host's word that the merge editor's save was declined. */
+  mergeDeclined(message: MergeSaveDeclinedMessage): void;
+  /** Close it, if it is open — at once, whatever it holds. */
   close(): void;
 };
 
@@ -76,6 +100,14 @@ function themeOf(doc: Document): ThemeKind {
   return doc.body.classList.contains("vscode-light") ? "light" : "dark";
 }
 
+/** The merge editor shown (#707): what its bar's Save does, and what is
+ *  done with the answer. */
+type MergeSession = {
+  save(): void;
+  saved(answer: SaveMergeAnswer): void;
+  declined(): void;
+};
+
 /** What the panel shows: a diff's viewer, which has layouts, or a file's. */
 type Shown = Pick<FileViewer, "setTheme" | "focus" | "dispose"> &
   Partial<Pick<DiffViewer, "setLayout">>;
@@ -101,7 +133,14 @@ type Showing = {
   blame: FileBlameOffer | null;
   /** Its viewer is the one shown now. */
   ready?: () => void;
+  /** The merge editor's (#707): its bar's buttons, and what to ask before
+   *  it is closed or replaced. */
+  merge?: { session: MergeSession; save: string; guard: LeaveGuard };
 };
+
+/** Asked before a view is left — closed, or replaced by another — while it
+ *  holds what would be lost (`dirty`): `question`, answered `discard`. */
+type LeaveGuard = { dirty(): boolean; question: string; discard: string };
 
 const CLOSE_ICON =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 8.707l3.646 3.647.708-.707L8.707 8l3.647-3.646-.707-.708L8 7.293 4.354 3.646l-.707.708L7.293 8l-3.646 3.646.707.708L8 8.707z"/></svg>';
@@ -116,6 +155,18 @@ export type DiffPanelOptions = {
   /** Ask the host about the blame of a file shown (#409). Without it, no
    *  file offers its blame. */
   askBlame?: (request: FileBlameRequest) => void;
+  /** What the merge editor (#707) needs of the page. Without it, no conflict
+   *  is shown in one. */
+  merge?: {
+    /** Send its save, the graph's `saveMergeResult`. */
+    save(request: SaveMergeRequest): void;
+    /** Ask `question`, with `action` the answer that goes on: `yes` is called
+     *  only when it is chosen. */
+    confirm(question: string, action: string, yes: () => void): void;
+    /** Say `message` over the graph, once the panel is closed: why a save was
+     *  refused. */
+    tell(message: string): void;
+  };
 };
 
 export function createDiffPanel(editors: EditorFactory, options: DiffPanelOptions = {}): DiffPanel {
@@ -137,6 +188,9 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
    *  closes the panel. Closing on the way down would hand the key's going up
    *  to the graph, which closes what is open there on it (`documentKeyup`). */
   let escapeDown = false;
+  /** The merge editor shown (#707), and what to ask before leaving it. */
+  let mergeSession: MergeSession | null = null;
+  let guard: LeaveGuard | null = null;
 
   function build() {
     const style = document.createElement("style");
@@ -170,8 +224,24 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
     close.type = "button";
     close.className = "diffViewerClose";
     close.innerHTML = CLOSE_ICON;
-    close.addEventListener("click", () => closePanel());
-    bar.append(title, layouts, ...(blame?.elements ?? []), close);
+    close.addEventListener("click", () => requestClose());
+    // The merge editor's (#707): how many conflicts are left, its save, and
+    // its cancel — the close button's twin, in words.
+    const remaining = document.createElement("span");
+    remaining.className = "diffViewerRemaining";
+    remaining.setAttribute("role", "status");
+    remaining.hidden = true;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "diffViewerSave";
+    save.hidden = true;
+    save.addEventListener("click", () => mergeSession?.save());
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "diffViewerCancel";
+    cancel.hidden = true;
+    cancel.addEventListener("click", () => requestClose());
+    bar.append(title, remaining, layouts, ...(blame?.elements ?? []), save, cancel, close);
 
     const error = document.createElement("p");
     error.className = "diffViewerError";
@@ -205,7 +275,7 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
     panel.addEventListener("keyup", (e) => {
       if (e.key === "Escape" && escapeDown) {
         escapeDown = false;
-        closePanel();
+        requestClose();
       }
       e.stopPropagation();
     });
@@ -217,7 +287,21 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
     });
 
     document.body.append(panel);
-    return { panel, title, layouts, layoutButtons, close, error, notice, said, keys, editorArea };
+    return {
+      panel,
+      title,
+      remaining,
+      layouts,
+      layoutButtons,
+      save,
+      cancel,
+      close,
+      error,
+      notice,
+      said,
+      keys,
+      editorArea
+    };
   }
 
   function showLayout(p: NonNullable<typeof parts>) {
@@ -280,10 +364,32 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
     };
   }
 
+  /** Go on with `run` — leaving the view shown — once the user says to throw
+   *  away what it holds, if it holds any: at once otherwise. */
+  function leaving(run: () => void): void {
+    const asked = guard;
+    if (asked === null || !asked.dirty() || options.merge === undefined) {
+      run();
+      return;
+    }
+    options.merge.confirm(asked.question, asked.discard, () => {
+      // Only if it is still the view asked about.
+      if (guard === asked) run();
+    });
+  }
+
+  /** Close it, as its close button, its Cancel and Escape do: once the user
+   *  says to throw away what the view holds, if it holds any. */
+  function requestClose() {
+    leaving(closePanel);
+  }
+
   function closePanel() {
     if (parts === null || parts.panel.hidden) return;
     generation++;
     escapeDown = false;
+    mergeSession = null;
+    guard = null;
     const back = returnFocus;
     returnFocus = null;
     // Back where it was, if that is still in the page; out of the panel
@@ -314,6 +420,17 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
     disposeViewer();
     p.title.textContent = showing.title;
     p.title.title = showing.title;
+    mergeSession = showing.merge?.session ?? null;
+    guard = showing.merge?.guard ?? null;
+    p.remaining.hidden = showing.merge === undefined;
+    p.remaining.textContent = "";
+    p.save.hidden = showing.merge === undefined;
+    p.save.disabled = false;
+    p.cancel.hidden = showing.merge === undefined;
+    if (showing.merge !== undefined) {
+      p.save.textContent = showing.merge.save;
+      p.cancel.textContent = showing.close;
+    }
     p.layouts.hidden = showing.layouts === null;
     if (showing.layouts !== null) {
       p.layoutButtons[0].textContent = showing.layouts.sideBySide;
@@ -382,12 +499,153 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
     parts.panel.setAttribute("aria-describedby", parts.keys.id);
   }
 
+  /** Present `showing` once the view shown may be left (`leaving`). Settles
+   *  when it is shown — at once when the user is asked first. */
+  function replace(showing: Showing): Promise<void> {
+    if (guard === null || !guard.dirty()) return present(showing);
+    leaving(() => void present(showing));
+    return Promise.resolve();
+  }
+
+  /** The merge editor (#707) for `message`, as `present` shows it. */
+  function mergeShowing(
+    message: ShowMergeMessage,
+    merging: NonNullable<DiffPanelOptions["merge"]>
+  ): Showing {
+    const words = message.strings;
+    const state = createMergeState(message.blocks);
+    let made: MergeViewer | null = null;
+    let mine = -1;
+    let saving = false;
+    /** Draw each conflict as it is now, and count those left in the bar. */
+    const render = () => {
+      if (made === null || parts === null || mine !== generation) return;
+      made.setConflicts(state.states());
+      const left = state.unresolved();
+      parts.remaining.textContent =
+        left === 0
+          ? words.remainingNone
+          : left === 1
+            ? words.remainingOne
+            : words.remainingMany.replace("{0}", String(left));
+    };
+    /** Its save is answered: busy no more. */
+    const settled = () => {
+      saving = false;
+      if (parts === null) return;
+      parts.panel.removeAttribute("aria-busy");
+      parts.save.disabled = false;
+    };
+    const total = state.conflicts.length;
+    const names = (side: MergeSide) =>
+      state.conflicts.map((_, i) =>
+        words.acceptName
+          .replace("{0}", side === "ours" ? words.acceptOurs : words.acceptTheirs)
+          .replace("{1}", String(i + 1))
+          .replace("{2}", String(total))
+      );
+    return {
+      title: message.title,
+      notShown: null,
+      close: words.cancel,
+      cannotShow: words.cannotShow,
+      layouts: null,
+      said: null,
+      blame: null,
+      merge: {
+        save: words.save,
+        guard: {
+          dirty: () => made !== null && made.result() !== state.initial,
+          question: words.discardQuestion,
+          discard: words.discard
+        },
+        session: {
+          save: () => {
+            if (saving || made === null || mine !== generation || parts === null) return;
+            saving = true;
+            parts.save.disabled = true;
+            parts.error.hidden = true;
+            // Busy until the graph answers, as while an editor is made.
+            parts.panel.setAttribute("aria-busy", "true");
+            merging.save({
+              command: "saveMergeResult",
+              repo: message.repo,
+              filePath: message.path,
+              text: made.result(),
+              expectedStages: message.stages
+            });
+          },
+          saved: (answer) => {
+            if (!saving || mine !== generation) return;
+            settled();
+            const failure = answer.saveMergeFailure;
+            if (failure !== null) {
+              // Refused, or written but still in conflict: nothing more to do
+              // here. Said over the graph, which it refreshed.
+              closePanel();
+              merging.tell(words[failure]);
+            } else if (answer.status !== null) {
+              // git failed: the result is still here, to save again.
+              if (parts === null) return;
+              parts.error.textContent = words.saveFailed.replace("{0}", answer.status);
+              parts.error.hidden = false;
+            } else {
+              closePanel();
+            }
+          },
+          declined: () => {
+            if (!saving || mine !== generation) return;
+            settled();
+            made?.focus();
+          }
+        }
+      },
+      make: async (container, { theme }, generationShown) => {
+        mine = generationShown;
+        describeKeys(words.keyboard);
+        made = await editors.createMergeViewer(container, {
+          path: message.path,
+          base: message.base,
+          ours: message.ours,
+          theirs: message.theirs,
+          result: state.initial,
+          conflicts: state.conflicts.map((c) => ({ ours: c.oursLines, theirs: c.theirsLines })),
+          theme,
+          words: {
+            ours: words.ours,
+            theirs: words.theirs,
+            result: words.result,
+            acceptOurs: words.acceptOurs,
+            acceptTheirs: words.acceptTheirs,
+            edited: words.edited,
+            unresolved: words.unresolved,
+            keyboard: words.keyboard,
+            names: { ours: names("ours"), theirs: names("theirs") }
+          },
+          accept: (index, side, taken) => {
+            if (made === null) return;
+            // Not while its save is under way: the box goes back as it was.
+            const replaced = saving ? null : state.accept(index, side, taken);
+            if (replaced !== null) made.replace(replaced.lines, replaced.text);
+            render();
+          },
+          edited: (edits) => {
+            state.edited(edits);
+            render();
+          }
+        });
+        return made;
+      },
+      ready: render
+    };
+  }
+
   return {
     show: async (message) => {
       // The answer to a hunk asked of a diff no longer shown — another diff
       // opened, or the viewer closed, meanwhile — is not shown over it.
       if (message.answers !== undefined && message.answers !== generation) return;
-      await present({
+      await replace({
         title: message.title,
         notShown: message.notShown,
         close: message.strings.close,
@@ -412,7 +670,7 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
       // Its blame is offered only to a panel that can ask the host for it.
       const offer = blame === null ? null : (message.blame ?? null);
       let made: FileViewer | null = null;
-      return present({
+      return replace({
         title: message.title,
         notShown: message.notShown,
         close: message.strings.close,
@@ -437,6 +695,13 @@ export function createDiffPanel(editors: EditorFactory, options: DiffPanelOption
       });
     },
     blame: (message) => blame?.receive(message),
+    showMerge: (message) => {
+      // Shown only by a panel that can save it.
+      if (options.merge === undefined) return Promise.resolve();
+      return replace(mergeShowing(message, options.merge));
+    },
+    mergeSaved: (answer) => mergeSession?.saved(answer),
+    mergeDeclined: () => mergeSession?.declined(),
     close: closePanel
   };
 }
