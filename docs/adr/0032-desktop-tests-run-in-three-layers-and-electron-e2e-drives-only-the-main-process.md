@@ -102,6 +102,14 @@ GING 有了第二個宿主([#291](https://github.com/0Miles/vscode-ging-git-view
 - **helper script 在建置時就設成可執行。** `askpass.sh` 等在 repo 裡是 644,git 在 Windows 以外會直接 exec `GIT_ASKPASS`,所以要有執行權限。`AskpassManager` 與 `SequenceEditorManager` 建構時會 chmod,但不等它完成;`apps/desktop/esbuild.js` 複製到 `out/` 時直接 `chmod 755`,CI 的 ubuntu 不必靠那個時間差。
 - **rebase 的 fixture repo 自己設 `user.name` / `user.email`(repo 層級)。** fixture 的 git 用 `GIT_AUTHOR_*` / `GIT_COMMITTER_*` 環境變數提交,app 的 git 拿不到它們,而隔離後的設定裡沒有任何身分,rebase 重放 commit 時會停在 `unable to auto-detect email address`。
 
+**補記(2026-12-16,[#708](https://github.com/0Miles/vscode-ging-git-view/issues/708)):階段 E 的偵測方式不是上面那句。** 安裝包把 `RunAsNode` 與 `EnableNodeCliInspectArguments` 都關掉了(ADR-0039),helper 也不再靠 `RunAsNode`:git 以 helper 的 script 啟動 GING 自己,main process 認出來後在 process 內跑 helper。所以要偵測的不再是「fuse 被關了」,而是「helper 模式在裝好的 app 上跑不起來」與「fuse 被打開了」,由 `desktop-release.yml` 在三個平台各做三件事:
+
+- 對**裝好的**執行檔用 `@electron/fuses` 讀回兩個 fuse,都要是關的。
+- 不經 Playwright,以裝好的 helper 當 `GIT_ASKPASS` 對需要認證的本機 git http server clone、當 `GIT_SEQUENCE_EDITOR` 跑 `git rebase -i`([installedApp.js](../../apps/desktop/smoke/installedApp.js))。
+- 這兩條 E2E 本身改跑在 CI 才做的「可檢查副本」上：裝好的 app 複製一份，只打開 Playwright 需要的 `EnableNodeCliInspectArguments`(macOS 重新 ad-hoc 簽章),`RunAsNode` 仍關;`GING_E2E_APP` 指向它([launch.ts](../../apps/desktop/e2e/launch.ts) 的打包模式)。
+
+`desktop-e2e` 照舊跑未打包、fuse 全開的 Electron,但桌面版的 helper 環境已不帶 `ELECTRON_RUN_AS_NODE`,它走的也是 helper 模式。任一步失敗，該平台不上傳到 Release。
+
 ## 補記(2026-11-17,#396)
 
 **應用程式選單長成 desktop 上 core 命令服務的完整入口(不做 command palette)。** [appMenu.ts](../../apps/desktop/src/appMenu.ts) 的 template 仍是純資料:(macOS 才有的)app 選單、File(#394 的三項、設定…、Close / Quit)、Edit、Repository、View、Window、Help。Repository 底下是 Fetch、Fetch 特定 remote、Manage Remotes、Show/Hide Remote Branches、Manage Pull Request Providers、View Reflog、Show Statistics、Set Git User Details、Open in Terminal;Help 底下是 Version Information。
