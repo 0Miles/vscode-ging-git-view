@@ -5,7 +5,8 @@
  * (#399), the marker, the host prompt overlay (#390), the settings page
  * (#397), the window's own page — the tab strip (#393) — and a new tab's
  * Welcome page (#501), the working tree panel (#403), the diff viewer (#404),
- * which shows a file read-only too (#405) with its blame (#409), the file
+ * which shows a file read-only too (#405) with its blame (#409) and a
+ * conflicted file in the merge editor (#707), the file
  * history panel (#408), every page's scrollbars (#500), and the worktree
  * items of the graph's branch and commit menus (#513).
  *
@@ -13,13 +14,21 @@
  * shows. The app calls it, handing in what the webview may not import itself:
  * the editors, which are Monaco's (`apps/desktop/src/web/page.ts`). */
 
-import { askInGraphDialog, startGitGraphView } from "@ging/webview/gitGraphView";
+import { askInGraphDialog, startGitGraphView, tellInGraphDialog } from "@ging/webview/gitGraphView";
 import { formatDate } from "@ging/webview/utils/date";
+import { escapeHtml } from "@ging/webview/utils/html";
 import { sendMessage } from "@ging/webview/utils/vscode";
 
 import { isFileBlameHostMessage } from "./diff/blameProtocol";
 import { createDiffPanel } from "./diff/diffPanel";
-import { type DiffHunkRequest, isShowDiffMessage, isShowFileMessage } from "./diff/protocol";
+import {
+  type DiffHunkRequest,
+  isMergeSaveDeclinedMessage,
+  isSaveMergeAnswer,
+  isShowDiffMessage,
+  isShowFileMessage,
+  isShowMergeMessage
+} from "./diff/protocol";
 import type { EditorFactory } from "./editors";
 import { startFileHistoryPanel } from "./fileHistory/fileHistoryPanel";
 import { reportFirstCommitRow } from "./firstCommitRow";
@@ -66,23 +75,35 @@ function listenForHostPrompts() {
  *  and a hunk staged from it (#406). */
 const askHost: (request: WorkingTreeShowDiffRequest | DiffHunkRequest) => void = postToHost;
 
-/** Show the diffs the host sends (#404) in the diff viewer, and the files it
- *  sends to be read (#405), with their blame (#409). Like the prompts' listener, this one drops
- *  everything else; the graph's drops these. One that cannot be shown is said
- *  in the viewer, and, uncaught, reaches the graph's error reporter
- *  (ADR-0016). A hunk staged or unstaged in a diff (#406) is the host's to
- *  apply. */
+/** Show the diffs the host sends (#404) in the diff viewer, the conflicts it
+ *  sends to be merged (#707) in its merge editor, and the files it sends to
+ *  be read (#405), with their blame (#409). Like the prompts' listener, this
+ *  one drops everything else; the graph's drops these. One that cannot be
+ *  shown is said in the viewer, and, uncaught, reaches the graph's error
+ *  reporter (ADR-0016). A hunk staged or unstaged in a diff (#406) is the
+ *  host's to apply. */
 function listenForDiffs(editors: EditorFactory) {
   // A hunk staged or unstaged (#406), and a file's blame (#409), are asked
   // of the host past the graph's requests.
+  // The merge editor's save is the graph's own action (#703), its answer
+  // heard here as well as by the graph, which refreshes on it; its questions
+  // are asked, and its refusals said, in the graph's dialog (#707).
   const panel = createDiffPanel(editors, {
     askHunk: askHost,
-    askBlame: postToHost
+    askBlame: postToHost,
+    merge: {
+      save: sendMessage,
+      confirm: (question, action, yes) => askInGraphDialog(escapeHtml(question), action, yes),
+      tell: tellInGraphDialog
+    }
   });
   window.addEventListener("message", (event: MessageEvent) => {
     if (isShowDiffMessage(event.data)) void panel.show(event.data);
     else if (isShowFileMessage(event.data)) void panel.showFile(event.data);
     else if (isFileBlameHostMessage(event.data)) panel.blame(event.data);
+    else if (isShowMergeMessage(event.data)) void panel.showMerge(event.data);
+    else if (isSaveMergeAnswer(event.data)) panel.mergeSaved(event.data);
+    else if (isMergeSaveDeclinedMessage(event.data)) panel.mergeDeclined(event.data);
   });
 }
 

@@ -4,7 +4,7 @@
  * the question to ask before a file still holding conflict markers is marked
  * resolved. Host-neutral; the desktop host is today's only caller — its
  * `Opener.openMergeEditor`, the Mark Resolved of the graph's conflict banner,
- * and its working tree panel. VS Code opens its own merge editor instead, and
+ * its working tree panel, and its own merge editor's save (#707). VS Code opens its own merge editor instead, and
  * its Mark Resolved asks nothing.
  */
 
@@ -16,7 +16,10 @@ import {
   mergeToolCanName,
   runMergeTool
 } from "@ging/core/backend/actions/mergeTool";
-import { filesWithConflictMarkers } from "@ging/core/backend/queries/conflictMarkers";
+import {
+  filesWithConflictMarkers,
+  holdsConflictMarker
+} from "@ging/core/backend/queries/conflictMarkers";
 import { unmergedFiles } from "@ging/core/backend/queries/unmergedFiles";
 import { formatGitError, isGitAborted } from "@ging/core/backend/utils/gitError";
 import type { HostLogger, L10n, Prompts, RunRepoMutation } from "@ging/core/host/ports";
@@ -48,8 +51,10 @@ export type ConflictCommands = {
    */
   mergeTool(file: string): Promise<void>;
   /** Whether to go on marking `files` resolved: `true` straight away when
-   *  none still holds a conflict marker, the user's answer otherwise. */
-  confirmResolve(files: readonly string[]): Promise<boolean>;
+   *  none still holds a conflict marker, the user's answer otherwise. A file
+   *  in `texts` is judged by the text given there, about to be written in its
+   *  place — the merge editor's result (#707) — and not by what is on disk. */
+  confirmResolve(files: readonly string[], texts?: ReadonlyMap<string, string>): Promise<boolean>;
 };
 
 export function createConflictCommands(deps: ConflictCommandsDeps): ConflictCommands {
@@ -108,8 +113,18 @@ export function createConflictCommands(deps: ConflictCommandsDeps): ConflictComm
     }
   };
 
-  const confirmResolve = async (files: readonly string[]): Promise<boolean> => {
-    const marked = await filesWithConflictMarkers(deps.repo(), files);
+  const confirmResolve = async (
+    files: readonly string[],
+    texts: ReadonlyMap<string, string> = new Map()
+  ): Promise<boolean> => {
+    const onDisk = await filesWithConflictMarkers(
+      deps.repo(),
+      files.filter((file) => !texts.has(file))
+    );
+    const marked = files.filter((file) => {
+      const text = texts.get(file);
+      return text === undefined ? onDisk.includes(file) : holdsConflictMarker(text);
+    });
     if (marked.length === 0) return true;
     const answer = await prompts.choose(
       marked.length === 1

@@ -57,6 +57,8 @@ export function lazyEditors(doc: Document): EditorFactory {
     createDiffViewer: async (container, options) =>
       (await load()).createDiffViewer(container, options),
     createFileViewer: async (container, options) =>
-      (await load()).createFileViewer(container, options)
+      (await load()).createFileViewer(container, options),
+    createMergeViewer: async (container, options) =>
+      (await load()).createMergeViewer(container, options)
   };
 }

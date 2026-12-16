@@ -31,6 +31,7 @@ import { createWorktreeCommands } from "@ging/core/extension/worktreeCommands";
 import type { Prompts, RepoSource } from "@ging/core/host/ports";
 import { createShowDiff, createShowFile, type ShowFile } from "@ging/desktop/diffViewer";
 import { createFirstGraphTimes } from "@ging/desktop/firstGraphTimes";
+import { createShowMerge, type ShowMerge } from "@ging/desktop/mergeEditor";
 import { createDesktopOpener } from "@ging/desktop/ports/opener";
 import { createDesktopWatcher, watchOneOnDisk } from "@ging/desktop/ports/watcher";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
@@ -48,6 +49,7 @@ import {
 import {
   type DiffHunkRequest,
   isDiffHunkRequest,
+  isMergeEditorOpenRequest,
   type ViewerMessage
 } from "@ging/webview/desktop/diff/protocol";
 import {
@@ -99,8 +101,9 @@ type GraphInstanceOptions = {
   /** Show setting `key` in the app's settings, as they are now (#397): where
    *  Manage Pull Request Providers' "show the setting" goes. */
   revealSetting: (key: string) => void;
-  /** Hand its page a diff (#404) or a file (#405) to show, beside the
-   *  graph's own messages (ADR-0031); false when the page is gone. */
+  /** Hand its page a diff (#404), a file (#405) or a conflict to merge
+   *  (#707) to show, beside the graph's own messages (ADR-0031); false when
+   *  the page is gone. */
   postDiff: (message: ViewerMessage) => boolean;
   /** A file of `repo`, picked in the system's dialog opened on it; null when
    *  none was: the application menu's File History… (#408) and Blame File…
@@ -153,6 +156,9 @@ export type GraphInstance = {
   /** Show a file read-only in its page, over its graph (#405), as the
    *  `Opener`'s File at Revision does, offered to be blamed (#409). */
   showFile: ShowFile;
+  /** Show a conflicted file of its repository in its page's merge editor,
+   *  over its graph (#707) — or not, when the merge editor cannot take it. */
+  showMerge: ShowMerge;
   /** A git the user started is still out on the network (a fetch, a push):
    *  what disposing of it now would stop (#506). Not its auto-fetch's, which
    *  is stopped unasked (#611). */
@@ -270,6 +276,9 @@ export function createGraphInstance(
         // Its first commit row's time, for the log (#490).
         if (isFirstCommitRowDrawn(posted)) return firstGraph.drawn(posted.ms);
         if (message.command === "markResolved") return markResolvedAsked(message, listener);
+        // The merge editor's (#707): opened, and its save asked about first.
+        if (isMergeEditorOpenRequest(posted)) return openMerge(posted.path);
+        if (message.command === "saveMergeResult") return saveMergeAsked(message, listener);
         if (message.command === "selectRepo" && message.repo !== repo) {
           if (!message.repo) return;
           if (switchable(message.repo)) {
@@ -469,6 +478,19 @@ export function createGraphInstance(
     if (await conflicts.confirmResolve([message.filePath])) return dispatch(message);
     void page.postMessage({ command: "markResolved", status: null });
   };
+  /** The merge editor's save (#707) is the graph's action (#703); here it is
+   *  asked about first, as Mark Resolved is, when conflict markers are left
+   *  in the text it writes — an unresolved conflict always leaves them.
+   *  Declined, the dispatch never hears of it, and the merge editor is told,
+   *  to stay open as it was. */
+  const saveMergeAsked = async (
+    message: Extract<RequestMessage, { command: "saveMergeResult" }>,
+    dispatch: (message: RequestMessage) => void | Promise<void>
+  ): Promise<void> => {
+    const texts = new Map([[message.filePath, message.text]]);
+    if (await conflicts.confirmResolve([message.filePath], texts)) return dispatch(message);
+    postDiff({ command: "mergeSaveDeclined", path: message.filePath });
+  };
 
   // A Tab is one repository, and a repository is open in at most one Tab
   // (GLOSSARY.md; `branchFilterStore` counts on it, with a working tree shown
@@ -605,6 +627,27 @@ export function createGraphInstance(
     ...viewerDeps,
     offerBlame: (file, shownPath, show) => fileBlame.offer(file, shownPath, show)
   });
+  // Its conflicts, merged in its own page (#707), read in the encoding the
+  // dispatch writes the result in.
+  const showMerge = createShowMerge({
+    git: () => gitClient.getInstance(),
+    fileCodec: () => fileCodec(config.fileEncoding()),
+    l10n,
+    repoRoot: () => repo,
+    post: postDiff
+  });
+  /** Its page asked for a file's merge editor (#707). One it cannot take is
+   *  only logged: which other way to offer is #704's. */
+  const openMerge = (file: string) =>
+    showMerge(repo, file).then(
+      (shown) => {
+        if (shown !== "shown") logger.log(`mergeEditor: ${file} not shown: ${shown}`);
+      },
+      (e: unknown) => {
+        logger.logError(`mergeEditor: ${file}: ${e instanceof Error ? e.message : String(e)}`);
+        void prompts.showError(l10n.t("desktop.merge.cannotRead", file));
+      }
+    );
   const opener = createDesktopOpener({
     ...notifier,
     os: shared.os,
@@ -788,6 +831,7 @@ export function createGraphInstance(
       sideViews.settingChanged();
     },
     showFile,
+    showMerge,
     busy: () => networkRuns > 0,
     tabsChanged: () => sideViews.tabsChanged(),
     refresh,

@@ -8759,6 +8759,15 @@ export function askInGraphDialog(html: string, actionName: string, confirmed: ()
     )
   );
 }
+/**
+ * Say `message`, plain text, in the graph's own dialog, as an answer the host
+ * brought: for a desktop screen that shares the graph's page — the merge
+ * editor (#707), once it has closed on a save git refused. Raised as
+ * {@link askInGraphDialog} raises its question.
+ */
+export function tellInGraphDialog(message: string): void {
+  raiseAnswerError(escapeHtml(message));
+}
 /** {@link raiseAnswerDialog} for the commonest answer: the request was refused. */
 function raiseAnswerError(
   message: string,

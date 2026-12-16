@@ -235,6 +235,27 @@ describe("confirmResolve", () => {
     expect(calls).toEqual([asked, asked]);
   });
 
+  it("judges a file by the text about to be written in its place, when given one (#707)", async () => {
+    const { repo, conflicts, calls } = setUp("a.txt");
+    const asked = [
+      "choose",
+      "conflict.markersRemain|a.txt",
+      { detail: undefined, actions: ["conflict.markResolvedAnyway"] }
+    ];
+
+    // Marked on disk, not in the text to save: nothing asked.
+    expect(await conflicts.confirmResolve(["a.txt"], new Map([["a.txt", "resolved\n"]]))).toBe(
+      true
+    );
+    expect(calls).toEqual([]);
+
+    // Clean on disk, a conflict left in the text to save: asked.
+    fs.writeFileSync(path.join(repo, "a.txt"), "resolved\n");
+    const unresolved = "<<<<<<< ours\nmine\n=======\nyours\n>>>>>>> theirs\n";
+    expect(await conflicts.confirmResolve(["a.txt"], new Map([["a.txt", unresolved]]))).toBe(false);
+    expect(calls).toEqual([asked]);
+  });
+
   it("names every file still marked when there are several", async () => {
     const { repo, conflicts, calls } = setUp("a.txt", "b.txt", "c.txt");
     fs.writeFileSync(path.join(repo, "c.txt"), "resolved\n");
