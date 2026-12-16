@@ -84,6 +84,7 @@ const EVERY_COMMAND: Record<Exclude<Command, "reportError">, true> = {
   operationState: true,
   compareCommits: true,
   predictConflicts: true,
+  rebaseChildren: true,
   branchRedundancy: true,
   redundancyCommitDetails: true,
   loadBranches: true,
@@ -576,6 +577,18 @@ test("every message the dispatch handles finishes, and the webview reports no fa
     step("predictConflicts", () => ({ repo, ours: "main", theirs: "side", token: -1 }), {
       answer: answered("predictConflicts"),
       check: (answer) => expect(answer).toMatchObject({ ok: true, conflictFiles: [] })
+    }),
+    // Rebasing main past its first commit: `feature` forks at the second, in
+    // the range; `side`, `pick` and `more` fork at the first, outside it.
+    step("rebaseChildren", () => ({ repo, upstream: c1, tip: "main", token: -1 }), {
+      answer: answered("rebaseChildren"),
+      check: (answer) =>
+        expect(answer).toMatchObject({
+          result: {
+            children: [{ name: "feature", tip: f1, forkPoint: c2, ownCommits: 1, parent: null }],
+            skipped: []
+          }
+        })
     }),
     step("branchCleanupOpen", () => ({ repo, fetch: false, token: -1 }), {
       answer: answered("branchCleanupOpen")

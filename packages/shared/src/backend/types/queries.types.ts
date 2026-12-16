@@ -9,6 +9,58 @@ import type {
   SelectionDiff
 } from "./git.types";
 
+/** A child branch of a rebase (#194) that can move with it: a local branch,
+ *  other than the one being rebased, whose fork point lies in the replayed
+ *  range `<upstream>..<tip>`. */
+export type RebaseChild = {
+  /** Short branch name, without `refs/heads/`. */
+  name: string;
+  /** The commit the branch points at, as read — what the move compares
+   *  against before it runs (ADR-0019). */
+  tip: string;
+  /** `git merge-base <name> <tip>`: the commit in the replayed range the
+   *  branch grew from. On the range's first-parent chain. */
+  forkPoint: string;
+  /** How many commits the branch would replay itself: its commits outside
+   *  `<tip>`, less those its `parent` already carries. 0 for a branch that
+   *  points at a commit of the range or at its parent's tip. */
+  ownCommits: number;
+  /** The child branch this one grows from when nested (A ← B: B's parent is
+   *  A); null when it grows straight from the rebased branch's commits. Only
+   *  ever another entry of `children`: a skipped branch is no one's parent,
+   *  so a branch on top of one carries its commits in `ownCommits`. */
+  parent: string | null;
+};
+
+/** Why a child branch stays where it is:
+ *  - `checkedOutElsewhere`: another worktree has it checked out, and git
+ *    moves no branch checked out elsewhere.
+ *  - `squashedMergeSide`: its fork point is reached only through a later
+ *    parent of a merge in the range — a side the rebase flattens.
+ *  - `containsMerge`: its own commits include a merge, which a rebase that
+ *    does not keep merges cannot replay. */
+export type RebaseChildSkipReason = "checkedOutElsewhere" | "squashedMergeSide" | "containsMerge";
+
+/** A child branch that will not be moved, and why. When more than one reason
+ *  holds, the first in `RebaseChildSkipReason`'s order is given. */
+export type SkippedRebaseChild = {
+  name: string;
+  tip: string;
+  reason: RebaseChildSkipReason;
+};
+
+/** The child branches of rebasing `<upstream>..<tip>`. */
+export type RebaseChildren = {
+  /** Whether this git can move them: git 2.38+, for the todo's `update-ref`.
+   *  The branches are listed either way, so the dialog can say what an older
+   *  git leaves behind. */
+  supported: boolean;
+  /** Ordered so that a branch's parent always comes before it. */
+  children: RebaseChild[];
+  /** By name. */
+  skipped: SkippedRebaseChild[];
+};
+
 type QueryPayloads = {
   commitDetails: {
     request: { repo: string; commitHash: string; isStash?: boolean };
@@ -34,6 +86,17 @@ type QueryPayloads = {
   predictConflicts: {
     request: { repo: string; ours: string; theirs: string; token: number };
     response: { ok: boolean; conflictFiles: string[]; token: number };
+  };
+  /** The child branches of rebasing `<upstream>..<tip>` (#194, #701), and
+   *  whether this git can move them with it. `tip` is the rebased branch's
+   *  name (or `HEAD`), which is how that branch is kept out of its own
+   *  children; a raw hash leaves none out. `upstream` and `tip` are echoed
+   *  back and `token` correlates the answer with the dialog that asked (the
+   *  messaging is command-keyed, not request-id'd). `result` is null when git
+   *  could not answer — a ref that does not resolve, or a failed read. */
+  rebaseChildren: {
+    request: { repo: string; upstream: string; tip: string; token: number };
+    response: { upstream: string; tip: string; result: RebaseChildren | null; token: number };
   };
   /** Whether `branch` still has anything to contribute to the default branch.
    *  On-demand only — the always-on `dimmedBranches` signal is ancestry-only
