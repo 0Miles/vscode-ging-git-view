@@ -203,6 +203,30 @@ describe("startMainProcess", () => {
     expect(calls).toEqual(["dock.hide", "disableHardwareAcceleration", "exit 0"]);
   });
 
+  // On Windows a pipe's writes are asynchronous: exiting at once loses the
+  // line the askpass leaves on stderr saying why it gave up (#529).
+  it("exits only once the helper's output has been written out", async () => {
+    const fake = fakeApp();
+    let flush!: () => void;
+    const flushed = new Promise<void>((resolve) => (flush = resolve));
+    const started = startMainProcess({
+      app: fake.app,
+      commandLine: packaged(ASKPASS, PROMPT),
+      runtime: PACKAGED,
+      helperDir: OUT,
+      run: async () => 1,
+      flushOutput: () => {
+        fake.calls.push("flushOutput");
+        return flushed;
+      }
+    });
+    expect(started).toBe("helper");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.calls).toEqual(["dock.hide", "disableHardwareAcceleration", "flushOutput"]);
+    flush();
+    expect(await fake.exit).toBe(1);
+  });
+
   it("exits with the helper's own failure code", async () => {
     const { calls, exit, started } = start(packaged(SEQUENCE_EDITOR, TODO), Promise.resolve(1));
     expect(started()).toBe("helper");
