@@ -21,8 +21,9 @@ name: Desktop Update E2E
 # (ADR-0039): the install folder copied on Windows, the AppImage's contents
 # on Linux, each with EnableNodeCliInspectArguments turned back on. The
 # NSIS installer 0.0.1 downloads updates the install the registry names; on
-# Linux the copy is started with APPIMAGE naming the installed AppImage, as
-# the AppImage runtime would, and that is the file the updater replaces.
+# Linux the copy is started with APPIMAGE naming the installed AppImage and
+# APPDIR its own folder, as the AppImage runtime would set them for the
+# image and its mount; the image is the file the updater replaces.
 on:
   pull_request:
     paths:

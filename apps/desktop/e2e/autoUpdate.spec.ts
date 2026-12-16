@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -29,8 +29,9 @@ const { readFeed } = require(path.join(APP_DIR, "smoke", "updateFeed.js")) as {
 // makes the inspectable copy Playwright drives (ADR-0039): on Windows a copy
 // of the install folder, the NSIS installer 0.0.1 downloads then updating
 // the install it finds in the registry; on Linux a copy of the AppImage's
-// contents, started with APPIMAGE naming the installed AppImage as the
-// AppImage runtime would, which is the file the updater replaces. The
+// contents, started with APPIMAGE naming the installed AppImage and APPDIR
+// the copy's folder, as the AppImage runtime would set them for the image
+// and its mount: the image is the file the updater replaces. The
 // server is this spec's own (feedServer.ts), at the port the builds were
 // given:
 //
@@ -245,11 +246,17 @@ test.beforeEach(() => {
   scratch = mkdtempSync(path.join(os.tmpdir(), "ging-e2e-update-"));
   env = isolatedGitEnv(path.join(scratch, "home"));
   if (process.platform === "linux") {
-    // As the AppImage runtime sets it for the app it runs: the image the
-    // updater replaces. And the update, once in place, is started without
-    // FUSE, as the runner has none.
+    // As the AppImage runtime sets them for the app it runs: APPIMAGE the
+    // image the updater replaces, APPDIR the folder the executable runs
+    // from — the mount, here the copy's folder. The app updates itself only
+    // when its executable is inside APPDIR (#711's updateKind), compared as
+    // written: the folder spelled as the executable's real path, which is
+    // what Electron's process.execPath is on Linux (/proc/self/exe). And
+    // the update, once in place, is started without FUSE, as the runner has
+    // none.
     const [image] = appImages();
     env.APPIMAGE = image;
+    env.APPDIR = path.dirname(realpathSync(wanted("GING_E2E_APP")));
     env.APPIMAGE_EXTRACT_AND_RUN = "1";
   }
   expect(installedVersion(), "the version installed before the test").toBe(OLD_VERSION);
