@@ -5,8 +5,16 @@ name: Desktop Release
 # arm64 and x64, and a Linux .deb. release.yml calls it once release-please
 # has made the release; run it by hand to rebuild a release's installers, for
 # a tag whose tree has apps/desktop/electron-builder.yml. A pull request that
-# changes the packaging builds them too, as a dry run: kept as the run's
-# artifacts, versioned 0.0.0, attached to nothing.
+# changes the packaging, or the helpers git runs through the app, builds them
+# too, as a dry run: kept as the run's artifacts, versioned 0.0.0, attached to
+# nothing.
+#
+# Each platform's installer is then installed as a user would and the
+# installed app smoked (ADR-0039, apps/desktop/smoke/installedApp.js): its
+# RunAsNode and EnableNodeCliInspectArguments fuses read back off, git's
+# askpass and sequence editor run through it, and the askpass and interactive
+# rebase E2E run on an inspectable copy of it. A platform whose smoke fails
+# uploads nothing to the Release.
 on:
   workflow_call:
     inputs:
@@ -27,6 +35,23 @@ on:
       - apps/desktop/build-resources/**
       - apps/desktop/package.json
       - apps/desktop/esbuild.js
+      # The helpers git runs through the installed app, and how it runs them.
+      - packages/core/src/extension/helperLaunch.ts
+      - packages/core/src/extension/askpass/**
+      - packages/core/src/extension/sequenceEditor/**
+      - apps/desktop/src/helperMode.ts
+      - apps/desktop/src/launchArgs.ts
+      - apps/desktop/src/main.ts
+      - apps/desktop/smoke/**
+      # The E2E run on the inspectable copy, and what they use.
+      - apps/desktop/playwright.config.ts
+      - apps/desktop/e2e/launch.ts
+      - apps/desktop/e2e/askpass.spec.ts
+      - apps/desktop/e2e/interactiveRebase.spec.ts
+      - apps/desktop/e2e/fixtureRepo.ts
+      - apps/desktop/e2e/unauthorizedRemote.ts
+      - apps/desktop/e2e/tabPages.ts
+      - apps/desktop/e2e/slowGit.ts
 
 permissions:
   contents: write
@@ -76,8 +101,93 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # Installed as a user would: the NSIS installer silently, into a folder
+      # of the run's; the .deb through apt; the runner's own architecture's
+      # DMG mounted and GING.app copied out of it. GING_EXE is the installed
+      # executable every smoke step after this one runs.
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-Item apps/desktop/dist/GING-Setup-*.exe | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP 'ging-installed'
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList '/S', '/currentuser', "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installer exited $($p.ExitCode)" }
+          $exe = Join-Path $dir 'GING.exe'
+          if (-not (Test-Path $exe)) { throw "No $exe after installing" }
+          Write-Output "Installed: $exe"
+          "GING_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Install (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install -y ./apps/desktop/dist/ging_*.deb
+          exe=/opt/GING/ging
+          test -x "$exe"
+          echo "Installed: $exe"
+          echo "GING_EXE=$exe" >> "$GITHUB_ENV"
+      - name: Install (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          case "$(uname -m)" in
+            arm64) arch=arm64 ;;
+            x86_64) arch=x64 ;;
+            *) echo "Unknown architecture $(uname -m)"; exit 1 ;;
+          esac
+          dmg=$(ls apps/desktop/dist/GING-*-"$arch".dmg)
+          mnt="$RUNNER_TEMP/ging-dmg"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt"
+          mkdir -p "$RUNNER_TEMP/ging-installed"
+          ditto "$mnt/GING.app" "$RUNNER_TEMP/ging-installed/GING.app"
+          hdiutil detach "$mnt"
+          exe="$RUNNER_TEMP/ging-installed/GING.app/Contents/MacOS/GING"
+          test -x "$exe"
+          echo "Installed from $dmg: $exe"
+          echo "GING_EXE=$exe" >> "$GITHUB_ENV"
+      - name: Read the installed app's fuses
+        shell: bash
+        run: node apps/desktop/smoke/installedApp.js fuses "$GING_EXE"
+      # The app draws nothing as a helper, but Electron on Linux needs a
+      # display to start at all; git, run by the app, would have the app's.
+      - name: Run git's helpers through the installed app
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a node apps/desktop/smoke/installedApp.js helpers "$GING_EXE"
+          else
+            node apps/desktop/smoke/installedApp.js helpers "$GING_EXE"
+          fi
+      # Playwright drives Electron through --inspect, which the installed
+      # app's fuse refuses: a copy with that one fuse on, made here and
+      # uploaded nowhere, runs the E2E. RunAsNode stays off in it, so its
+      # helpers run as the installed app's do.
+      - name: Make the inspectable copy
+        shell: bash
+        run: node apps/desktop/smoke/installedApp.js inspectable "$GING_EXE" "$RUNNER_TEMP/ging-inspectable"
+      - name: Run the askpass and interactive rebase E2E on the inspectable copy
+        shell: bash
+        run: |
+          echo "GING_E2E_APP=$GING_INSPECTABLE_EXE"
+          tests=(e2e/askpass.spec.ts e2e/interactiveRebase.spec.ts)
+          if [ "$RUNNER_OS" = Linux ]; then
+            GING_E2E_APP="$GING_INSPECTABLE_EXE" xvfb-run -a \
+              pnpm --filter @ging/desktop exec playwright test "${tests[@]}"
+          else
+            GING_E2E_APP="$GING_INSPECTABLE_EXE" \
+              pnpm --filter @ging/desktop exec playwright test "${tests[@]}"
+          fi
+      - name: Keep the E2E results of a failed smoke
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installed-e2e-results-${{ runner.os }}
+          path: apps/desktop/e2e-results
+          if-no-files-found: ignore
+      # Only once every smoke step above has passed: a platform whose
+      # installed app failed one uploads nothing.
       - name: Upload to the GitHub Release
-        if: inputs.tag != ''
+        if: success() && inputs.tag != ''
         shell: bash
         run: gh release upload "$TAG" ${{ matrix.files }} --clobber
         env:
@@ -85,7 +195,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
       - name: Keep the dry run's installers
-        if: inputs.tag == ''
+        if: success() && inputs.tag == ''
         uses: actions/upload-artifact@v7
         with:
           name: installers-${{ runner.os }}

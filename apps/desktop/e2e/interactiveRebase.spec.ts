@@ -11,14 +11,14 @@ import { focusedTabPage } from "./tabPages";
 // An interactive rebase through Electron, end to end (#392): the rebase dialog
 // with a commit unticked out of the middle sends `rebaseInteractive`, whose todo
 // the instance's sequence editor stages; git, spawned by the main process, runs
-// the app's GIT_SEQUENCE_EDITOR helper — the app's own binary run as Node
-// (`ELECTRON_RUN_AS_NODE` with `process.execPath`) — which puts that todo in
-// place of git's and deletes it. `wasApplied` is that deletion. Had the helper
-// not run, git's own todo would keep every commit and the action would fail
-// with "never reached git" (rebase.ts). The Electron run here is the one in
-// node_modules, whose fuses are all on: this catches a helper that cannot run,
-// not a RunAsNode fuse turned off, until phase E points `executablePath` at the
-// packaged app (ADR-0032).
+// the app's GIT_SEQUENCE_EDITOR helper — the app's own binary started again in
+// its helper mode (`process.execPath` with the helper's script; ADR-0039) —
+// which puts that todo in place of git's and deletes it. `wasApplied` is that
+// deletion. Had the helper not run, git's own todo would keep every commit and
+// the action would fail with "never reached git" (rebase.ts). It runs on the
+// unpackaged build in node_modules (CI's desktop-e2e) and, with
+// `GING_E2E_APP`, on the installed app with its RunAsNode fuse off
+// (desktop-release.yml; launch.ts, ADR-0032).
 
 /** What the page's failure report leaves in the log (graph.spec.ts). */
 const WEBVIEW_FAILURE = /ERROR: webview |"reportError"/;

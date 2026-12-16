@@ -13,6 +13,7 @@
     "package": "pnpm run clean && node esbuild.js --production && electron-builder --publish never"
   },
   "devDependencies": {
+    "@electron/fuses": "1.8.0",
     "@ging/core": "workspace:*",
     "@ging/shared": "workspace:*",
     "@ging/webview": "workspace:*",

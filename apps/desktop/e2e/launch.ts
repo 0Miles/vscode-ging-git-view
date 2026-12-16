@@ -11,6 +11,13 @@ export const APP_DIR = path.resolve(__dirname, "..");
 export const ELECTRON = require("electron") as unknown as string;
 /** Loaded ahead of the app's main: see quietWindows.js. */
 const QUIET_WINDOWS = path.join(__dirname, "quietWindows.js");
+/**
+ * An installed GING's executable to drive in place of the unpackaged build,
+ * when set: CI's inspectable copy of the app its installer installed, the one
+ * fuse Playwright needs, EnableNodeCliInspectArguments, turned back on and
+ * RunAsNode left off (desktop-release.yml, ADR-0039).
+ */
+const INSTALLED_APP = process.env.GING_E2E_APP || null;
 
 /**
  * What every E2E launch loads ahead of the app's main, as Electron's own `-r`
@@ -37,14 +44,25 @@ export function preloads(): string[] {
  * `GING_E2E_SHOW=1` shows them as the app would, to watch a run. It goes
  * when the run that launched it does, however that run ends
  * (exitWithRunner.js). `GING_E2E_SLOW_GIT_MS` slows its git (slowGit.ts).
+ *
+ * With `GING_E2E_APP` set, the installed app runs instead (`INSTALLED_APP`),
+ * with `args` less the app directory and without the `-r` preloads:
+ * - A packaged app runs its own main; given the app directory, it would take
+ *   it for a repository to open.
+ * - `-r` is Electron's default app's, which runs an unpackaged `electron
+ *   <app>`; a packaged app has none, and would take `-r` and the file after it
+ *   for arguments of its own. Neither file is in the installed app either.
+ *   Nor are they needed there: that run is CI's, on a machine that is nobody's
+ *   desktop and goes with the job.
  */
 export async function launchApp(
   args: string[],
   env: NodeJS.ProcessEnv
 ): Promise<ElectronApplication> {
   const app = await _electron.launch({
-    executablePath: ELECTRON,
-    args: [...preloads(), ...args],
+    ...(INSTALLED_APP === null
+      ? { executablePath: ELECTRON, args: [...preloads(), ...args] }
+      : { executablePath: INSTALLED_APP, args: args.filter((arg) => arg !== APP_DIR) }),
     env: slowGitEnv(env) as Record<string, string>,
     cwd: env.HOME
   });
