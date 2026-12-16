@@ -76,19 +76,30 @@ export const folderDialogs = (electronApp: ElectronApplication) =>
 
 /** Every message box answered with its first button — or the `n`th box with
  *  button `answers[n]`, where given — and kept, as the app put it, for
- *  `messageBoxes` to read. */
+ *  `messageBoxes` to read. With `keepIn`, each is also written to that file,
+ *  a line of JSON, before it is answered: what a box said can then be read
+ *  once the app has gone, as it does when the answer quits it (the update's
+ *  Restart Now, autoUpdate.spec.ts). */
 export async function answerMessageBoxes(
   electronApp: ElectronApplication,
-  answers: number[] = []
+  answers: number[] = [],
+  keepIn: string | null = null
 ): Promise<void> {
-  await electronApp.evaluate(({ dialog }, buttons) => {
-    const asked: unknown[] = [];
-    (globalThis as Record<string, unknown>).askedBoxes = asked;
-    dialog.showMessageBox = (async (...args: unknown[]) => {
-      asked.push(args.at(-1));
-      return { response: buttons[asked.length - 1] ?? 0, checkboxChecked: false };
-    }) as typeof dialog.showMessageBox;
-  }, answers);
+  await electronApp.evaluate(
+    ({ dialog }, [buttons, file]) => {
+      const asked: unknown[] = [];
+      (globalThis as Record<string, unknown>).askedBoxes = asked;
+      const fs =
+        file === null ? null : (process.mainModule!.require("node:fs") as typeof import("node:fs"));
+      dialog.showMessageBox = (async (...args: unknown[]) => {
+        const box = args.at(-1);
+        asked.push(box);
+        fs?.appendFileSync(file!, `${JSON.stringify(box)}\n`);
+        return { response: buttons[asked.length - 1] ?? 0, checkboxChecked: false };
+      }) as typeof dialog.showMessageBox;
+    },
+    [answers, keepIn] as const
+  );
 }
 
 /** The message boxes shown since `answerMessageBoxes`. */

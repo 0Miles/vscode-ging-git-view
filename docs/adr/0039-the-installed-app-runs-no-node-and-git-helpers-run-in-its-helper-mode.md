@@ -66,3 +66,12 @@ PR dry run 的觸發路徑包含 helper 的來源(`helperLaunch.ts`、askpass / 
 - **保留兩個 fuse 開著並寫明風險**(run1216 kickoff 的代答):維護者否決，理由見上。
 - **一開始就做原生 trampoline**:每個平台的 CI 都要原生工具鏈，多一份要維護的原生程式碼;留作啟動時間或 Dock 圖示不合格時的退路。
 - **另外打包一份 Node runtime 給 helper 用**:安裝包變大，多一份要跟著安全更新的 runtime。
+
+## 補記(2026-12-16,#712):自動更新的端到端也用可檢查副本
+
+`.github/workflows/desktop-update-e2e.yml` 在 Windows(NSIS)與 Linux(AppImage)各建 0.0.1 與 0.0.2,安裝 0.0.1,由 Playwright 驅動它的可檢查副本跑 `apps/desktop/e2e/autoUpdate.spec.ts`。副本不在安裝位置，更新仍落在安裝位置:
+
+- **Windows**:副本是安裝資料夾的複製。0.0.1 下載的 NSIS 安裝檔以 `--updated` 執行時，照 registry 記下的安裝位置更新，與誰啟動它無關;斷言讀的是那個安裝的解除安裝 entry 的 `DisplayVersion` 與安裝位置的 `GING.exe` 版本。
+- **Linux**:副本是 AppImage 內容(`--appimage-extract`)的複製,E2E 啟動它時把 `APPIMAGE` 設成安裝的 AppImage 路徑、`APPDIR` 設成副本的資料夾(以執行檔的實際路徑拼寫，與 Linux 上 `process.execPath` 讀 `/proc/self/exe` 的結果一致),等同 AppImage runtime 對 image 與掛載點會設的值;ADR-0040 的 `updateKind` 只在執行檔位於 `APPDIR` 內時啟用 updater。electron-updater 換掉的是 `APPIMAGE` 那個檔案。更新後的 AppImage 由 updater 直接啟動，帶著 `APPIMAGE_EXTRACT_AND_RUN=1`,runner 不需要 FUSE。
+
+兩版的 feed 都在建置時指向 `127.0.0.1` 的 generic server(`apps/desktop/smoke/localFeedConfig.js`),產品本身沒有改 feed 的出口(ADR-0032)。ADR-0040 說的「建置時以命令列換掉 `publish`」,做法是命令列的 `--config` 指向這份檔案，而不用 `-c.publish.*`:那些值會併進 `electron-builder.yml` 裡 GitHub provider 的 `owner` / `repo`,generic provider 不接受。

@@ -5,6 +5,8 @@ node_modules/
 /apps/desktop/e2e-results/
 # The desktop installers (apps/desktop/electron-builder.yml)
 /apps/desktop/dist/
+# The update E2E's two builds (.github/workflows/desktop-update-e2e.yml)
+/apps/desktop/dist-update/
 *.vsix
 
 # Copied into the extension at build / package time (esbuild.js, vscode:prepublish)
