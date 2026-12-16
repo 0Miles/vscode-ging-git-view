@@ -13,7 +13,7 @@ name: Desktop Update E2E
 # server on 127.0.0.1 rather than to GitHub (apps/desktop/smoke/
 # localFeedConfig.js): the product has no way to be pointed elsewhere
 # (ADR-0032), only these two builds are, when they are built. The server is
-# the spec's own (e2e/updateFeed.ts): 0.0.2's build folder, or 0.0.1's for
+# the spec's own (e2e/feedServer.ts): 0.0.2's build folder, or 0.0.1's for
 # the feed with nothing new, at that address.
 #
 # 0.0.1 is installed as a user would — the NSIS installer silently, the
@@ -41,7 +41,7 @@ on:
       - apps/desktop/smoke/**
       - apps/desktop/playwright.config.ts
       - apps/desktop/e2e/autoUpdate.spec.ts
-      - apps/desktop/e2e/updateFeed.ts
+      - apps/desktop/e2e/feedServer.ts
       - apps/desktop/e2e/launch.ts
       - apps/desktop/e2e/mainProcess.ts
       - apps/desktop/e2e/fixtureRepo.ts
@@ -89,7 +89,8 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
       # What 0.0.1 reads its updates from, as electron-builder wrote it into
-      # the app; and 0.0.2's channel file, which the feed serves.
+      # the app; and each build's channel file, which the feed serves,
+      # checked as desktop-release.yml checks the release's (#711).
       - name: Check where the builds point
         shell: bash
         run: |
@@ -98,9 +99,7 @@ jobs:
           grep -q "provider: generic" "$yml"
           grep -qF "$GING_UPDATE_FEED" "$yml"
           for version in 0.0.1 0.0.2; do
-            channel=$(ls apps/desktop/dist-update/$version/latest*.yml)
-            cat "$channel"
-            grep -q "^version: $version$" "$channel"
+            node apps/desktop/smoke/updateFeed.js "$(ls apps/desktop/dist-update/$version/latest*.yml)" "$version"
           done
       - name: Install 0.0.1 (Windows)
         if: runner.os == 'Windows'

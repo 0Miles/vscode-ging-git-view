@@ -6,11 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   isChannelFile,
-  startUpdateFeed,
-  type UpdateFeed,
-  updateFiles,
+  startFeedServer,
+  type FeedServer,
   withWrongSha512
-} from "@ging/desktop/e2e/updateFeed";
+} from "@ging/desktop/e2e/feedServer";
 
 // The update E2E's local feed (#712, autoUpdate.spec.ts): the folder an
 // electron-builder build wrote, served on 127.0.0.1 as a generic provider's
@@ -41,16 +40,6 @@ releaseDate: '2026-12-16T08:00:00.000Z'
 
 const ORIGINAL_SHA =
   "Bv7oUvcLDhGqxjVkb3MbbfP2wPHf02mQKNx4M5qHT3W5xTzX9ZcmlOOBEhKk7a2RA0cVpdj5Tch/s3dXfkJPPQ==";
-
-describe("updateFiles", () => {
-  it("names the installer a channel file points at, once", () => {
-    expect(updateFiles(LATEST_YML)).toEqual(["GING-Setup-0.0.2-x64.exe"]);
-  });
-
-  it("reads quoted and unquoted entries alike", () => {
-    expect(updateFiles(LATEST_LINUX_YML)).toEqual(["GING-0.0.2.AppImage"]);
-  });
-});
 
 /** `yml` with its checksums blanked out. */
 const withoutSha512 = (yml: string) => yml.replaceAll(/sha512: .*/g, "sha512: _");
@@ -83,9 +72,9 @@ describe("isChannelFile", () => {
   });
 });
 
-describe("startUpdateFeed", () => {
+describe("startFeedServer", () => {
   let dir: string;
-  let feed: UpdateFeed | null = null;
+  let feed: FeedServer | null = null;
 
   beforeEach(() => {
     dir = mkdtempSync(path.join(os.tmpdir(), "ging-feed-"));
@@ -105,12 +94,12 @@ describe("startUpdateFeed", () => {
     fetch(new URL(file, feed!.url), { headers });
 
   it("is on 127.0.0.1, at the port asked for or one the system picks", async () => {
-    feed = await startUpdateFeed({ dir });
+    feed = await startFeedServer({ dir });
     expect(feed.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
   });
 
   it("serves the folder's files and keeps each request, in order", async () => {
-    feed = await startUpdateFeed({ dir });
+    feed = await startFeedServer({ dir });
     const yml = await get("latest.yml?noCache=1abc");
     expect(yml.status).toBe(200);
     expect(await yml.text()).toBe(LATEST_YML);
@@ -124,7 +113,7 @@ describe("startUpdateFeed", () => {
   });
 
   it("answers a range with the whole file, and says it takes none", async () => {
-    feed = await startUpdateFeed({ dir });
+    feed = await startFeedServer({ dir });
     const partial = await get("GING-Setup-0.0.2-x64.exe", { Range: "bytes=0-3" });
     expect(partial.status).toBe(200);
     expect(partial.headers.get("accept-ranges")).toBeNull();
@@ -135,7 +124,7 @@ describe("startUpdateFeed", () => {
   });
 
   it("serves nothing outside the folder's own files, and keeps those requests too", async () => {
-    feed = await startUpdateFeed({ dir });
+    feed = await startFeedServer({ dir });
     expect((await get("GING-Setup-0.0.1-x64.exe.blockmap")).status).toBe(404);
     expect((await get("win-unpacked/GING.exe")).status).toBe(404);
     expect((await get("%2E%2E%2Fsecret")).status).toBe(404);
@@ -147,7 +136,7 @@ describe("startUpdateFeed", () => {
   });
 
   it("serves the channel files with wrong checksums when asked to, the installer as it is", async () => {
-    feed = await startUpdateFeed({ dir, wrongSha512: true });
+    feed = await startFeedServer({ dir, wrongSha512: true });
     const yml = await (await get("latest.yml")).text();
     expect(yml).not.toContain(ORIGINAL_SHA);
     expect(yml).toBe(withWrongSha512(LATEST_YML));
@@ -155,10 +144,10 @@ describe("startUpdateFeed", () => {
   });
 
   it("listens at the port it is given", async () => {
-    const first = await startUpdateFeed({ dir });
+    const first = await startFeedServer({ dir });
     const port = Number(new URL(first.url).port);
     await first.close();
-    feed = await startUpdateFeed({ dir, port });
+    feed = await startFeedServer({ dir, port });
     expect(feed.url).toBe(`http://127.0.0.1:${port}/`);
   });
 });

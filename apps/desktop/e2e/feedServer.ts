@@ -8,7 +8,7 @@ import path from "node:path";
  *  path, decoded, without its leading `/` and its query) and its `Range`. */
 export type FeedRequest = { method: string; file: string; range: string | null };
 
-export type UpdateFeed = {
+export type FeedServer = {
   /** The generic provider's base URL: `http://127.0.0.1:<port>/`. */
   url: string;
   /** Every request so far, in the order they arrived. */
@@ -16,7 +16,7 @@ export type UpdateFeed = {
   close(): Promise<void>;
 };
 
-export type UpdateFeedOptions = {
+export type FeedServerOptions = {
   /** The folder an electron-builder build wrote: its channel file
    *  (`latest.yml`, `latest-linux.yml`) and the installer it points at. */
   dir: string;
@@ -32,15 +32,6 @@ export type UpdateFeedOptions = {
  *  `latest.yml` on Windows, `latest-linux.yml` on Linux. */
 export const isChannelFile = (file: string): boolean => /^latest(?:-[\w-]+)?\.yml$/.test(file);
 
-/** The files a channel file points the updater at (its `files` entries'
- *  `url` and its `path`), each once, in the order they appear. */
-export function updateFiles(yml: string): string[] {
-  const names = [...yml.matchAll(/^\s*(?:-\s+url|path):\s*(.+?)\s*$/gm)].map(([, value]) =>
-    value!.replace(/^(["'])(.*)\1$/, "$2")
-  );
-  return [...new Set(names)];
-}
-
 /** A sha512 that is not the installer's: of a text that is not it. In base64,
  *  as electron-builder writes the installer's. */
 const WRONG_SHA512 = createHash("sha512").update("not the update").digest("base64");
@@ -50,7 +41,7 @@ export const withWrongSha512 = (yml: string): string =>
   yml.replaceAll(/^(\s*sha512:\s*).*$/gm, `$1${WRONG_SHA512}`);
 
 /**
- * The update E2E's feed (#712): a generic provider's server for the folder
+ * The update E2E's feed server (#712): a generic provider's server for the folder
  * `dir`, as electron-updater reads one — the channel file, then the
  * installer it names. Bound to 127.0.0.1 (ADR-0032: the network is local
  * only). Only the folder's own files are served; anything else, a blockmap
@@ -62,11 +53,11 @@ export const withWrongSha512 = (yml: string): string =>
  * sha512 either way. Each update is thus one plain download, the same each
  * run.
  */
-export async function startUpdateFeed({
+export async function startFeedServer({
   dir,
   port = 0,
   wrongSha512 = false
-}: UpdateFeedOptions): Promise<UpdateFeed> {
+}: FeedServerOptions): Promise<FeedServer> {
   const requests: FeedRequest[] = [];
   const server = http.createServer(async (req, res) => {
     const { pathname } = new URL(req.url ?? "/", "http://feed");

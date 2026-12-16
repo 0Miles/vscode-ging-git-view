@@ -8,7 +8,12 @@ import { type ElectronApplication, expect, test } from "@playwright/test";
 import { isolatedGitEnv } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
 import { answerMessageBoxes } from "./mainProcess";
-import { type FeedRequest, startUpdateFeed, type UpdateFeed, updateFiles } from "./updateFeed";
+import { type FeedRequest, type FeedServer, startFeedServer } from "./feedServer";
+
+/** #711's reading of a channel file (smoke/updateFeed.js, plain CommonJS). */
+const { readFeed } = require("../smoke/updateFeed.js") as {
+  readFeed(text: string): { version: string | null; files: { url: string }[] };
+};
 
 // The app updating itself, end to end (#712; the updater is #711's): an
 // installed GING 0.0.1 on Windows (NSIS) or Linux (AppImage) checks a feed,
@@ -25,7 +30,7 @@ import { type FeedRequest, startUpdateFeed, type UpdateFeed, updateFiles } from 
 // the install it finds in the registry; on Linux a copy of the AppImage's
 // contents, started with APPIMAGE naming the installed AppImage as the
 // AppImage runtime would, which is the file the updater replaces. The
-// server is this spec's own (updateFeed.ts), at the port the builds were
+// server is this spec's own (feedServer.ts), at the port the builds were
 // given:
 //
 //   GING_E2E_UPDATE_FEED       the feed's URL, http://127.0.0.1:<port>/
@@ -73,15 +78,15 @@ test.describe.configure({ timeout: 10 * 60_000 });
 let scratch: string;
 let env: NodeJS.ProcessEnv;
 let app: ElectronApplication | null = null;
-let feed: UpdateFeed | null = null;
+let feed: FeedServer | null = null;
 
 const userData = () => path.join(scratch, "userData");
 const boxesFile = () => path.join(scratch, "boxes.jsonl");
 
 /** The feed at the port the builds were given, serving `dir`. */
-function serve(dir: string, wrongSha512 = false): Promise<UpdateFeed> {
+function serve(dir: string, wrongSha512 = false): Promise<FeedServer> {
   const port = Number(new URL(FEED_URL!).port);
-  return startUpdateFeed({ dir, port, wrongSha512 });
+  return startFeedServer({ dir, port, wrongSha512 });
 }
 
 /** The installed 0.0.1, driven through its inspectable copy; every message
@@ -261,7 +266,9 @@ test.afterEach(async () => {
 
 /** The installer files 0.0.2's channel file points at. */
 const newInstallers = () =>
-  updateFiles(readFileSync(path.join(wanted("GING_E2E_UPDATE_NEW"), CHANNEL_FILE), "utf8"));
+  readFeed(readFileSync(path.join(wanted("GING_E2E_UPDATE_NEW"), CHANNEL_FILE), "utf8")).files.map(
+    ({ url }) => url
+  );
 
 /** Whether the feed was asked for the channel file first, and for one of
  *  `installers` after it. */

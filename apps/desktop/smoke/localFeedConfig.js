@@ -3,7 +3,7 @@
  * but published to a generic server on this machine, at the version the
  * build is for and into a folder of its own. The old build reads its updates
  * from that server (the app-update.yml electron-builder writes into it), and
- * the new build's folder is what the server serves (e2e/updateFeed.ts).
+ * the new build's folder is what the server serves (e2e/feedServer.ts).
  *
  *   GING_UPDATE_FEED=http://127.0.0.1:<port>/ GING_UPDATE_VERSION=0.0.1 \
  *   GING_UPDATE_OUTPUT=dist-update/0.0.1 \
