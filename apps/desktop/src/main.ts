@@ -137,6 +137,7 @@ import {
 import { launchTerminal, terminalLaunches } from "./terminal";
 import { type Theme, themeFor } from "./theme";
 import { readThemeChoice, writeThemeChoice } from "./themeChoice";
+import { createUpdateController, type UpdateController, updateKind } from "./updates";
 import { createWorktreeRemover } from "./worktreeRemoval";
 
 /**
@@ -431,6 +432,8 @@ if (cliArgs !== null) {
   /** Settles once every clone cancelled as its new tab closed, or as the
    *  window went, has ended (#395, #501). */
   let clonesEnded: Promise<unknown> = Promise.resolve();
+  /** The app updating itself (#711, ADR-0040), once the app is ready. */
+  let updates: UpdateController | null = null;
 
   const tabList = () => tabWindow?.tabs.list() ?? [];
   const focusedTab = () => tabWindow?.tabs.focused() ?? null;
@@ -555,6 +558,8 @@ if (cliArgs !== null) {
             : dialog.showMessageBox(owner, message));
         });
       },
+      // #711's, Windows and Linux only: said in system dialogs.
+      checkForUpdates: () => void updates?.checkNow(),
       // In a system dialog, so it needs no page: the window's will do behind
       // a notice.
       versionInfo: () => {
@@ -910,6 +915,9 @@ if (cliArgs !== null) {
     if (logClosed) return;
     event.preventDefault();
     laterLaunches.quitBegan();
+    // No more checks; a version downloaded installs as the app quits
+    // (electron-updater's own `quit` handler), said in the log first.
+    updates?.dispose();
     disposeWindow();
     void clonesEnded
       .then(async () => {
@@ -947,6 +955,25 @@ if (cliArgs !== null) {
       ]
     });
     shared = host;
+    // Made here, not run: it first looks a minute after the window is there.
+    updates = createUpdateController({
+      kind: updateKind({ platform: process.platform, packaged: app.isPackaged, env: process.env }),
+      // Loaded only for a copy that updates itself, at its first check: a
+      // helper start (ADR-0039) or another copy never loads it.
+      createUpdater: async (kind) => {
+        const { AppImageUpdater, NsisUpdater } = await import("electron-updater");
+        return kind === "nsis" ? new NsisUpdater() : new AppImageUpdater();
+      },
+      currentVersion: app.getVersion(),
+      // Looked up when shown, as `dialogsFor`'s are (ADR-0032): over the
+      // window while it is there.
+      dialogs: () => {
+        const window = liveWindow();
+        return window === null ? windowlessDialogs : dialogsFor(window);
+      },
+      l10n: host.l10n,
+      logger
+    });
     /** Where every link out of a page of the app goes: the browser, when it is
      *  a web address (`openWebUrl`), and nowhere else (#391). */
     const linksOut = { openExternalUrl: (url: string) => openWebUrl(host.os, logger, url) };
@@ -1041,6 +1068,7 @@ if (cliArgs !== null) {
     keepPageInPlace(owner.webContents, linksOut);
     owner.webContents.on("before-input-event", switchTabOnKey);
     win = owner;
+    updates.start();
     /** Prompts whose questions nobody sees: the window's page listens for
      *  none. What runs with them asks only in system dialogs. */
     const dialogsOnly = () =>
