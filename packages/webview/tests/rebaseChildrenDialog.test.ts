@@ -50,9 +50,14 @@ function node(
 //   topic (HEAD): base ← keep ← w1 ← w2
 //   twin / twin2: base ← x1 ← x2, two branches on the one tip
 //   main:         base ← target
+//   stray:        stray0 ← stray, hanging off a commit outside the loaded window
 // The 子分支 themselves are the backend's answer, below: the webview never
 // needs their commits (ADR-0038).
 const commits: GitCommitNode[] = [
+  node("stray", ["stray0"], "past the loaded window", [
+    { hash: "stray", name: "stray", type: "head" }
+  ]),
+  node("stray0", ["ancient"], "on the window's edge"),
   node("x2", ["x1"], "twin two", [
     { hash: "x2", name: "twin", type: "head" },
     { hash: "x2", name: "twin2", type: "head" }
@@ -166,7 +171,7 @@ describe("「一併搬動子分支」 on the rebase dialogs", () => {
     receive({
       command: "loadBranches",
       token: 0,
-      branches: ["main", "topic", "twin", "twin2"],
+      branches: ["main", "topic", "twin", "twin2", "stray"],
       head: "topic",
       hard: true,
       isRepo: true,
@@ -406,7 +411,60 @@ describe("「一併搬動子分支」 on the rebase dialogs", () => {
     expect(moveBox()).not.toBeNull();
   });
 
+  it("offers the option over skipped 子分支 alone, listing each with why and untickable", () => {
+    openRebaseOn({ supported: true, children: [], skipped: ANSWER.skipped });
+
+    expect(moveBox()).not.toBeNull();
+    expect(moveBox()!.checked).toBe(false);
+    tick(moveBox(), true);
+
+    const rows = childRows();
+    expect(rows.map(rowName)).toEqual(["elsewhere", "flattened", "merged"]);
+    expect(rows.every((row) => row.classList.contains("rebaseChildSkipped"))).toBe(true);
+    expect(rows.map((row) => row.querySelector(".rebaseChildSkipReason")!.textContent)).toEqual([
+      L.dialogRebaseChildrenSkippedCheckedOutElsewhere,
+      L.dialogRebaseChildrenSkippedSquashedMergeSide,
+      L.dialogRebaseChildrenSkippedContainsMerge
+    ]);
+    for (const row of rows) {
+      const box = row.querySelector<HTMLInputElement>("input")!;
+      expect(box.disabled, rowName(row)!).toBe(true);
+      expect(box.checked, rowName(row)!).toBe(false);
+    }
+
+    // Nothing can be moved, so nothing changes what runs.
+    expect(printedCommand()).toBe("git rebase target");
+    clickId("dialogAction");
+    expect(sentRebases()).toEqual([REBASE_ON_TARGET]);
+  });
+
   describe("on the range dialog", () => {
+    it("neither asks nor offers over a list that may be short", () => {
+      // `stray0`'s parent was never loaded, so how far the range runs is
+      // unknown. The move writes the parent's picks into one todo with the
+      // children, and a short list there would drop commits nobody was shown
+      // (ADR-0023), so the option is not offered at all.
+      compareRows("base", "stray");
+      rightClick(graphRow("target"));
+      clickItem(rebaseSelection(2));
+
+      expect(document.querySelectorAll("#dialog .rebasePickRow").length).toBeGreaterThan(0);
+      expect(childQueries()).toEqual([]);
+      expect(document.querySelector("#dialog #rebaseChildren")).toBeNull();
+      expect(moveBox()).toBeNull();
+
+      clickId("dialogAction");
+      expect(sentRebases()).toEqual([
+        {
+          command: "rebaseOnto",
+          repo: DEFAULT_REPO,
+          newBase: "target",
+          upstream: "init",
+          tip: "stray"
+        }
+      ]);
+    });
+
     it("asks for the range it moves, and sends its children along", () => {
       // `keep` and `w2` selected, `w1` not: the list opens with a hole, so
       // the command is already interactive.
