@@ -442,6 +442,36 @@ describe("rebaseWithChildren", () => {
     expect(await continueOperation(client())).toEqual(["feat-b", "feat-d"]);
   });
 
+  // Review F4: a merge resolved to ours but not yet concluded leaves
+  // MERGE_HEAD behind, which does not stop git from rebasing; the move is
+  // recorded all the same, and its children named.
+  function mergeResolvedToOurs() {
+    git(["checkout", "-q", "-b", "clash", base], repo);
+    commit("clash", "shared.txt", "from clash");
+    git(["checkout", "-q", "topic"], repo);
+    expect(cp.spawnSync("git", ["merge", "clash"], { cwd: repo, stdio: "pipe" }).status).not.toBe(
+      0
+    );
+    git(["checkout", "--ours", "shared.txt"], repo);
+    git(["add", "shared.txt"], repo);
+    expect(fs.existsSync(path.join(repo, ".git", "MERGE_HEAD"))).toBe(true);
+  }
+
+  it("names the children it moved with a resolved merge still unconcluded", async () => {
+    mergeResolvedToOurs();
+
+    expect(await move("quiet", ["feat-b", "feat-d"])).toEqual(["feat-b", "feat-d"]);
+  });
+
+  it("names them through the Continue too, with a resolved merge still unconcluded", async () => {
+    mergeResolvedToOurs();
+    await expect(move("main", ["feat-b", "feat-d"])).rejects.toThrow();
+    fs.writeFileSync(path.join(repo, "shared.txt"), "resolved\n");
+    git(["add", "shared.txt"], repo);
+
+    expect(await continueOperation(client())).toEqual(["feat-b", "feat-d"]);
+  });
+
   it("says which child it stopped in, and how many branches are left, on a child's conflict", async () => {
     // b2 adds quiet.txt, which `quiet` adds too: onto it, only feat-b's own
     // section conflicts.

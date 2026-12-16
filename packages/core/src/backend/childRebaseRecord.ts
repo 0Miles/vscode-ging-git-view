@@ -71,10 +71,11 @@ function isPausedRebase(gitDir: string, recorded: Recorded): boolean {
 
 /**
  * Note that a rebase of `start.tip` moving `start.children` along is about
- * to start, and say whether it was noted. It is not while an operation is
- * already in progress there: git will refuse to start this one, and the
- * record of the one paused stays as it is. Throws when `tip` names no
- * commit, as the rebase would.
+ * to start, and say whether it was noted. It is not while a rebase is
+ * already paused there: git will refuse to start this one, and the record of
+ * the one paused stays as it is. Any other operation in progress (a merge
+ * resolved but not yet concluded, say) does not stop git from rebasing, so
+ * this one is noted. Throws when `tip` names no commit, as the rebase would.
  */
 export async function beginChildRebase(
   git: SimpleGit,
@@ -82,7 +83,7 @@ export async function beginChildRebase(
   records: ChildRebaseRecords = childRebaseRecords
 ): Promise<boolean> {
   const gitDir = await absoluteGitDir(git);
-  if (gitDir === null || (await detectOperation(git)) !== null) return false;
+  if (gitDir === null || (await detectOperation(git)) === "rebase") return false;
   const origHead = (await git.raw(["rev-parse", "--verify", `${start.tip}^{commit}`])).trim();
   records.set(gitDir, { origHead, children: [...start.children] });
   return true;
@@ -161,8 +162,8 @@ export async function settleChildRebase(
  * starts, and answer the children it moved when it finished at once. When it
  * stops on a conflict the record stays for the Continue that finishes it, and
  * the conflict goes on to the caller; when it fails without starting, the
- * record goes too. With an operation already in progress nothing is recorded
- * (git refuses the rebase), so the paused one's record is left alone.
+ * record goes too. With a rebase already paused nothing is recorded (git
+ * refuses this one), so the paused one's record is left alone.
  */
 export async function runChildRebase(
   git: SimpleGit,
