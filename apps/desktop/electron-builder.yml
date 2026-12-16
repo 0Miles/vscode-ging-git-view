@@ -24,6 +24,15 @@ files:
 # cannot be run.
 asar: false
 
+# ADR-0039: the installed app can neither be run as Node (ELECTRON_RUN_AS_NODE)
+# nor have code put into it through --inspect. Git's helpers start the app
+# itself instead, which runs them in its main process (src/helperMode.ts).
+# Written out, not left to electron-builder's defaults; the other fuses keep
+# Electron's. desktop-release.yml reads both back off each installed app.
+electronFuses:
+  runAsNode: false
+  enableNodeCliInspectArguments: false
+
 extraMetadata:
   # The package's scoped name is not a valid executable or Debian package
   # name. The app's name, and so its user-data folder, is productName either

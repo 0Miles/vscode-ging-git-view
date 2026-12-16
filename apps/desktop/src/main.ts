@@ -81,6 +81,7 @@ import { type AppCommands, createAppCommands } from "./appCommands";
 import { type AppMenuCommands, appMenuTemplate, menuFocus, tabSwitchStep } from "./appMenu";
 import { CHANNELS } from "./channels";
 import { createGraphInstance, type GraphInstance, type InstanceCommands } from "./graphInstance";
+import { desktopHelperLaunch, runHelper, startMainProcess } from "./helperMode";
 import { handleLaterLaunches, tabTook } from "./laterLaunches";
 import {
   type LaunchCommandLine,
@@ -347,7 +348,18 @@ const tabAsks = (tab: { content: { page: { asking: boolean } } }) => tab.content
 const thisLaunch: LaunchCommandLine = { argv: process.argv, workingDirectory: process.cwd() };
 const runtime: LaunchRuntime = { defaultApp: process.defaultApp === true };
 
-if (app.requestSingleInstanceLock(thisLaunch)) {
+/** git running one of the app's helpers, which runs and exits (ADR-0039); or
+ *  the app, holding the single-instance lock or handing this launch to the
+ *  one that holds it. */
+const started = startMainProcess({
+  app,
+  commandLine: thisLaunch,
+  runtime,
+  helperDir: __dirname,
+  run: (call) => runHelper(call, process.env)
+});
+
+if (started === "first") {
   // Only the process holding the lock writes the log: the lock's scope is the
   // user data folder the log is in (ADR-0032), so the file is this process's.
   const logger = createDesktopLogger({
@@ -867,6 +879,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       userDataPath: app.getPath("userData"),
       locale: app.getLocale(),
       helperDir: __dirname,
+      helperLaunch: desktopHelperLaunch(thisLaunch, runtime),
       logger,
       clipboard: createDesktopClipboard(clipboard),
       os: systemOs,
@@ -1469,7 +1482,7 @@ if (app.requestSingleInstanceLock(thisLaunch)) {
       .catch((e: unknown) => logger.logError(`tabs: restoring failed: ${String(e)}`));
     void open(await launchTarget);
   });
-} else {
+} else if (started === "later") {
   // Another GING holds the lock and has been handed `thisLaunch`.
   app.quit();
 }
