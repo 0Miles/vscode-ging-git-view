@@ -77,7 +77,12 @@ test("a file clicked in the Commit Details View opens its diff over the graph, s
   // As a user gets there: the newest commit's details, then its one file.
   await page.locator("#commitTable tr.commit").first().click();
   const changed = page.locator(".gitFile", { hasText: "file.txt" });
-  await changed.click();
+  // On the row's own icon, not the row's middle: the row spans the column,
+  // and its buttons (Open File, Copy File Path and the rest, clickable while
+  // still transparent, each stopping the click) sit after the name. Where the
+  // middle falls among them depends on the platform's font: on Windows it hit
+  // one, and no diff opened (#709).
+  await changed.locator(".gitFileIcon").click();
 
   // The page's first diff: it loads the editor first.
   await diffShown(page);
