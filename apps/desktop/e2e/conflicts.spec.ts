@@ -179,9 +179,11 @@ test("with no merge tool configured, the graph's conflict banner opens the file 
 
   await diffShown(page);
   const viewer = page.locator("#diffViewer");
-  await expect(viewer.locator("#diffViewerTitle")).toContainText("file.txt");
-  // The merge editor's own bar: its save, which no diff carries (#707).
-  await expect(viewer.locator(".diffViewerSave")).toBeVisible();
+  // The merge editor's own bar (#707, as mergeEditor.spec.ts reads it): its
+  // title, its count of conflicts left, and its save, which no diff carries.
+  await expect(viewer.locator(".diffViewerTitle")).toHaveText("Merging file.txt");
+  await expect(viewer.locator(".diffViewerRemaining")).toHaveText("1 conflict left");
+  await expect(viewer.getByRole("button", { name: "Save and Mark Resolved" })).toBeVisible();
   // Nothing said, and nothing ran: git was not left to guess a tool, which
   // would have started one and left its backup.
   expect(await seenBoxes(app!)).toEqual([]);

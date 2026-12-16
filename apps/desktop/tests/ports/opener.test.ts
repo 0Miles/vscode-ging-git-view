@@ -4,13 +4,13 @@ import { describe, expect, it } from "vitest";
 
 import type { L10nArg } from "@ging/core/host/ports";
 import type { DiffRequest, FileRequest } from "@ging/desktop/diffViewer";
+import type { MergeShown } from "@ging/desktop/mergeEditor";
 import {
   createDesktopOpener,
   type FileFacts,
   opensDirectly,
   type OsShell
 } from "@ging/desktop/ports/opener";
-import type { UnmergeableReason } from "@ging/shared/backend/types";
 
 // The desktop Opener (#391), over a fake of what the system opens things
 // with and of the file system: nothing here starts a program, a browser or a
@@ -46,8 +46,7 @@ function setUp({
   showDiff = async (_request: DiffRequest): Promise<boolean> => true,
   showFile = async (_request: FileRequest): Promise<boolean> => true,
   mergeToolConfigured = null as string | null,
-  unmergeable = async (_filePath: string): Promise<UnmergeableReason | null> => null,
-  showMerge = async (_filePath: string): Promise<boolean> => true
+  showMerge = async (_filePath: string): Promise<MergeShown> => "shown"
 } = {}) {
   const calls: unknown[][] = [];
   const logged: string[] = [];
@@ -96,10 +95,6 @@ function setUp({
     files,
     conflicts: {
       configuredMergeTool: async () => mergeToolConfigured,
-      unmergeable: (filePath) => {
-        calls.push(["unmergeable", filePath]);
-        return unmergeable(filePath);
-      },
       showMerge: (filePath) => {
         calls.push(["showMerge", filePath]);
         return showMerge(filePath);
@@ -288,10 +283,7 @@ describe("the desktop Opener's conflicted files (#411)", () => {
     opener.openMergeEditor(REPO, "dir/a b.txt");
     await settled();
 
-    expect(calls).toEqual([
-      ["unmergeable", "dir/a b.txt"],
-      ["showMerge", "dir/a b.txt"]
-    ]);
+    expect(calls).toEqual([["showMerge", "dir/a b.txt"]]);
   });
 
   it.each([
@@ -301,26 +293,26 @@ describe("the desktop Opener's conflicted files (#411)", () => {
   ] as const)(
     "says why a %s file opens in neither, and how to set a merge tool, when none is configured",
     async (reason, key) => {
-      const { opener, calls } = setUp({ unmergeable: async () => reason });
+      const { opener, calls } = setUp({ showMerge: async () => reason });
 
       opener.openMergeEditor(REPO, "a.bin");
       await settled();
 
       expect(calls).toEqual([
-        ["unmergeable", "a.bin"],
+        ["showMerge", "a.bin"],
         ["showError", `mergeEditor.cannotOpen ${key} a.bin mergeEditor.setUpMergeTool`]
       ]);
     }
   );
 
   it("says a file no longer in conflict has none to resolve, opening nothing", async () => {
-    const { opener, calls } = setUp({ unmergeable: async () => "notConflicted" });
+    const { opener, calls } = setUp({ showMerge: async () => "notConflicted" });
 
     opener.openMergeEditor(REPO, "a.txt");
     await settled();
 
     expect(calls).toEqual([
-      ["unmergeable", "a.txt"],
+      ["showMerge", "a.txt"],
       ["showInformation", "mergeTool.notConflicted a.txt"]
     ]);
   });
@@ -330,22 +322,19 @@ describe("the desktop Opener's conflicted files (#411)", () => {
 
     await opener.openConflict("a.txt", "mergeEditor");
 
-    expect(calls).toEqual([
-      ["unmergeable", "a.txt"],
-      ["showMerge", "a.txt"]
-    ]);
+    expect(calls).toEqual([["showMerge", "a.txt"]]);
   });
 
   it("says why the merge editor cannot take a file asked of it, pointing at the merge tool configured", async () => {
     const { opener, calls } = setUp({
       mergeToolConfigured: "meld",
-      unmergeable: async () => "binary"
+      showMerge: async () => "binary"
     });
 
     await opener.openConflict("a.bin", "mergeEditor");
 
     expect(calls).toEqual([
-      ["unmergeable", "a.bin"],
+      ["showMerge", "a.bin"],
       [
         "showError",
         "mergeEditor.cannotOpen mergeEditor.unmergeable.binary a.bin mergeEditor.useMergeTool"
@@ -363,7 +352,7 @@ describe("the desktop Opener's conflicted files (#411)", () => {
 
   it("says, and logs, what kept the merge editor from opening", async () => {
     const { opener, calls, logged } = setUp({
-      unmergeable: async () => {
+      showMerge: async () => {
         throw new Error("git ls-files failed");
       }
     });
@@ -377,7 +366,7 @@ describe("the desktop Opener's conflicted files (#411)", () => {
   });
 
   it("logs a merge editor the Tab's page is gone for", async () => {
-    const { opener, calls, logged } = setUp({ showMerge: async () => false });
+    const { opener, calls, logged } = setUp({ showMerge: async () => "pageGone" });
 
     await opener.openConflict("a.txt");
 

@@ -271,12 +271,12 @@ kit 也多了不出聲的 `currentRepo`,它和 `currentRepoOrSay` 一樣只認 k
 
 ## 補記(2026-12-16,#411)
 
-**桌面版的 `Opener.openMergeEditor` 有了預設規則：替 git 設定了 merge tool(`merge.guitool`,沒有就 `merge.tool`,core 的 `configuredMergeTool`)就交給它，與 #410 相同;沒有設定就開內建的 merge editor(#707 的 `showMerge`)。merge editor 不收的檔案 —— #703 的 `conflictSides` 回答 `mergeable: false`:binary、一邊刪除、超過 5 MiB —— 什麼都不開，用 `showError` 說原因與怎麼設定 merge tool;已經不在衝突中的檔案說它沒有要解決的衝突。** port 的契約註解跟著改寫：宿主自己的 3-way merge editor(VS Code 的;桌面版的內建 merge editor,有設定 merge tool 時改用那個工具)。上面 #410 補記「沒有的宿主用使用者設定的 merge tool」與「都沒有就用 `showError` 說怎麼設定」由本補記取代：後者現在只在使用者指名 merge tool 時發生。VS Code 的實作沒有改。
+**桌面版的 `Opener.openMergeEditor` 有了預設規則：替 git 設定了 merge tool(`merge.guitool`,沒有就 `merge.tool`,core 的 `configuredMergeTool`)就交給它，與 #410 相同;沒有設定就開內建的 merge editor(#707 的 `showMerge`)。merge editor 不收的檔案 —— `showMerge` 以 #703 的 `conflictSides` 判定為 `mergeable: false`:binary、一邊刪除、超過 5 MiB —— 什麼都不開，用 `showError` 說原因與怎麼設定 merge tool;已經不在衝突中的檔案說它沒有要解決的衝突。** port 的契約註解跟著改寫：宿主自己的 3-way merge editor(VS Code 的;桌面版的內建 merge editor,有設定 merge tool 時改用那個工具)。上面 #410 補記「沒有的宿主用使用者設定的 merge tool」與「都沒有就用 `showError` 說怎麼設定」由本補記取代：後者現在只在使用者指名 merge tool 時發生。VS Code 的實作沒有改。
 
 - **為什麼依 `merge.tool` 決定。** 設了 merge tool 的使用者已經替 git 選好怎麼合併，#410 以來 GING 也一直交給它;內建 editor 出現後若一律改開它，等於默默換掉使用者選的工具。沒有設定的使用者原本只會看到「請設定 merge tool」的錯誤框，現在直接有東西可用。依據是 git 自己的設定，不是 GING 的新設定：不多一個開關，終端機裡的 `git mergetool` 與 GING 的選擇一致。
 - **兩個入口各自提供另一個選擇，而且兩種都列名字。** working tree 面板衝突列的按鈕(「開啟以解決衝突」)照預設規則，右鍵或鍵盤的選單鍵打開的選單列出「以 merge editor 開啟」「以 merge tool 開啟」;圖形衝突橫幅點檔名照預設規則(仍是圖形的 `openMergeEditor` 請求),右鍵選單由桌面入口經 `GraphMenuContributions.conflictFile` 加入(ADR-0035 的同日補記),送桌面自己的 `graphOpenConflict`,不經 dispatch。只有宿主讀得到 git 設定，頁面不知道預設是哪一個，所以選單不寫「另一個」,兩個都寫。VS Code 的橫幅沒有選單，行為不變。
-- **規則在 [opener.ts](../../apps/desktop/src/ports/opener.ts) 的 `openConflict(filePath, using?)`(`DesktopOpener`),兩個入口都走它。** git 的部分仍由 graph instance 交進來(`ConflictOpening`:`configuredMergeTool`、`unmergeable`、`showMerge`、`mergeTool`),`opener.ts` 照舊不 import git 的東西。指名 merge tool 時直接交給 `ConflictCommands.mergeTool`,沒有設定時說的仍是它的 `mergeTool.notConfigured`。指名 merge editor 而檔案不收時，說原因，請使用者改用 merge tool(有設定時)或設定一個(沒有時)。
-- **判定收不收要讀一次三方內容,`showMerge` 開啟時再讀一次。** 多讀一次只發生在開啟的那一刻，換來 opener 不必知道 merge editor 的訊息格式;兩次之間檔案被解決了，由 `showMerge` 自己的判定接手。
+- **規則在 [opener.ts](../../apps/desktop/src/ports/opener.ts) 的 `openConflict(filePath, using?)`(`DesktopOpener`),兩個入口都走它。** git 的部分仍由 graph instance 交進來(`ConflictOpening`:`configuredMergeTool`、`showMerge`、`mergeTool`),`opener.ts` 照舊不 import git 的東西;讀 merge tool 設定的是 core 的 [conflictOpening.ts](../../packages/core/src/extension/conflictOpening.ts),因為 app 不能自己跑 core 的 git 操作。指名 merge tool 時直接交給 `ConflictCommands.mergeTool`,沒有設定時說的仍是它的 `mergeTool.notConfigured`。指名 merge editor 而檔案不收時，說原因，請使用者改用 merge tool(有設定時)或設定一個(沒有時)。
+- **收不收由 `showMerge` 自己判定，opener 不另外讀。** `showMerge` 讀一次三方內容，收得下就開，收不下就回答原因(`MergeShown`:`shown`、`pageGone` 或 `UnmergeableReason`)、什麼都不開;opener 依原因說話。這樣只讀一次，判定與開啟之間也沒有空檔。
 
 ## 補記(2026-11-17,#404)
 

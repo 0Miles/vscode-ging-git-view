@@ -654,7 +654,8 @@ export function createGraphInstance(
     post: postDiff
   });
   /** Its page asked for a file's merge editor (#707). One it cannot take is
-   *  only logged: which other way to offer is #704's. */
+   *  only logged; the ways into a conflict go through the opener's
+   *  `openConflict` (#704), which says why and offers the merge tool. */
   const openMerge = (file: string) =>
     showMerge(repo, file).then(
       (shown) => {
@@ -666,10 +667,7 @@ export function createGraphInstance(
       }
     );
   // What deciding how a conflicted file opens reads of git (#411).
-  const conflictOpening = createConflictOpening({
-    git: () => gitClient.getInstance(),
-    codec: () => fileCodec(config.fileEncoding())
-  });
+  const conflictOpening = createConflictOpening({ git: () => gitClient.getInstance() });
   const opener = createDesktopOpener({
     ...notifier,
     os: shared.os,
@@ -682,8 +680,8 @@ export function createGraphInstance(
     // A conflicted file, opened by its rule (#411): the merge tool when one
     // is configured, the merge editor (#707) when the file is one it takes.
     conflicts: {
-      ...conflictOpening,
-      showMerge: (filePath) => showMerge(filePath),
+      configuredMergeTool: () => conflictOpening.configuredMergeTool(),
+      showMerge: (filePath) => showMerge(repo, filePath),
       mergeTool: (filePath) => void conflicts.mergeTool(filePath)
     }
   });

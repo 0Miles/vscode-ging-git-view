@@ -19,6 +19,7 @@ import {
   commitDiffRequest,
   isWithin
 } from "@ging/desktop/diffViewer";
+import type { MergeShown } from "@ging/desktop/mergeEditor";
 import { windowsVariable } from "@ging/desktop/terminal";
 import type { UnmergeableReason } from "@ging/shared/backend/types";
 import { webUrl } from "@ging/shared/webUrl";
@@ -209,12 +210,11 @@ export type ConflictOpening = {
   /** The merge tool configured for git, or `null` with none (core's
    *  `configuredMergeTool`): which way the file opens by default. */
   configuredMergeTool(): Promise<string | null>;
-  /** Why the merge editor cannot take the file, or `null` when it can: the
-   *  `reason` of core's `conflictSides` (#703). */
-  unmergeable(filePath: string): Promise<UnmergeableReason | null>;
-  /** Open the merge editor on the file, over the instance's graph (#707);
-   *  resolves to whether it opened. */
-  showMerge(filePath: string): Promise<boolean>;
+  /** Open the merge editor on the file, over the instance's graph (#707's
+   *  `showMerge`): resolves to `"shown"`, to `"pageGone"`, or to why the
+   *  merge editor does not take the file (`conflictSides`, #703), in which
+   *  case nothing opened. Rejects when git failed. */
+  showMerge(filePath: string): Promise<MergeShown>;
   /** Hand the file to the merge tool (core's `ConflictCommands.mergeTool`),
    *  which says what came of it — that none is configured, too. */
   mergeTool(filePath: string): void;
@@ -285,26 +285,25 @@ export function createDesktopOpener(deps: DesktopOpenerDeps): DesktopOpener {
    * configured.
    */
   const mergeEditor = async (filePath: string, tool: string | null): Promise<void> => {
-    const why = await conflicts.unmergeable(filePath);
-    if (why === "notConflicted") {
+    const shown = await conflicts.showMerge(filePath);
+    if (shown === "shown") return;
+    // Its page gone, there is nobody to tell.
+    if (shown === "pageGone") {
+      logger.log(`opener: the merge editor did not open on ${filePath}: the Tab's page is gone`);
+      return;
+    }
+    if (shown === "notConflicted") {
       void prompts.showInformation(l10n.t("mergeTool.notConflicted", filePath));
       return;
     }
-    if (why !== null) {
-      logger.log(`opener: the merge editor does not take ${filePath}: ${why}`);
-      void prompts.showError(
-        l10n.t(
-          "mergeEditor.cannotOpen",
-          l10n.t(UNMERGEABLE[why], filePath),
-          l10n.t(tool === null ? "mergeEditor.setUpMergeTool" : "mergeEditor.useMergeTool")
-        )
-      );
-      return;
-    }
-    // Its page gone, there is nobody to tell.
-    if (!(await conflicts.showMerge(filePath))) {
-      logger.log(`opener: the merge editor did not open on ${filePath}: the Tab's page is gone`);
-    }
+    logger.log(`opener: the merge editor does not take ${filePath}: ${shown}`);
+    void prompts.showError(
+      l10n.t(
+        "mergeEditor.cannotOpen",
+        l10n.t(UNMERGEABLE[shown], filePath),
+        l10n.t(tool === null ? "mergeEditor.setUpMergeTool" : "mergeEditor.useMergeTool")
+      )
+    );
   };
 
   const openConflict = async (filePath: string, using?: ConflictOpener): Promise<void> => {
