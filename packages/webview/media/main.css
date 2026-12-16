@@ -1833,32 +1833,56 @@ body.vscode-high-contrast-light #repoSettingsDrawer select {
 }
 /* The subject column absorbs the width the hash column leaves, and ellipsises
    rather than pushing the dialog wider. */
-#dialog .rebasePickRow td:nth-child(1) {
+#dialog .rebasePickRow td:nth-child(1),
+#dialog .rebaseChildRow td:nth-child(1) {
   width: 100%;
   max-width: 0;
 }
-#dialog .rebasePickRow label {
+#dialog .rebasePickRow label,
+#dialog .rebaseChildRow label {
   display: flex;
   align-items: center;
   gap: 6px;
   cursor: pointer;
 }
-#dialog .rebasePickRow label span {
+#dialog .rebasePickRow label span,
+#dialog .rebaseChildRow label span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#dialog .rebasePickRow input {
+#dialog .rebasePickRow input,
+#dialog .rebaseChildRow input {
   flex: none;
   margin: 0;
 }
-/* A list that may be short cannot be edited, so its rows read as information
-   rather than as controls. */
+/* A list that may be short cannot be edited, and a skipped child branch cannot
+   be moved, so those rows read as information rather than as controls. */
 #dialog .rebasePickRow input:disabled,
-#dialog .rebasePickRow input:disabled + span {
+#dialog .rebasePickRow input:disabled + span,
+#dialog .rebaseChildRow input:disabled,
+#dialog .rebaseChildRow input:disabled + span {
   cursor: default;
   opacity: 0.6;
 }
-#dialog .rebasePickHash {
+/* 「一併搬動子分支」 (#706): the option under the replay list, and the child
+   branches it moves. A skipped one's reason wraps beneath its name, in line
+   with it. */
+#dialog .rebaseChildren .dialogForm {
+  margin-top: 10px;
+}
+#dialog .rebaseChildSkipped td {
+  white-space: normal;
+}
+#dialog .rebaseChildSkipReason {
+  margin-top: 2px;
+  padding-left: calc(6px + 1em);
+}
+#dialog .commandPreview.rebaseUpdateRef {
+  margin-top: 2px;
+  padding-left: 2ch;
+}
+#dialog .rebasePickHash,
+#dialog .rebaseChildCommits {
   padding-left: 10px;
   text-align: right;
   color: var(--vscode-descriptionForeground);
