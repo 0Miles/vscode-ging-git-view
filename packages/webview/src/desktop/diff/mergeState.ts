@@ -89,11 +89,20 @@ export function placeConflicts(blocks: readonly MergeBlock[], working: string): 
   let at = 0;
   const lineAt = (offset: number) => lineCount(working.slice(0, offset)) + 1;
   for (const [index, block] of blocks.entries()) {
-    if (block.kind === "merged") {
-      if (!working.startsWith(block.text, at)) return null;
-      at += block.text.length;
-      continue;
-    }
+    const end = block.kind === "merged" ? mergedEnd(block.text) : conflictEnd(block, index);
+    if (end === null) return null;
+    at = end;
+  }
+  return at === working.length ? placed : null;
+
+  /** Where merged `text` ends, when it is next in `working`; null when not. */
+  function mergedEnd(text: string): number | null {
+    return working.startsWith(text, at) ? at + text.length : null;
+  }
+
+  /** Where conflict `block`, the `index`th of `blocks`, ends in `working`,
+   *  placed as it is found there; null when it cannot be told. */
+  function conflictEnd(block: Conflict, index: number): number | null {
     const marked = markedPattern(block).exec(working.slice(at));
     const isMarked = marked !== null;
     const next = blocks[index + 1];
@@ -120,9 +129,8 @@ export function placeConflicts(blocks: readonly MergeBlock[], working: string): 
       edited: !isMarked && taken === undefined,
       lines: { start: lineAt(at), count: lineCount(text) }
     });
-    at = end;
+    return end;
   }
-  return at === working.length ? placed : null;
 }
 
 export type MergeState = {
