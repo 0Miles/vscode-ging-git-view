@@ -43,6 +43,7 @@ function mockCommands(): { [K in keyof AppMenuCommands]-?: Mock<(repo?: string) 
     versionInfo: vi.fn(),
     toggleSideViews: vi.fn(),
     hideApp: vi.fn(),
+    installCliCommand: vi.fn(),
     openFolder: vi.fn(),
     openRecent: vi.fn(),
     initRepository: vi.fn(),
@@ -475,6 +476,7 @@ describe("the application menu", () => {
       "about",
       "separator",
       MENU_IDS.settings,
+      MENU_IDS.installCli,
       "separator",
       "services",
       "separator",
@@ -493,6 +495,24 @@ describe("the application menu", () => {
     expect(entry(items, MENU_IDS.helpMenu)?.role).toBe("help");
     expect(entry(template(commands), MENU_IDS.helpMenu)?.role).toBeUndefined();
     expect(entry(template(commands), MENU_IDS.appMenu)).toBeUndefined();
+  });
+
+  // #710's: the installers put the command on the PATH elsewhere.
+  it("offers Install 'ging' Command in PATH on macOS only, whatever is in front", () => {
+    for (const focus of FOCUSES) {
+      const commands = mockCommands();
+      const install = entry(template(commands, { focus }, "darwin"), MENU_IDS.installCli);
+      expect(install?.label).toBe("<desktop.menu.installCli>");
+      expect(install?.enabled).toBeUndefined();
+      expect(install?.accelerator).toBeUndefined();
+      click(install);
+      expect(commands.installCliCommand).toHaveBeenCalledWith();
+    }
+    for (const platform of ["linux", "win32"] as const) {
+      expect(
+        entry(template(mockCommands(), { focus: "graph" }, platform), MENU_IDS.installCli)
+      ).toBeUndefined();
+    }
   });
 
   it("spells the View menu out without Reload, which would take the graph's refresh", () => {
