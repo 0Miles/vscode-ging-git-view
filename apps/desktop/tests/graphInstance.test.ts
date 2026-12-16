@@ -135,6 +135,7 @@ function setUp() {
     userDataPath: userData,
     locale: "en",
     helperDir: userData,
+    helperLaunch: { kind: "app", switches: [], appPath: null },
     logger: {
       log: (line) => logged.push(line),
       logError: (line) => logged.push(`ERROR: ${line}`),
