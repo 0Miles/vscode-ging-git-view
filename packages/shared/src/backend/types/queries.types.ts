@@ -1,6 +1,7 @@
 import type {
   BranchSearchEntry,
   BranchRedundancy,
+  ChildRebaseProgress,
   CommitOrdering,
   GitCommitDetails,
   GitCommitNode,
@@ -68,10 +69,16 @@ type QueryPayloads = {
     response: { commitDetails: GitCommitDetails | null };
   };
   /** The in-progress git operation (merge/rebase/cherry-pick/revert) and its
-   *  unresolved conflict files, for the conflict-resolution banner. */
+   *  unresolved conflict files, for the conflict-resolution banner. A rebase
+   *  whose todo moves child branches with `update-ref` also says how far it
+   *  has got (#702); any other answer has no `childRebase`. */
   operationState: {
     request: { repo: string };
-    response: { operation: GitOperation | null; conflictedFiles: string[] };
+    response: {
+      operation: GitOperation | null;
+      conflictedFiles: string[];
+      childRebase?: ChildRebaseProgress;
+    };
   };
   /** An unmerged file as the merge editor reads it (#703): its sides, the
    *  working tree's file and the merge's blocks, or why the editor cannot

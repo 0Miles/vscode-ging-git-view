@@ -7,6 +7,7 @@
 import { type GitClient, gitClientFactory } from "@ging/core/backend/gitClient";
 import { type NetworkGit, stoppableNetworkCommands } from "@ging/core/backend/gitRun";
 import { repoPresence } from "@ging/core/backend/utils/repoPresence";
+import { reportMovedChildBranches } from "@ging/core/extension/childRebaseReport";
 import { createConflictCommands } from "@ging/core/extension/conflictCommands";
 import { createFetchService } from "@ging/core/extension/fetchService";
 import { createFileBlameService } from "@ging/core/extension/fileBlameService";
@@ -366,7 +367,10 @@ export function createGraphInstance(
     diffRun: () => ({ gitPath: shared.gitPath(), repoPath: repo, gitEnv }),
     repo: () => repo,
     signCommits: () => config.signCommits(),
-    runRepoMutation
+    runRepoMutation,
+    // A rebase its Continue finished names the child branches it moved, as
+    // the graph's Continue does (#702).
+    childBranchesMoved: (moved) => reportMovedChildBranches(prompts, l10n, moved)
   });
   /** What the working tree panel, a file's history and a blame say to the
    *  host is no `ResponseMessage`: posted past the type, as the host prompts

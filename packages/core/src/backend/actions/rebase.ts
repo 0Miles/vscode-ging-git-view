@@ -1,5 +1,6 @@
 import type { SimpleGit } from "simple-git";
 
+import { type ChildRebaseRecords, runChildRebase } from "@ging/core/backend/childRebaseRecord";
 import type { ActionPayload, RebaseChildren } from "@ging/shared/backend/types";
 import {
   rebaseChildrenTodo,
@@ -111,25 +112,42 @@ export class ChildrenRefusedError extends Error {}
  * outside the loaded commit window, which is why the todo is written here and
  * not in the webview — and the todo runs through {@link rebaseInteractive}, so
  * the staged-todo and signing rules are that action's.
+ *
+ * Resolves to the chosen children it moved, when it finished without stopping
+ * (#702). Stopped on a conflict, it rejects with git's error, and the children
+ * are named by the Continue that finishes it (`continueOperation`).
  */
 export async function rebaseWithChildren(
   git: SimpleGit,
   input: ActionPayload<"rebaseWithChildren">,
-  options: { signCommits?: boolean; stager: RebaseTodoStager; findChildren: FindChildren }
-): Promise<void> {
+  options: {
+    signCommits?: boolean;
+    stager: RebaseTodoStager;
+    findChildren: FindChildren;
+    records?: ChildRebaseRecords;
+  }
+): Promise<string[]> {
   const tip = input.tip ?? "HEAD";
   const children =
     input.children.length === 0 ? [] : await chosenChildren(git, input, tip, options.findChildren);
-  await rebaseInteractive(
-    git,
-    {
-      newBase: input.newBase,
-      upstream: input.upstream,
-      tip: input.tip,
-      todo: rebaseChildrenTodo(input.picks, children)
-    },
-    options
-  );
+  const rebase = () =>
+    rebaseInteractive(
+      git,
+      {
+        newBase: input.newBase,
+        upstream: input.upstream,
+        tip: input.tip,
+        todo: rebaseChildrenTodo(input.picks, children)
+      },
+      options
+    );
+  if (children.length === 0) {
+    await rebase();
+    return [];
+  }
+  // Recorded as it starts (#702), so the action that finishes it — this one,
+  // or a Continue after a conflict — can name the children it moved.
+  return runChildRebase(git, { tip, children: input.children }, rebase, options.records);
 }
 
 /** The chosen children as the todo needs them, parent child first — or a

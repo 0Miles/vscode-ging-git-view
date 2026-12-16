@@ -14,6 +14,7 @@ import type {
   WorkingTreeStatus
 } from "@ging/shared/backend/types";
 import type { RequestMessage, ResponseMessage } from "@ging/shared/types";
+import type { ChildRebaseProgressStrings } from "@ging/webview/childRebaseProgress";
 import {
   isRecord,
   isStringArray,
@@ -65,6 +66,9 @@ export type WorkingTreeStrings = {
    *  from `operations`. */
   inProgress: string;
   operations: Record<GitOperation, string>;
+  /** Under it for a rebase moving child branches along (#702): the branch
+   *  it is on and how many are left, filled in by the panel. */
+  childRebase: ChildRebaseProgressStrings;
   continue: string;
   abort: string;
 };

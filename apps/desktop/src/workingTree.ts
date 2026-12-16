@@ -71,6 +71,12 @@ export function workingTreeStrings(
       cherrypick: l10n.t("conflict.op.cherryPick"),
       revert: l10n.t("conflict.op.revert")
     },
+    // The graph's conflict banner's words (#702); filled in by the panel,
+    // which knows the branch and the count.
+    childRebase: {
+      progress: l10n.t("conflict.childRebase.progress", "{0}", "{1}"),
+      remaining: l10n.t("conflict.childRebase.remaining", "{0}")
+    },
     continue: l10n.t("conflict.continue"),
     abort: l10n.t("conflict.abort")
   };

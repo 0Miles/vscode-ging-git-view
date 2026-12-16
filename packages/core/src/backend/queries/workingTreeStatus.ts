@@ -1,6 +1,6 @@
 import type { SimpleGit } from "simple-git";
 
-import { detectOperation } from "@ging/core/backend/queries/operationState";
+import { detectOperationProgress } from "@ging/core/backend/queries/operationState";
 import type { WorkingTreeChange, WorkingTreeStatus } from "@ging/shared/backend/types";
 
 /** A status letter of `git status --porcelain=v2`, on one side of the index;
@@ -76,7 +76,7 @@ export function parseWorkingTreeStatus(out: string): WorkingTreeStatus {
  * off the lock even run through a client built some other way.
  */
 export async function workingTreeStatus(git: SimpleGit): Promise<WorkingTreeStatus> {
-  const [out, operation] = await Promise.all([
+  const [out, progress] = await Promise.all([
     git.raw([
       "--no-optional-locks",
       "status",
@@ -85,8 +85,11 @@ export async function workingTreeStatus(git: SimpleGit): Promise<WorkingTreeStat
       "--untracked-files=all",
       "-z"
     ]),
-    detectOperation(git)
+    detectOperationProgress(git)
   ]);
   const status = parseWorkingTreeStatus(out);
-  return operation === null ? status : { ...status, operation };
+  if (progress.operation === null) return status;
+  return progress.childRebase === undefined
+    ? { ...status, operation: progress.operation }
+    : { ...status, operation: progress.operation, childRebase: progress.childRebase };
 }

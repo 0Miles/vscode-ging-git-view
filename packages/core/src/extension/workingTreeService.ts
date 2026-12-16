@@ -76,6 +76,9 @@ export type WorkingTreeServiceDeps = {
    *  bridge: its watcher muted across it, the graph refreshed after, so a
    *  commit shows up in the graph (ADR-0013). */
   runRepoMutation: RunRepoMutation;
+  /** Told the child branches a rebase this service's Continue finished moved
+   *  along (#702), when there were any. */
+  childBranchesMoved?: (moved: string[]) => void;
 };
 
 export type WorkingTreeService = {
@@ -180,8 +183,12 @@ export function createWorkingTreeService(deps: WorkingTreeServiceDeps): WorkingT
         (git) => refuseCommit(git, input)
       ),
     resolve: (paths) => mutate((git) => resolveFiles(git, paths)),
-    continueOperation: () => mutate(continueOperation),
-    abortOperation: () => mutate(abortOperation),
+    continueOperation: () =>
+      mutate(async (git) => {
+        const moved = await continueOperation(git);
+        if (moved.length > 0) deps.childBranchesMoved?.(moved);
+      }),
+    abortOperation: () => mutate((git) => abortOperation(git)),
     // Reads for the diff viewer, not in turn with the rest: neither changes
     // anything, and each is one git run of its own (`spawnGit`), so a diff
     // shown after a hunk is not held up behind the panel's status read, nor

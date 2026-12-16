@@ -162,6 +162,13 @@ export type GitResetMode = "soft" | "mixed" | "hard" | "keep";
 /** An in-progress git operation that can be continued or aborted. */
 export type GitOperation = "merge" | "rebase" | "cherrypick" | "revert";
 
+/** How far a rebase that moves child branches along with it (#194, #702) has
+ *  got, read from its todo's `update-ref` lines. `branch` is the branch whose
+ *  commit the rebase stopped on, or `null` when that is the rebased branch on
+ *  a detached HEAD; `remaining` counts the `update-ref` lines still in the
+ *  todo, so it includes `branch`'s own when that is a child's. */
+export type ChildRebaseProgress = { branch: string | null; remaining: number };
+
 /** One of the branch's own commits, as listed in the redundancy dialog. */
 export type RedundancyCommit = {
   hash: string;

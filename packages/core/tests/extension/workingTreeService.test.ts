@@ -5,10 +5,21 @@ import * as path from "node:path";
 import { simpleGit } from "simple-git";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { beginChildRebase } from "@ging/core/backend/childRebaseRecord";
 import { gitClientFactory } from "@ging/core/backend/gitClient";
 import { createWorkingTreeService } from "@ging/core/extension/workingTreeService";
 
-import { git, makeMergeConflict, makeRepo, makeTempDir, rev, rmrf } from "@ging/core/tests/helpers";
+import {
+  git,
+  makeChildRebaseRepo,
+  makeMergeConflict,
+  makeRepo,
+  makeTempDir,
+  resolveAndContinue,
+  rev,
+  rmrf,
+  startChildRebase
+} from "@ging/core/tests/helpers";
 
 const cleanUp: string[] = [];
 afterEach(() => {
@@ -38,7 +49,8 @@ function setUp(signCommits = false, repo = makeRepo()) {
       } finally {
         calls.push("refresh");
       }
-    }
+    },
+    childBranchesMoved: (moved) => calls.push(`moved ${moved.join(" ")}`)
   });
   return { repo, calls, service };
 }
@@ -209,6 +221,51 @@ describe("the working tree service", () => {
       expect(aborted.error).toBeNull();
       expect(aborted.status).toEqual({ branch: "main", staged: [], unstaged: [], conflicted: [] });
       expect((await simpleGit(repo).raw(["rev-parse", "HEAD"])).trim()).toBe(before);
+    });
+  });
+
+  // #702: the panel's Continue that finishes a rebase GING started moving
+  // child branches along names the ones it moved, as the graph's does.
+  describe("in a rebase moving a child branch along (#702)", () => {
+    async function readyToFinish(recorded: boolean) {
+      const made = makeChildRebaseRepo();
+      if (recorded) {
+        await beginChildRebase(simpleGit(made.repo), {
+          tip: "feature-a",
+          children: [{ name: "feature-b", expectedTip: made.tips.featureB }]
+        });
+      }
+      startChildRebase(made.repo, made.todo);
+      resolveAndContinue(made.repo); // past A2, on to B2
+      fs.writeFileSync(path.join(made.repo, "f"), "resolved");
+      git(["add", "f"], made.repo);
+      return setUp(false, made.repo);
+    }
+
+    it("says which branch it is on and how many are left", async () => {
+      const { service } = await readyToFinish(false);
+
+      expect((await service.status()).status?.childRebase).toEqual({
+        branch: "feature-b",
+        remaining: 1
+      });
+    });
+
+    it("names the child branches the Continue that finished it moved", async () => {
+      const { calls, service } = await readyToFinish(true);
+
+      const continued = await service.continueOperation();
+
+      expect(continued.error).toBeNull();
+      expect(continued.status?.operation).toBeUndefined();
+      expect(calls).toEqual(["mute repo", "moved feature-b", "refresh"]);
+    });
+
+    it("names none for a rebase GING has no record of", async () => {
+      const { calls, service } = await readyToFinish(false);
+
+      expect((await service.continueOperation()).error).toBeNull();
+      expect(calls).toEqual(["mute repo", "refresh"]);
     });
   });
 

@@ -57,4 +57,16 @@ describe("workingTreeStrings", () => {
       expect(translated.inProgress, locale).toContain("{0}");
     }
   });
+
+  it("words a rebase moving child branches as the graph's banner does, left for the panel to fill in (#702)", () => {
+    expect(workingTreeStrings(createDesktopL10n("en"), "linux").childRebase).toEqual({
+      progress: "Moving {0} — branches left to move: {1}",
+      remaining: "Branches left to move: {0}"
+    });
+    for (const locale of ["zh-tw", "zh-cn"]) {
+      const { childRebase } = workingTreeStrings(createDesktopL10n(locale), "linux");
+      expect(childRebase.progress, locale).toMatch(/^正在搬 \{0\}，.*\{1\}/);
+      expect(childRebase.remaining, locale).toContain("{0}");
+    }
+  });
 });
