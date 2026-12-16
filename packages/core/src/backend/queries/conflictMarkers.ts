@@ -15,6 +15,13 @@ const MARKER = /^(?:<{7}|\|{7}|>{7})(?: |\r?$)/m;
  *  question would hold the answer up. */
 export const MARKER_SCAN_BYTES = 8 * 1024 * 1024;
 
+/** Whether `text`, a file's text not yet written — the merge editor's result
+ *  (#707) — holds a conflict marker, as `filesWithConflictMarkers` looks for
+ *  one in a file on disk. */
+export function holdsConflictMarker(text: string): boolean {
+  return MARKER.test(text);
+}
+
 /** Whether the start of `full`, up to `MARKER_SCAN_BYTES`, holds a marker. */
 async function holdsMarker(full: string): Promise<boolean> {
   const file = await fs.open(full, "r");

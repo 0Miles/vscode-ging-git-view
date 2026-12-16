@@ -4,17 +4,22 @@
  * too large to hand an editor. The VS Code host reads the revision side
  * through its own `DiffDocProvider` and leaves the working tree's file to VS
  * Code; the desktop host has neither, and an app may not run core's queries
- * itself (ADR-0027), so both reads are here. */
+ * itself (ADR-0027), so both reads are here. So is the desktop merge editor's
+ * read of a conflicted file (#707). */
 
 import { promises as fs } from "node:fs";
+
+import type { SimpleGit } from "simple-git";
 
 import {
   decodeFileBytes,
   getCommitFileBytes,
   TOO_LARGE
 } from "@ging/core/backend/queries/commitFileContent";
+import { conflictSides, leavesRepository } from "@ging/core/backend/queries/conflictSides";
 import { looksBinary } from "@ging/core/backend/utils/binary";
-import { FILE_TEXT_LIMIT } from "@ging/core/backend/utils/fileText";
+import { FILE_TEXT_LIMIT, type FileCodec } from "@ging/core/backend/utils/fileText";
+import type { ConflictSides } from "@ging/shared/backend/types";
 
 import type { DiffSide } from "./commitDiff";
 
@@ -66,4 +71,17 @@ export async function readWorkingFile(
   }
   if (size > limit) return { kind: "tooLarge" };
   return asText(await fs.readFile(file), encoding);
+}
+
+/** The unmerged `file`, repository-relative, as the desktop merge editor
+ *  reads it (#707): `conflictSides` (#703) in `codec`, no more of any side
+ *  than an editor is handed (`FILE_TEXT_LIMIT`). Rejects, reading nothing,
+ *  for a path that leads out of the repository, and when git fails. */
+export async function readConflict(
+  git: SimpleGit,
+  file: string,
+  codec: FileCodec
+): Promise<ConflictSides> {
+  if (leavesRepository(file)) throw new Error(`${file} is not a file of the repository`);
+  return conflictSides(git, file, { codec, limit: FILE_TEXT_LIMIT });
 }
