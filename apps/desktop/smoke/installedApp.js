@@ -298,6 +298,47 @@ async function startGuardedRemote(root, env) {
   };
 }
 
+/** The sh git runs its helpers with: Git for Windows' own bin/sh.exe,
+ *  which its install keeps off PATH, or `sh` elsewhere (as
+ *  packages/core/tests/gitSh.ts finds it). */
+async function gitSh(env) {
+  if (process.platform !== "win32") return "sh";
+  const execPath = (await git(["--exec-path"], { cwd: os.tmpdir(), env })).trim();
+  // <prefix>/mingw64/libexec/git-core → <prefix>/bin/sh.exe
+  return path.resolve(execPath, "..", "..", "..", "bin", "sh.exe");
+}
+
+/**
+ * The askpass a layer at a time, before git runs it: the app started as the
+ * helper straight from here, then `askpass.sh` run with git's own sh. Each
+ * logs its exit code, its output (the helper's line on stderr saying why it
+ * gave up, #529) and what the askpass server was asked, so a clone that fails
+ * says which layer did. Neither fails the smoke by itself: the clone does.
+ */
+async function probeAskpass(exe, helperDir, scratch, helperEnv, askpass) {
+  const prompt = "Username for 'http://probe.invalid': ";
+  const answerFile = path.join(scratch, "probe-answer");
+  askpass.asked.length = 0;
+  const direct = await run(exe, [path.join(helperDir, "askpassMain.js"), prompt], {
+    cwd: scratch,
+    env: { ...helperEnv, NEO_GIT_GRAPH_ASKPASS_PIPE: answerFile }
+  });
+  const answer = fs.existsSync(answerFile) ? fs.readFileSync(answerFile, "utf8") : null;
+  log(
+    `askpass probe, the app as the helper: exit ${direct.code ?? direct.signal}, ` +
+      `output ${JSON.stringify(direct.output)}, asked ${JSON.stringify(askpass.asked)}, ` +
+      `answer ${JSON.stringify(answer)}`
+  );
+  askpass.asked.length = 0;
+  const sh = await gitSh(helperEnv);
+  const script = path.join(helperDir, "askpass.sh").split("\\").join("/");
+  const viaSh = await run(sh, [script, prompt], { cwd: scratch, env: helperEnv });
+  log(
+    `askpass probe, askpass.sh with ${sh}: exit ${viaSh.code ?? viaSh.signal}, ` +
+      `output ${JSON.stringify(viaSh.output)}, asked ${JSON.stringify(askpass.asked)}`
+  );
+}
+
 /** The askpass, through the app: a clone the remote lets in only with the
  *  credentials the askpass server answered. */
 async function askpassClone(exe, helperDir, scratch, env) {
@@ -330,8 +371,18 @@ async function askpassClone(exe, helperDir, scratch, env) {
     };
     log(`GIT_ASKPASS=${helperEnv.GIT_ASKPASS}`);
     log(`NEO_GIT_GRAPH_ASKPASS_NODE=${helperEnv.NEO_GIT_GRAPH_ASKPASS_NODE}`);
+    await probeAskpass(exe, helperDir, scratch, helperEnv, askpass);
+    askpass.asked.length = 0;
     const started = Date.now();
-    await git(["clone", "-q", remote.url, clone], { cwd: scratch, env: helperEnv });
+    // Traced: a failed clone says how git ran the askpass and what it got.
+    const res = await run("git", ["clone", "-q", remote.url, clone], {
+      cwd: scratch,
+      env: { ...helperEnv, GIT_TRACE: "1" }
+    });
+    if (res.code !== 0) {
+      log(`askpass: asked ${JSON.stringify(askpass.asked)}`);
+      fail(`git clone exited ${res.code ?? res.signal}:\n${res.output}`);
+    }
     log(`askpass: clone through the remote's credentials took ${Date.now() - started} ms`);
     log(`askpass: asked ${JSON.stringify(askpass.asked)}`);
     if (!askpass.asked.some((request) => request.startsWith("Username")))

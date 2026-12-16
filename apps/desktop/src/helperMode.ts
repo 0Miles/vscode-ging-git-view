@@ -115,16 +115,46 @@ export function startMainProcess(options: {
   runtime: LaunchRuntime;
   helperDir: string;
   run: (call: HelperCall) => Promise<number>;
+  /** Settles once what the helper wrote to stdout and stderr is out
+   *  (`flushStdio` when not given). */
+  flushOutput?: () => Promise<void>;
   platform?: NodeJS.Platform;
 }): "helper" | "first" | "later" {
   const { app, commandLine, runtime, helperDir, run, platform } = options;
+  const flushOutput = options.flushOutput ?? flushStdio;
   const call = helperCall(commandLine, runtime, helperDir, platform);
   if (call === null) return app.requestSingleInstanceLock(commandLine) ? "first" : "later";
   app.dock?.hide();
   app.disableHardwareAcceleration();
-  void run(call).then(
-    (code) => app.exit(code),
-    () => app.exit(1)
-  );
+  // Exits once its output is out: on Windows a pipe's writes are
+  // asynchronous, and exiting at once loses the askpass's line on stderr
+  // saying why it gave up (#529).
+  void run(call)
+    .catch(() => 1)
+    .then((code) => flushOutput().then(() => app.exit(code)));
   return "helper";
+}
+
+/** Settles once everything written so far to `stream` is out: a stream
+ *  calls back its writes in order, an empty one's last. */
+function flushed(stream: NodeJS.WriteStream): Promise<void> {
+  return new Promise((resolve) => {
+    stream.write("", () => resolve());
+  });
+}
+
+/** How long the exit waits for stdout and stderr: a stream whose handle
+ *  goes nowhere must not keep git waiting on its helper. */
+const FLUSH_LIMIT_MS = 1_000;
+
+/** Settles once everything written so far to stdout and stderr is out, or
+ *  after FLUSH_LIMIT_MS. */
+export function flushStdio(): Promise<void> {
+  return new Promise((resolve) => {
+    const limit = setTimeout(resolve, FLUSH_LIMIT_MS);
+    void Promise.all([flushed(process.stdout), flushed(process.stderr)]).then(() => {
+      clearTimeout(limit);
+      resolve();
+    });
+  });
 }
