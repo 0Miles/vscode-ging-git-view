@@ -9932,6 +9932,7 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
     case "rebaseOn":
     case "rebaseOnto":
     case "rebaseInteractive":
+    case "rebaseWithChildren":
     case "revertCommit":
     case "fetch":
       // Every action whose only report is "git refused it, and this is
@@ -10234,6 +10235,7 @@ const ACTION_FAILURE: Record<
   rebaseOn: "unableToRebase",
   rebaseOnto: "unableToRebase",
   rebaseInteractive: "unableToRebase",
+  rebaseWithChildren: "unableToRebase",
   revertCommit: "unableToRevert",
   fetch: "unableToFetch"
 };

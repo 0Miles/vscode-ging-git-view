@@ -74,6 +74,7 @@ const EVERY_COMMAND: Record<Exclude<Command, "reportError">, true> = {
   rebaseOn: true,
   rebaseOnto: true,
   rebaseInteractive: true,
+  rebaseWithChildren: true,
   renameBranch: true,
   resetToCommit: true,
   revertCommit: true,
@@ -903,6 +904,15 @@ test("every message the dispatch handles finishes, and the webview reports no fa
         todo: `pick ${rebasedMore} more commit\n`
       };
     }),
+    // No child branch chosen: the plain chain through the todo the backend
+    // writes for carrying child branches (#705).
+    action("rebaseWithChildren", () => ({
+      newBase: "main",
+      upstream: "main",
+      tip: "more",
+      picks: [{ hash: head(), message: "more commit", keep: true }],
+      children: []
+    })),
     action("continueOperation", () => ({})),
     action("abortOperation", () => ({}))
   ];

@@ -39,6 +39,7 @@ import {
   rebaseInteractive,
   rebaseOn,
   rebaseOnto,
+  rebaseWithChildren,
   type RebaseTodoStager
 } from "@ging/core/backend/actions/rebase";
 import { getRemoteUrl } from "@ging/core/backend/actions/remote";
@@ -307,6 +308,13 @@ export function registerMessageHandlers(
     rebaseInteractive(gitClient.getInstance(), msg, {
       signCommits: config.signCommits(),
       stager: deps.sequenceEditor
+    })
+  );
+  registerAction("rebaseWithChildren", (msg) =>
+    rebaseWithChildren(gitClient.getInstance(), msg, {
+      signCommits: config.signCommits(),
+      stager: deps.sequenceEditor,
+      findChildren: rebaseChildren
     })
   );
   registerAction("applyStash", (msg) => applyStash(gitClient.getInstance(), msg), stashApplyFacts);
