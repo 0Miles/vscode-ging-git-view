@@ -22,7 +22,7 @@ GING 有了第二個宿主([#291](https://github.com/0Miles/vscode-ging-git-view
 - **`--no-sandbox` 只出現在測試。** Playwright 1.59 起在 Linux 啟動 Electron 時會自己加;E2E 自己 spawn 的第二個行程在 Linux 上也照加(`e2e/window.spec.ts`)。CI 會印出 `sysctl kernel.apparmor_restrict_unprivileged_userns`:Ubuntu 用 AppArmor 限制非特權 user namespace,Chromium 的 sandbox 哪天起不來時,先看這個值。
 - **accelerator 不用 E2E 測。** 送按鍵給原生選單在三個平台的行為都不同,而真正會壞的是 template 寫錯,所以改用 vitest 驗選單 template。
 - **不用 `recordVideo`,除錯用 trace。** 錄影要多下載一份 ffmpeg,trace 已經有每一步的 DOM 快照。
-- **Windows 的 E2E 延到階段 E。** CI 上 Windows 只跑 vitest(`windows-tests` job)。E2E 在本機 Windows 跑得起來,#386 就是在 Windows 上先跑綠再上 CI 的。
+- **Windows 的 E2E 延到階段 E。** CI 上 Windows 只跑 vitest(`windows-tests` job)。E2E 在本機 Windows 跑得起來,#386 就是在 Windows 上先跑綠再上 CI 的。(2026-12-16,#709:已兌現,CI 的 `desktop-e2e-windows` job 每個 PR 都跑，見文末 #709 補記。)
 - **測的是未打包的建置,所以 E2E 綠燈不證明安裝包可用。** 未打包時 `process.execPath` 是 `node_modules` 裡的 Electron,打包後是 app 本身;askpass 與 sequence editor 的 helper 打包時還要 asarUnpack。安裝包的 smoke 是階段 E 的事,至少要跑 askpass 與 interactive rebase。
 - **這一層依賴兩個 Electron fuse,而 Electron Forge 的 template 預設把兩個都關掉**;用 Forge 就必須覆寫,寫在這裡給階段 E:
   - **`RunAsNode`**:`askpassManager.ts` 與 `sequenceEditorManager.ts` 用 `ELECTRON_RUN_AS_NODE=1` 加 `process.execPath`,把 helper 當成 Node 程式執行。關掉它,兩個 helper 都會壞 —— git 會把 app 本身當成第二個行程啟動,帶著 helper 的路徑與 `Username for '…'` 這種參數。啟動參數的過濾(只接受 `--repo <path>` 或一個位置參數)就是為了讓這種啟動什麼都不開。
@@ -259,3 +259,14 @@ GING 有了第二個宿主([#291](https://github.com/0Miles/vscode-ging-git-view
   - **不和基準圖比對。** 比的是測試自己設在頁面上、預設值不可能撞到的純色(`#ff0000`、`#00ff00`、`#0000ff`,背景 `#123456`),取樣點在滑塊與軌道裡面,沒有字也沒有邊緣,所以上面否決像素截圖比對的理由(字型、抗鋸齒在各機器上不同)不適用。
   - **只在畫捲軸的 project 跑**(`DRAWS_SCROLLBARS` 的 `@scrollbars` tag,`chromium-scrollbars` 不帶 `--hide-scrollbars`,[playwright.config.ts](../../e2e/webview/playwright.config.ts))。
   - 其他版面照舊讀計算後的樣式與位置。之後要再加像素探測,必須同樣是瀏覽器畫的、計算後的樣式證明不了、比的是測試自己設的純色的 1x1 取樣;否則仍然不做。
+
+## 補記(2026-12-16,#709)
+
+**CI 的 `desktop-e2e-windows` job 在 windows-latest(Node 22)上跑完整的桌面 E2E 套件，每個 PR 都跑;上面「Windows 的 E2E 延到階段 E」到此兌現。兩個桌面 E2E job 失敗時都把 Playwright 的 trace 上傳成 artifact。**
+
+- **完整套件，不挑子集**([#291](https://github.com/0Miles/vscode-ging-git-view/issues/291) 的 run1216 代答 5):套件本來就處理了 Windows(#386、#490 都在 Windows 實跑過),子集還要另外維護一份清單。步驟與 ubuntu 的 `desktop-e2e` 相同:`compile:desktop`、`install-electron`、`test:e2e:desktop`;不用 `xvfb-run`,GitHub 的 Windows runner 是互動式的工作階段，視窗開得起來。quietWindows.js 照樣載入。
+- **Windows 上 skip 的測試，每條的原因寫在它自己的 `test.skip(process.platform === "win32", "<原因>")` 裡，清單以這裡為準:**
+  - [exitWithRunner.spec.ts](../../apps/desktop/e2e/exitWithRunner.spec.ts) 的「an app whose launcher is killed outright quits on its own」,原因「Electron's parent there is a shell」:Playwright 在 Windows 經 shell 啟動 Electron,shell 不隨 launcher 結束,Electron 的 parent 一直在,exitWithRunner.js 要測的情況不會發生(2026-12-09 補記)。
+  - [tabs.spec.ts](../../apps/desktop/e2e/tabs.spec.ts) 的「a launch while quitting waits on a stopped git starts the app again, opening what it named」,原因「the helper that outlives its kill is a shell script」:這條要一個 kill 不掉、讓結束 app 時一直等著的 credential helper,用 POSIX shell 的 `trap` 做;Windows 上 `taskkill /F` 連它一起結束，等待不會出現。
+  - 本票沒有新增 skip。之後在 Windows 上 skip 的測試也要寫原因、列進這份清單;逾時或偶發失敗不是 skip 的理由，期限照 #643 補記的做法依 CI 實測訂。
+- **失敗時上傳 `apps/desktop/e2e-results`(`if: failure()`,artifact 名 `desktop-e2e-results-Linux` 與 `desktop-e2e-results-Windows`)。** `playwright.config.ts` 只為失敗的測試留 trace(每一步的頁面與 main process 的呼叫);agent 不在本機跑桌面 E2E,CI 留下的 trace 是唯一的除錯來源。

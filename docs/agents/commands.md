@@ -5,8 +5,8 @@ repo root after `pnpm install --frozen-lockfile`.
 
 ## Full checks
 
-Sources: `package.json` scripts, `.github/workflows/ci.yml` (jobs `checks`, `extension-tests`, `desktop-e2e`,
-`webview-e2e`).
+Sources: `package.json` scripts, `.github/workflows/ci.yml` (jobs `checks`, `windows-tests`, `extension-tests`,
+`desktop-e2e`, `desktop-e2e-windows`, `webview-e2e`).
 
 ```
 pnpm run typecheck
@@ -21,6 +21,11 @@ pnpm run compile && pnpm exec playwright install --only-shell chromium && pnpm r
 ```
 
 On macOS and Windows drop the `xvfb-run -a` prefix.
+
+CI runs `pnpm run test` on Windows too (`windows-tests`), and the desktop E2E line on Windows as well
+(`desktop-e2e-windows`, the whole suite, without `xvfb-run -a`; ADR-0032). Both desktop E2E jobs upload
+`apps/desktop/e2e-results` (a failed test's Playwright trace) as an artifact when they fail: the desktop E2E is not run
+locally, so that trace is where a failure is read.
 
 ## Targeted checks
 
