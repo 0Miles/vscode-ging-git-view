@@ -44,14 +44,27 @@ extraMetadata:
     name: Miles
     email: inbox@miles.tw
 
+# The `ging` command (#710): a shim script in each app's resources/bin that
+# hands its arguments to the app's executable (src/cliShim.ts), put on the
+# PATH by the installer — NSIS adds the folder to the user's PATH, the .deb
+# links /usr/bin/ging to it — and on macOS by the app menu's Install 'ging'
+# Command in PATH (src/cliInstall.ts).
 win:
   target:
     - target: nsis
       arch: [x64]
+  extraResources:
+    # The folder goes on the PATH, so it holds the command and nothing else.
+    - from: build-resources/cli/ging.cmd
+      to: bin/ging.cmd
+    - from: build-resources/cli/userPath.ps1
+      to: userPath.ps1
 nsis:
   artifactName: GING-Setup-${version}-${arch}.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
+  # The user's PATH, on install and uninstall.
+  include: build-resources/installer.nsh
 
 mac:
   category: public.app-category.developer-tools
@@ -66,6 +79,9 @@ mac:
   # Hardened runtime is for notarization; ad-hoc signed, it stops Electron
   # loading its own frameworks.
   hardenedRuntime: false
+  extraResources:
+    - from: build-resources/cli/ging
+      to: bin/ging
 dmg:
   artifactName: GING-${version}-${arch}.${ext}
 
@@ -77,5 +93,12 @@ linux:
   target:
     - target: deb
       arch: [x64]
+  extraResources:
+    - from: build-resources/cli/ging
+      to: bin/ging
 deb:
   artifactName: ging_${version}_${arch}.${ext}
+  # electron-builder's own scripts, but /usr/bin/ging links the shim rather
+  # than the Electron executable, and goes with the package.
+  afterInstall: build-resources/deb/after-install.tpl
+  afterRemove: build-resources/deb/after-remove.tpl
