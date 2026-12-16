@@ -4,8 +4,9 @@
  * a type GING knows only to be shown (`opensDirectly`), and is shown in its
  * folder otherwise; a link opens in the browser, a terminal is the system's
  * own, a conflicted file goes to the merge tool the user configured for git
- * (#410), and a diff opens in the diff viewer over the instance's graph
- * (#404, diffViewer.ts), as does a file read-only at a revision (#405). */
+ * (#410) or, with none configured, to the built-in merge editor (#411), and a
+ * diff opens in the diff viewer over the instance's graph (#404,
+ * diffViewer.ts), as does a file read-only at a revision (#405). */
 
 import fs from "node:fs";
 import path from "node:path";
@@ -19,6 +20,7 @@ import {
   isWithin
 } from "@ging/desktop/diffViewer";
 import { windowsVariable } from "@ging/desktop/terminal";
+import type { UnmergeableReason } from "@ging/shared/backend/types";
 import { webUrl } from "@ging/shared/webUrl";
 
 /**
@@ -197,10 +199,50 @@ function realpathNative(file: string): Promise<string> {
   );
 }
 
+/** The two ways a conflicted file opens (#411): the built-in merge editor,
+ *  or the merge tool the user configured for git. */
+export type ConflictOpener = "mergeEditor" | "mergeTool";
+
+/** What opening a conflicted file reads and starts, each on the instance's
+ *  own repository, the file named relative to it. */
+export type ConflictOpening = {
+  /** The merge tool configured for git, or `null` with none (core's
+   *  `configuredMergeTool`): which way the file opens by default. */
+  configuredMergeTool(): Promise<string | null>;
+  /** Why the merge editor cannot take the file, or `null` when it can: the
+   *  `reason` of core's `conflictSides` (#703). */
+  unmergeable(filePath: string): Promise<UnmergeableReason | null>;
+  /** Open the merge editor on the file, over the instance's graph (#707);
+   *  resolves to whether it opened. */
+  showMerge(filePath: string): Promise<boolean>;
+  /** Hand the file to the merge tool (core's `ConflictCommands.mergeTool`),
+   *  which says what came of it — that none is configured, too. */
+  mergeTool(filePath: string): void;
+};
+
+/** The desktop `Opener`, and its way of opening a conflicted file the way
+ *  the user picked rather than by default (#411). */
+export type DesktopOpener = Opener & {
+  /**
+   * Open the conflicted `filePath`, relative to the instance's repository:
+   * with `using`, that way; without, the merge tool configured for git when
+   * there is one, the merge editor when there is not. Says itself why
+   * nothing opened. Never rejects.
+   */
+  openConflict(filePath: string, using?: ConflictOpener): Promise<void>;
+};
+
+/** The l10n key saying why the merge editor cannot take a file. */
+const UNMERGEABLE: Record<Exclude<UnmergeableReason, "notConflicted">, string> = {
+  binary: "mergeEditor.unmergeable.binary",
+  deleted: "mergeEditor.unmergeable.deleted",
+  tooLarge: "mergeEditor.unmergeable.tooLarge"
+};
+
 type DesktopOpenerDeps = {
   os: OsShell;
   /** The instance's own: what is said goes to its window. */
-  prompts: Pick<Prompts, "showError">;
+  prompts: Pick<Prompts, "showError" | "showInformation">;
   l10n: L10n;
   logger: Pick<HostLogger, "log" | "logError">;
   /** The repository the instance shows: the only one it opens files from. */
@@ -212,12 +254,11 @@ type DesktopOpenerDeps = {
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
   files?: FileFacts;
-  /** Hand a conflicted file, relative to the repository, to the user's merge
-   *  tool (core's `ConflictCommands.mergeTool`), which says what came of it. */
-  mergeTool: (filePath: string) => void;
+  /** How a conflicted file is opened (#410, #411). */
+  conflicts: ConflictOpening;
 };
 
-export function createDesktopOpener(deps: DesktopOpenerDeps): Opener {
+export function createDesktopOpener(deps: DesktopOpenerDeps): DesktopOpener {
   const {
     os,
     prompts,
@@ -230,14 +271,66 @@ export function createDesktopOpener(deps: DesktopOpenerDeps): Opener {
     env,
     files = systemFiles
   } = deps;
-  const { mergeTool } = deps;
+  const { conflicts } = deps;
   /** Log why `file` is not opened, and reject with it. */
   const refuse = (file: string, why: string): never => {
     logger.logError(`opener: not opening ${file}: ${why}`);
     throw new Error(why);
   };
 
+  /**
+   * Open `filePath` in the merge editor, or say why it cannot be: a file no
+   * longer in conflict has nothing to resolve; any other the editor cannot
+   * take is the merge tool's — set one up, with `tool` `null`, or use the one
+   * configured.
+   */
+  const mergeEditor = async (filePath: string, tool: string | null): Promise<void> => {
+    const why = await conflicts.unmergeable(filePath);
+    if (why === "notConflicted") {
+      void prompts.showInformation(l10n.t("mergeTool.notConflicted", filePath));
+      return;
+    }
+    if (why !== null) {
+      logger.log(`opener: the merge editor does not take ${filePath}: ${why}`);
+      void prompts.showError(
+        l10n.t(
+          "mergeEditor.cannotOpen",
+          l10n.t(UNMERGEABLE[why], filePath),
+          l10n.t(tool === null ? "mergeEditor.setUpMergeTool" : "mergeEditor.useMergeTool")
+        )
+      );
+      return;
+    }
+    // Its page gone, there is nobody to tell.
+    if (!(await conflicts.showMerge(filePath))) {
+      logger.log(`opener: the merge editor did not open on ${filePath}: the Tab's page is gone`);
+    }
+  };
+
+  const openConflict = async (filePath: string, using?: ConflictOpener): Promise<void> => {
+    try {
+      // Asked for by name: the merge tool says itself when none is set.
+      if (using === "mergeTool") {
+        conflicts.mergeTool(filePath);
+        return;
+      }
+      // By default, the one the user chose for git, as before the merge
+      // editor was (#410); asked for the merge editor, it is pointed at
+      // should the editor not take the file.
+      const tool = await conflicts.configuredMergeTool();
+      if (using === undefined && tool !== null) {
+        conflicts.mergeTool(filePath);
+        return;
+      }
+      await mergeEditor(filePath, tool);
+    } catch (e) {
+      logger.logError(`opener: could not open ${filePath} to merge it: ${String(e)}`);
+      void prompts.showError(l10n.t("mergeEditor.failed", String(e)));
+    }
+  };
+
   return {
+    openConflict,
     openFile: async (file) => {
       const asked = path.normalize(file);
       // A colon past the drive letter names a stream of the file, not the
@@ -322,10 +415,10 @@ export function createDesktopOpener(deps: DesktopOpenerDeps): Opener {
       }
       if (!shown) refuse(file.filePath, "the Tab's page is gone");
     },
-    // The desktop app has no 3-way editor of its own (#411's): the file goes
-    // to the merge tool the user configured for git (#410), on the instance's
+    // By default (#411): the merge tool the user configured for git (#410),
+    // or the built-in merge editor with none configured. On the instance's
     // own repository — the only one its graph is shown, whatever `repo` the
     // request names.
-    openMergeEditor: (_repo, filePath) => mergeTool(filePath)
+    openMergeEditor: (_repo, filePath) => void openConflict(filePath)
   };
 }

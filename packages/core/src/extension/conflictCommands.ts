@@ -82,6 +82,9 @@ export function createConflictCommands(deps: ConflictCommandsDeps): ConflictComm
       const tool = await configuredMergeTool(git);
       if (tool === null) {
         // `git mergetool` would guess one: a program the user never chose.
+        // The desktop opener hands a file here with none configured only
+        // when the user names the merge tool: by default it opens the merge
+        // editor instead (#411).
         void prompts.showError(l10n.t("mergeTool.notConfigured"));
         return;
       }
