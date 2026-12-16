@@ -51,9 +51,11 @@ function shellQuote(text: string): string {
 
 /** The shell script that links `shim` in `targetDir`, making the folder
  *  first: what runs with an administrator's rights. `ln` without `-f`, so a
- *  `ging` that appeared meanwhile is not replaced. */
+ *  `ging` that appeared meanwhile is not replaced. A POSIX shell's script,
+ *  run only on macOS, so the link is joined with `/` whatever platform
+ *  builds it. */
 export function elevatedLinkScript(shim: string, targetDir: string): string {
-  const link = path.join(targetDir, CLI_NAME);
+  const link = path.posix.join(targetDir, CLI_NAME);
   return `/bin/mkdir -p ${shellQuote(targetDir)} && /bin/ln -s ${shellQuote(shim)} ${shellQuote(link)}`;
 }
 
