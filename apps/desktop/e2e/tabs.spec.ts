@@ -82,6 +82,31 @@ function spelled(repo: FixtureRepo): string {
     .trim();
 }
 
+/**
+ * Delete `dir` as a user would while the app has it open. On Windows a folder
+ * that a running process has as its working directory cannot be removed: the
+ * last `rmdir` fails with `EBUSY` until that process ends, and the app's page
+ * goes on running git in the folder after its first graph (#709; the same
+ * Windows rule as packages/core/tests/helpers.ts's `rmrf`). Only that error,
+ * only on Windows, is waited out — as a user deleting in Explorer tries again —
+ * and only while the app lets the git end: one that holds the folder for good
+ * still fails the test. Any other error fails it at once.
+ */
+async function removeOnceUnlocked(dir: string): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      const busy = process.platform === "win32" && (err as NodeJS.ErrnoException).code === "EBUSY";
+      if (!busy || Date.now() > deadline) throw err;
+      // eslint-disable-next-line no-await-in-loop -- each try waits on the one before
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+}
+
 test.beforeEach(() => {
   scratch = mkdtempSync(path.join(os.tmpdir(), "ging-e2e-"));
   env = isolatedGitEnv(path.join(scratch, "home"));
@@ -278,7 +303,7 @@ test("a Tab whose folder is deleted while it is open stops watching it, says so 
   const page = await focusedTabPage(electronApp, 2);
   await firstGraphDrawn(page, deleted.commits.length);
 
-  rmSync(deleted.path, { recursive: true, force: true });
+  await removeOnceUnlocked(deleted.path);
   const stopped = `Stopped watching ${deletedSpelled}: the folder is not there any more`;
   const log = () => readFileSync(path.join(scratch, "userData", "logs", "main.log"), "utf8");
   await expect.poll(log).toContain(stopped);

@@ -101,6 +101,40 @@ jobs:
       # AppArmor setting that restricts unprivileged user namespaces.
       - run: sysctl kernel.apparmor_restrict_unprivileged_userns || true
       - run: xvfb-run -a pnpm run test:e2e:desktop
+      # A failed test's trace (playwright.config.ts keeps it on failure only):
+      # agents do not run the desktop E2E locally, so CI's copy is the one to
+      # debug from.
+      - name: Upload the E2E traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-e2e-results-${{ runner.os }}
+          path: apps/desktop/e2e-results
+
+  # The same suite on Windows, whole (ADR-0032's stage E addendum, #709): the
+  # runner's interactive session gives Electron a display, so no xvfb. The
+  # tests that cannot run there skip themselves, each saying why.
+  desktop-e2e-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          # electron and its dependencies require Node >=22.12
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run compile:desktop
+      # Electron's binary downloads on first use otherwise, inside a test's timeout.
+      - run: pnpm --filter @ging/desktop exec install-electron
+      - run: pnpm run test:e2e:desktop
+      - name: Upload the E2E traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-e2e-results-${{ runner.os }}
+          path: apps/desktop/e2e-results
 
   # The webview harness in Playwright's Chromium, once per webview entry
   # (e2e/webview). The VS Code entry's page loads the compiled bundle, so
