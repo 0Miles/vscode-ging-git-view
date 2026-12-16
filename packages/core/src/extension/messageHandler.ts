@@ -40,6 +40,7 @@ import {
   rebaseInteractive,
   rebaseOn,
   rebaseOnto,
+  rebaseWithChildren,
   type RebaseTodoStager
 } from "@ging/core/backend/actions/rebase";
 import { getRemoteUrl } from "@ging/core/backend/actions/remote";
@@ -66,6 +67,7 @@ import { loadCommits } from "@ging/core/backend/queries/loadCommits";
 import { loadRemotes } from "@ging/core/backend/queries/loadRemotes";
 import { operationState } from "@ging/core/backend/queries/operationState";
 import { predictConflicts } from "@ging/core/backend/queries/predictConflicts";
+import { rebaseChildren } from "@ging/core/backend/queries/rebaseChildren";
 import { getNewPathOfRenamedFile } from "@ging/core/backend/queries/renamedFilePath";
 import { tagDetails } from "@ging/core/backend/queries/tagDetails";
 import { fileChangeRevision } from "@ging/core/backend/utils/fileChangeRevision";
@@ -316,6 +318,13 @@ export function registerMessageHandlers(
     rebaseInteractive(gitClient.getInstance(), msg, {
       signCommits: config.signCommits(),
       stager: deps.sequenceEditor
+    })
+  );
+  registerAction("rebaseWithChildren", (msg) =>
+    rebaseWithChildren(gitClient.getInstance(), msg, {
+      signCommits: config.signCommits(),
+      stager: deps.sequenceEditor,
+      findChildren: rebaseChildren
     })
   );
   registerAction("applyStash", (msg) => applyStash(gitClient.getInstance(), msg), stashApplyFacts);
@@ -740,6 +749,23 @@ export function registerMessageHandlers(
           ours: msg.ours,
           theirs: msg.theirs
         }))
+      });
+    },
+    { mutatesRepo: false }
+  );
+
+  bridge.onMessage(
+    "rebaseChildren",
+    async (msg) => {
+      bridge.post({
+        command: "rebaseChildren",
+        upstream: msg.upstream,
+        tip: msg.tip,
+        token: msg.token,
+        result: await rebaseChildren(gitClient.getInstance(), {
+          upstream: msg.upstream,
+          tip: msg.tip
+        })
       });
     },
     { mutatesRepo: false }

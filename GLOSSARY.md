@@ -256,12 +256,16 @@ _Avoid_: reopen, refresh CDV
 
 ### Rebase 搬走的 commit
 
-「使用者圈出來的那一段」與「git 真的會重放的那些」不是同一組 commit,差別在 merge。這兩個詞把它們釘開,以及釘住差別漏出來的那個後果。
+「使用者圈出來的那一段」與「git 真的會重放的那些」不是同一組 commit,差別在 merge。前兩個詞把它們釘開,以及釘住差別漏出來的那個後果;第三個詞是範圍裡長出去的其他分支。
 
 **Replay list**:
 rebase 對話框列出的那組 commit —— **git 真的會重放的**那些,不是「範圍裡的」那些。沒有 `--rebase-merges` 的 rebase 從不重放 merge commit,所以 merge 不在清單裡,而它兩側的 commit 都在(菱形被壓成一條直線)。它是「哪些 commit 會被搬」的唯一真相來源:使用者逐筆勾選,剩下的勾選決定跑哪一個 git 指令(ADR-0023)。它讀的是已載入的 commit,所以範圍下界掉出 loaded commit window 時清單可能是短的 —— 那時它照顯示但不可勾,因為短的清單一旦可勾就會丟掉使用者沒被展示過的 commit。
 _Avoid_: 範圍裡的 commit, commit range, 選取範圍, rebase 清單
 
 **Stranded branch**:
-rebase 之後仍指著**原本**那個 commit 的本地分支 —— 它底下那筆 commit 被複製了一份放到新基底上,標籤卻沒有跟著走,於是同一份改動在圖上出現兩次。git 只搬 tip 那一條分支,範圍裡其他 commit 上的本地分支一律留在原地;被壓平的 merge 讓這件事變成常態,因為側枝的標籤必定落在那種位置。對話框在**有 merge 被壓掉**時把它們逐一列名 —— 那正是使用者最不會預期它們的時候。
+rebase 之後仍指著**原本**那個 commit 的本地分支 —— 它底下那筆 commit 被複製了一份放到新基底上,標籤卻沒有跟著走,於是同一份改動在圖上出現兩次。git 只搬 tip 那一條分支,範圍裡其他 commit 上的本地分支一律留在原地;被壓平的 merge 讓這件事變成常態,因為側枝的標籤必定落在那種位置。對話框不另外點名它們:印出來的那行指令說會跑什麼、清單說哪些 commit 會搬,多一段文字只會重述清單(a29252e)。它們是自己 commit 數為 0 的 **子分支**,所以勾選「一併搬動子分支」時,選定的那些會跟著被搬到新副本上,不再留在原地(ADR-0038);沒勾、沒選、或被略過的,照舊留下。
 _Avoid_: duplicate branch, 沒搬到的分支, 重複分支
+
+**子分支**:
+rebase 一條分支時,分岔點(`git merge-base <它> <tip>`)落在重放範圍 `<upstream>..<tip>` 之內的**其他**本地分支 —— 從 tip 長出來的、從範圍中段分出去的,以及它們的子分支(遞迴,也就是巢狀的)。指在範圍內某個 commit 上、沒有自己 commit 的分支(Stranded branch)也算,自己的 commit 數為 0。勾選「一併搬動子分支」時,選定的子分支與父分支排進同一份 todo 一起搬:各自只重放自己的 commit,接到父鏈上分岔點的新副本,`--abort` 一次全部還原(ADR-0038)。不搬的一律列為**略過**並附原因:在其他 worktree 被 checkout、分岔點在被壓平的 merge 側枝上、自己的 commit 裡有 merge commit。「父分支」指的是被 rebase 的那條,不是 upstream。
+_Avoid_: 下游分支, downstream branch, dependent branch, stacked branch, 衍生分支

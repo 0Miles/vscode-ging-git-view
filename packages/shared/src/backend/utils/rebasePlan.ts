@@ -108,12 +108,14 @@ function listIsChain(commits: readonly RebaseCommit[]): boolean {
 export function rebaseTodo(
   commits: readonly Pick<RebaseCommit, "hash" | "message" | "keep">[]
 ): string {
-  return (
-    commits
-      .map(
-        (commit) =>
-          `${commit.keep ? "pick" : "drop"} ${commit.hash} ${commit.message.replace(/[\r\n]+/g, " ")}`
-      )
-      .join("\n") + "\n"
-  );
+  return commits.map((commit) => todoLine(commit.keep ? "pick" : "drop", commit)).join("\n") + "\n";
+}
+
+/** One `pick` / `drop` line of a todo. The subject is a comment git ignores,
+ *  flattened to one line so that no part of it can start a command of its own. */
+export function todoLine(
+  command: "pick" | "drop",
+  commit: Pick<RebaseCommit, "hash" | "message">
+): string {
+  return `${command} ${commit.hash} ${commit.message.replace(/[\r\n]+/g, " ")}`;
 }

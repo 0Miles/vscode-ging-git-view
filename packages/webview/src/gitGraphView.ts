@@ -9932,6 +9932,7 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
     case "rebaseOn":
     case "rebaseOnto":
     case "rebaseInteractive":
+    case "rebaseWithChildren":
     case "revertCommit":
     case "fetch":
       // Every action whose only report is "git refused it, and this is
@@ -9997,6 +9998,10 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
       break;
     case "redundancyCommitDetails":
       showRedundancyCommitDetails(msg.commitHash, msg.commitDetails);
+      break;
+    case "rebaseChildren":
+      // Nothing asks yet: the rebase dialogs' child-branch list (#706) will,
+      // and will match the answer to its dialog by `token`.
       break;
     case "predictConflicts": {
       const elem = document.getElementById("conflictPrediction");
@@ -10240,6 +10245,7 @@ const ACTION_FAILURE: Record<
   rebaseOn: "unableToRebase",
   rebaseOnto: "unableToRebase",
   rebaseInteractive: "unableToRebase",
+  rebaseWithChildren: "unableToRebase",
   revertCommit: "unableToRevert",
   fetch: "unableToFetch"
 };

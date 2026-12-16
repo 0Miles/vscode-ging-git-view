@@ -103,6 +103,25 @@ type ActionPayloads = {
    *  whose todo the extension writes. `tip` is null when the range ends at the
    *  checked-out HEAD, which is git's own default for the argument. */
   rebaseInteractive: { newBase: string; upstream: string; tip: string | null; todo: string };
+  /**
+   * `upstream..tip` replayed onto `newBase` as the user ticked it, carrying the
+   * chosen **子分支** along in the same interactive rebase (ADR-0038). The
+   * backend writes the todo: the child branches' commits are usually outside
+   * the loaded commit window.
+   *
+   * `picks` is the parent's replay list, oldest first. Each child names the
+   * commit the user saw it at; the backend asks again just before running and
+   * refuses, touching nothing, when any of them moved or can no longer be
+   * carried (ADR-0019).
+   */
+  rebaseWithChildren: {
+    newBase: string;
+    upstream: string;
+    /** As in `rebaseInteractive`: null when the range ends at a detached HEAD. */
+    tip: string | null;
+    picks: { hash: string; message: string; keep: boolean }[];
+    children: { name: string; expectedTip: string }[];
+  };
   renameBranch: { oldName: string; newName: string };
   resetToCommit: { commitHash: string; resetMode: GitResetMode };
   revertCommit: { commitHash: string; parentIndex: number };

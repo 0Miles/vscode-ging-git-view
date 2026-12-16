@@ -75,6 +75,7 @@ const EVERY_COMMAND: Record<Exclude<Command, "reportError">, true> = {
   rebaseOn: true,
   rebaseOnto: true,
   rebaseInteractive: true,
+  rebaseWithChildren: true,
   renameBranch: true,
   resetToCommit: true,
   revertCommit: true,
@@ -86,6 +87,7 @@ const EVERY_COMMAND: Record<Exclude<Command, "reportError">, true> = {
   conflictSides: true,
   compareCommits: true,
   predictConflicts: true,
+  rebaseChildren: true,
   branchRedundancy: true,
   redundancyCommitDetails: true,
   loadBranches: true,
@@ -607,6 +609,18 @@ test("every message the dispatch handles finishes, and the webview reports no fa
       answer: answered("predictConflicts"),
       check: (answer) => expect(answer).toMatchObject({ ok: true, conflictFiles: [] })
     }),
+    // Rebasing main past its first commit: `feature` forks at the second, in
+    // the range; `side`, `pick` and `more` fork at the first, outside it.
+    step("rebaseChildren", () => ({ repo, upstream: c1, tip: "main", token: -1 }), {
+      answer: answered("rebaseChildren"),
+      check: (answer) =>
+        expect(answer).toMatchObject({
+          result: {
+            children: [{ name: "feature", tip: f1, forkPoint: c2, ownCommits: 1, parent: null }],
+            skipped: []
+          }
+        })
+    }),
     step("branchCleanupOpen", () => ({ repo, fetch: false, token: -1 }), {
       answer: answered("branchCleanupOpen")
     }),
@@ -920,6 +934,15 @@ test("every message the dispatch handles finishes, and the webview reports no fa
         todo: `pick ${rebasedMore} more commit\n`
       };
     }),
+    // No child branch chosen: the plain chain through the todo the backend
+    // writes for carrying child branches (#705).
+    action("rebaseWithChildren", () => ({
+      newBase: "main",
+      upstream: "main",
+      tip: "more",
+      picks: [{ hash: head(), message: "more commit", keep: true }],
+      children: []
+    })),
     action("continueOperation", () => ({})),
     action("abortOperation", () => ({}))
   ];
