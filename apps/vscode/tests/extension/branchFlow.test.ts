@@ -120,7 +120,8 @@ function makeDeps(overrides: DepOverrides = {}): [HostPorts, MessageHandlerDeps]
     onDelegatedRan: noop,
     showAllBranches: async () => {},
     configurePullRequestProvider: noop,
-    openScmView: noop
+    openScmView: noop,
+    fileEncoding: () => "utf8"
   };
   return [ports, deps];
 }

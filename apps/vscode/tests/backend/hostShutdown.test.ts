@@ -279,7 +279,8 @@ describe("the graph panel's git client", () => {
           onDelegatedRan: () => {},
           showAllBranches: async () => {},
           configurePullRequestProvider: () => {},
-          openScmView: () => {}
+          openScmView: () => {},
+          fileEncoding: () => "utf8"
         });
         const { deactivate } = await import("@ging/vscode/extension");
         await receive({ command: "selectRepo", repo: moved });
