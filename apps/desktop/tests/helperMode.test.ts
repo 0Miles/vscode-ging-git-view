@@ -146,12 +146,16 @@ describe("desktopHelperLaunch", () => {
   });
 });
 
-/** Electron's `app` as `startMainProcess` uses it, noting each call. */
-function fakeApp() {
+/** Electron's `app` as `startMainProcess` uses it, noting each call; ready
+ *  at once, or once `ready()` is called when `holdReady`. */
+function fakeApp({ holdReady = false } = {}) {
   const calls: string[] = [];
   let lock = true;
   let exited: (code: number) => void;
   const exit = new Promise<number>((resolve) => (exited = resolve));
+  let ready!: () => void;
+  const isReady = new Promise<void>((resolve) => (ready = resolve));
+  if (!holdReady) ready();
   const app: MainProcessApp = {
     requestSingleInstanceLock: (data) => {
       calls.push(`requestSingleInstanceLock ${JSON.stringify(data)}`);
@@ -159,6 +163,7 @@ function fakeApp() {
     },
     disableHardwareAcceleration: () => calls.push("disableHardwareAcceleration"),
     dock: { hide: () => calls.push("dock.hide") },
+    whenReady: () => isReady,
     exit: (code) => {
       calls.push(`exit ${code}`);
       exited(code);
@@ -168,6 +173,7 @@ function fakeApp() {
     app,
     calls,
     exit,
+    ready,
     setLock: (held: boolean) => {
       lock = held;
     }
@@ -198,9 +204,36 @@ describe("startMainProcess", () => {
     // Not `first`: main.ts makes its windows, its log and its recent list
     // there alone.
     expect(started()).toBe("helper");
-    expect(ran).toEqual([{ helper: "askpass", args: [PROMPT] }]);
     expect(await exit).toBe(0);
+    expect(ran).toEqual([{ helper: "askpass", args: [PROMPT] }]);
     expect(calls).toEqual(["dock.hide", "disableHardwareAcceleration", "exit 0"]);
+  });
+
+  // Before ready, Electron's main loop is not running: work the helper left
+  // in flight then (the askpass's request) is part of Chromium's start-up,
+  // and an exit then is the C runtime's exit() under Chromium's threads,
+  // which crashed the installed app on Windows (0x80000003, ADR-0039).
+  it("runs git's helper only once the app is ready, and exits after that", async () => {
+    const fake = fakeApp({ holdReady: true });
+    const ran: HelperCall[] = [];
+    const started = startMainProcess({
+      app: fake.app,
+      commandLine: packaged(ASKPASS, PROMPT),
+      runtime: PACKAGED,
+      helperDir: OUT,
+      run: async (call) => {
+        ran.push(call);
+        return 0;
+      },
+      flushOutput: async () => {}
+    });
+    expect(started).toBe("helper");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(ran).toEqual([]);
+    expect(fake.calls).toEqual(["dock.hide", "disableHardwareAcceleration"]);
+    fake.ready();
+    expect(await fake.exit).toBe(0);
+    expect(ran).toEqual([{ helper: "askpass", args: [PROMPT] }]);
   });
 
   // On Windows a pipe's writes are asynchronous: exiting at once loses the

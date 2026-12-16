@@ -178,6 +178,17 @@ jobs:
             GING_E2E_APP="$GING_INSPECTABLE_EXE" \
               pnpm --filter @ging/desktop exec playwright test "${tests[@]}"
           fi
+      # A start of the installed app that crashed on Windows says nothing on
+      # stderr; Windows Error Reporting records the exception and the module
+      # it was raised in.
+      - name: Show the installed app's crashes (Windows)
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddHours(-2) } -ErrorAction SilentlyContinue |
+            Where-Object { $_.ProviderName -in 'Application Error', 'Windows Error Reporting' } |
+            Select-Object -First 20 |
+            Format-List TimeCreated, ProviderName, Id, Message
       - name: Keep the E2E results of a failed smoke
         if: failure()
         uses: actions/upload-artifact@v7

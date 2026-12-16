@@ -308,18 +308,48 @@ async function gitSh(env) {
   return path.resolve(execPath, "..", "..", "..", "bin", "sh.exe");
 }
 
+/** Starts `command` as `run` does, a start that fails to happen included:
+ *  for a probe, which reports and never fails the smoke. */
+function tryRun(command, args, options) {
+  return run(command, args, options).catch((e) => ({
+    code: null,
+    signal: `not started (${e.code ?? e.message})`,
+    output: ""
+  }));
+}
+
+/** The last `count` lines of `output`, for the log. */
+function tail(output, count) {
+  return output.split(/\r?\n/).slice(-count).join("\n");
+}
+
 /**
  * The askpass a layer at a time, before git runs it: the app started as the
- * helper straight from here, then `askpass.sh` run with git's own sh. Each
- * logs its exit code, its output (the helper's line on stderr saying why it
- * gave up, #529) and what the askpass server was asked, so a clone that fails
- * says which layer did. Neither fails the smoke by itself: the clone does.
+ * helper with no handle to GING (it answers nothing, says why on stderr and
+ * exits 1, the helper's output and exit with no request in flight); the app
+ * started as the helper straight from here; when that fails, the same start
+ * with Chromium's logging on stderr; then `askpass.sh` run with git's own
+ * sh. Each logs its exit code, its output (the helper's line on stderr saying
+ * why it gave up, #529) and what the askpass server was asked, so a clone
+ * that fails says which layer did. None fails the smoke by itself: the clone
+ * does.
  */
 async function probeAskpass(exe, helperDir, scratch, helperEnv, askpass) {
   const prompt = "Username for 'http://probe.invalid': ";
   const answerFile = path.join(scratch, "probe-answer");
+  const script = path.join(helperDir, "askpassMain.js");
+  const noHandleEnv = { ...helperEnv };
+  delete noHandleEnv.NEO_GIT_GRAPH_ASKPASS_HANDLE;
+  const noHandle = await tryRun(exe, [script, prompt], {
+    cwd: scratch,
+    env: { ...noHandleEnv, NEO_GIT_GRAPH_ASKPASS_PIPE: answerFile }
+  });
+  log(
+    `askpass probe, the app as the helper without GING's handle: ` +
+      `exit ${noHandle.code ?? noHandle.signal}, output ${JSON.stringify(noHandle.output)}`
+  );
   askpass.asked.length = 0;
-  const direct = await run(exe, [path.join(helperDir, "askpassMain.js"), prompt], {
+  const direct = await tryRun(exe, [script, prompt], {
     cwd: scratch,
     env: { ...helperEnv, NEO_GIT_GRAPH_ASKPASS_PIPE: answerFile }
   });
@@ -329,10 +359,27 @@ async function probeAskpass(exe, helperDir, scratch, helperEnv, askpass) {
       `output ${JSON.stringify(direct.output)}, asked ${JSON.stringify(askpass.asked)}, ` +
       `answer ${JSON.stringify(answer)}`
   );
+  if (direct.code !== 0) {
+    // Chromium's own log, on stderr: where its start-up got to.
+    const logged = await tryRun(exe, ["--enable-logging=stderr", "--v=1", script, prompt], {
+      cwd: scratch,
+      env: { ...helperEnv, NEO_GIT_GRAPH_ASKPASS_PIPE: answerFile }
+    });
+    log(
+      `askpass probe, the app as the helper with Chromium's logging: ` +
+        `exit ${logged.code ?? logged.signal}, last lines:\n${tail(logged.output, 60)}`
+    );
+  }
   askpass.asked.length = 0;
-  const sh = await gitSh(helperEnv);
-  const script = path.join(helperDir, "askpass.sh").split("\\").join("/");
-  const viaSh = await run(sh, [script, prompt], { cwd: scratch, env: helperEnv });
+  let sh;
+  try {
+    sh = await gitSh(helperEnv);
+  } catch (e) {
+    log(`askpass probe, askpass.sh: no sh of git's (${e.message})`);
+    return;
+  }
+  const shScript = path.join(helperDir, "askpass.sh").split("\\").join("/");
+  const viaSh = await tryRun(sh, [shScript, prompt], { cwd: scratch, env: helperEnv });
   log(
     `askpass probe, askpass.sh with ${sh}: exit ${viaSh.code ?? viaSh.signal}, ` +
       `output ${JSON.stringify(viaSh.output)}, asked ${JSON.stringify(askpass.asked)}`
