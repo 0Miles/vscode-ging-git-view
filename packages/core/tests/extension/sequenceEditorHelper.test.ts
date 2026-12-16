@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { runSequenceEditor } from "@ging/core/extension/sequenceEditor/sequenceEditorHelper";
+import { SequenceEditorManager } from "@ging/core/extension/sequenceEditor/sequenceEditorManager";
 
 import { gitSh } from "@ging/core/tests/gitSh";
 
@@ -110,12 +111,49 @@ describe("sequenceEditor.sh", () => {
       startedWith({
         GING_HELPER_SWITCHES: "--no-warnings --no-deprecation",
         GING_HELPER_APP: "app",
-        GING_SEQUENCE_EDITOR_MAIN: "/out/sequenceEditorMain.js"
+        // A real path: Git for Windows' sh rewrites a POSIX-looking one
+        // (`/out/…`) into its own install folder on the way to node.exe.
+        GING_SEQUENCE_EDITOR_MAIN: path.join(dir, "out", "sequenceEditorMain.js")
       })
     ).toEqual({
       switches: ["--no-warnings", "--no-deprecation"],
-      args: ["/out/sequenceEditorMain.js", "the todo"]
+      args: [path.join(dir, "out", "sequenceEditorMain.js"), "the todo"]
     });
+  });
+
+  // VS Code started from the desktop app's git (a mergetool) inherits the
+  // desktop's GING_HELPER_* in its environment: VS Code's own helper start
+  // must not take them up.
+  it("starts VS Code's helper as Node alone, whatever GING_HELPER_* it inherited", () => {
+    const out = path.join(dir, "vscode out");
+    fs.mkdirSync(out);
+    const started = path.join(dir, "started.json");
+    fs.writeFileSync(
+      path.join(out, "sequenceEditorMain.js"),
+      `require("fs").writeFileSync(${JSON.stringify(started)}, JSON.stringify({ switches: process.execArgv, args: process.argv.slice(2) }));`
+    );
+    const manager = new SequenceEditorManager(out);
+    try {
+      const env = Object.fromEntries(
+        Object.entries({
+          ...process.env,
+          GING_HELPER_SWITCHES: "--no-sandbox",
+          GING_HELPER_APP: path.join(dir, "the desktop app"),
+          ...manager.getEnv()
+        }).filter(([, value]) => value !== undefined)
+      );
+      const script = path.resolve(
+        __dirname,
+        "../../src/extension/sequenceEditor/sequenceEditor.sh"
+      );
+      cp.execFileSync(shell.sh!, [script.split("\\").join("/"), "the todo"], { env });
+      expect(JSON.parse(fs.readFileSync(started, "utf8"))).toEqual({
+        switches: [],
+        args: ["the todo"]
+      });
+    } finally {
+      manager.dispose();
+    }
   });
 
   it("starts the executable with the helper's script alone when the switches and app are empty or unset", () => {
