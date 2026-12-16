@@ -2244,10 +2244,21 @@ class GitGraphView {
     document
       .getElementById("conflictAbort")
       ?.addEventListener("click", () => sendMessage({ command: "abortOperation", repo }));
-    banner.querySelectorAll(".conflictFile").forEach((el) => {
+    banner.querySelectorAll<HTMLElement>(".conflictFile").forEach((el) => {
+      const filePath = conflictedFiles[parseInt(el.dataset.index!)];
+      // The host's default way of merging it: in the desktop app, the merge
+      // tool configured for git or the built-in merge editor (#411).
       el.addEventListener("click", () => {
-        const i = parseInt((el as HTMLElement).dataset.index!);
-        sendMessage({ command: "openMergeEditor", repo, filePath: conflictedFiles[i] });
+        sendMessage({ command: "openMergeEditor", repo, filePath });
+      });
+      // The other ways, where the host's entry added a menu for them
+      // (`GraphMenuContributions.conflictFile`, ADR-0035): the desktop
+      // entry's. The VS Code entry adds none, and the file has no menu.
+      el.addEventListener("contextmenu", (e) => {
+        const items = menuContributions?.conflictFile?.(filePath) ?? [];
+        if (items.length === 0) return;
+        e.stopPropagation();
+        showContextMenu(e, items, el);
       });
     });
     banner.querySelectorAll(".conflictResolveBtn").forEach((el) => {
@@ -11964,9 +11975,9 @@ let cdvFileMenuItems: ((file: CdvFileMenuTarget) => ContextMenuElement[]) | unde
  *  (`GraphInPage.offerHoldingWorktreeSwitch`). */
 let holdingWorktreeSwitch: HoldingWorktreeSwitch | undefined;
 
-/** What the host's webview entry added to the graph's branch and commit menus
- *  when it started the graph (`startGitGraphView`, ADR-0035); none from the
- *  VS Code entry. */
+/** What the host's webview entry added to the graph's branch and commit menus,
+ *  and to its conflict banner, when it started the graph (`startGitGraphView`,
+ *  ADR-0035); none from the VS Code entry. */
 let menuContributions: GraphMenuContributions | undefined;
 
 /**
@@ -11983,9 +11994,10 @@ let menuContributions: GraphMenuContributions | undefined;
  * exists before the first message or key can reach it.
  *
  * `contributions` are the items the entry adds to the graph's branch and
- * commit menus, fixed for the page's life (ADR-0035): the desktop entry's
- * worktree items (#513). The VS Code entry passes none, and its menus are the
- * graph's own alone.
+ * commit menus, and the conflict banner's files' menu, fixed for the page's
+ * life (ADR-0035): the desktop entry's worktree items (#513) and its ways of
+ * opening a conflicted file (#411). The VS Code entry passes none, and its
+ * menus are the graph's own alone.
  */
 export function startGitGraphView(contributions: GraphMenuContributions = {}): GraphInPage {
   errorReporter.watchGlobals(window);
@@ -12042,13 +12054,16 @@ export type GraphBranchMenuTarget = {
  * What a host's webview entry adds to the graph's own context menus, handed
  * to `startGitGraphView` (ADR-0035). Each is asked as its menu opens and
  * answers the items to add, possibly none: a branch's go beside its checkout,
- * a commit's beside Create Branch…. Titles go into the menu unescaped, as the
+ * a commit's beside Create Branch…, a conflicted file's make its menu. Titles go into the menu unescaped, as the
  * graph's own do, so they are escaped by whoever writes them.
  */
 export type GraphMenuContributions = {
   branch?(target: GraphBranchMenuTarget): ContextMenuElement[];
   /** `hash` is the commit's full hash. */
   commit?(hash: string): ContextMenuElement[];
+  /** The conflict banner's file `filePath`, relative to the repository: its
+   *  only items, the menu raised only when there are some (#411). */
+  conflictFile?(filePath: string): ContextMenuElement[];
 };
 
 /** A switch to the worktree that has a branch checked out, offered in the

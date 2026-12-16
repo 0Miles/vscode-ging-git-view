@@ -54,7 +54,9 @@ const STRINGS: WorkingTreeStrings = {
   amendPushed: "Already on {0}. Amend <it> anyway?",
   amendPushedConfirm: "Amend",
   identityUnknown: "Git does not know who you are.",
-  openMergeTool: "Open in Merge Tool",
+  openConflict: "Open to Resolve",
+  openInMergeEditor: "Open in Merge Editor",
+  openInMergeTool: "Open in Merge Tool",
   markResolved: "Mark Resolved",
   inProgress: "{0} in progress",
   operations: { merge: "Merge", rebase: "Rebase", cherrypick: "Cherry-pick", revert: "Revert" },
@@ -88,7 +90,11 @@ type Asked = { html: string; actionName: string; confirmed: () => void };
 
 async function load(
   open = false,
-  options: { confirm?: boolean; showDiff?: WorkingTreePanelOptions["showDiff"] } = { confirm: true }
+  options: {
+    confirm?: boolean;
+    showDiff?: WorkingTreePanelOptions["showDiff"];
+    contextMenu?: WorkingTreePanelOptions["contextMenu"];
+  } = { confirm: true }
 ) {
   vi.resetModules();
   localStorage.clear();
@@ -105,7 +111,8 @@ async function load(
       confirm: (html: string, actionName: string, confirmed: () => void) =>
         asked.push({ html, actionName, confirmed })
     }),
-    ...(options.showDiff !== undefined && { showDiff: options.showDiff })
+    ...(options.showDiff !== undefined && { showDiff: options.showDiff }),
+    ...(options.contextMenu !== undefined && { contextMenu: options.contextMenu })
   });
   return Object.assign(mock, { asked });
 }
@@ -432,7 +439,7 @@ describe("the working tree panel", () => {
   });
 
   // A conflict (#410).
-  it("offers a conflicted file to the merge tool and to be marked resolved, and nothing to stage", async () => {
+  it("offers a conflicted file to be opened the host's default way and to be marked resolved, and nothing to stage", async () => {
     const mock = await load(true);
     hear(answer("workingTreeLoad"));
     mock.sentMessages.length = 0;
@@ -440,17 +447,99 @@ describe("the working tree panel", () => {
 
     expect(
       Array.from(conflict.querySelectorAll("button")).map((b) => b.getAttribute("aria-label"))
-    ).toEqual(["Open in Merge Tool", "Mark Resolved"]);
+    ).toEqual(["Open to Resolve", "Mark Resolved"]);
     expect(conflict.querySelector("[data-action=stage]")).toBeNull();
 
-    conflict.querySelector<HTMLButtonElement>("[data-action=mergeTool]")!.click();
-    hear(answer("workingTreeMergeTool"));
+    // No way named: the host's rule picks the merge tool or the merge
+    // editor (#411).
+    conflict.querySelector<HTMLButtonElement>("[data-action=openConflict]")!.click();
+    hear(answer("workingTreeOpenConflict"));
     rows("conflicted")[0].querySelector<HTMLButtonElement>("[data-action=resolve]")!.click();
 
     expect(mock.sentMessages).toEqual([
-      { command: "workingTreeMergeTool", path: "both.txt" },
+      { command: "workingTreeOpenConflict", path: "both.txt" },
       { command: "workingTreeResolve", paths: ["both.txt"] }
     ]);
+  });
+
+  // The other way to open it (#411): its menu names both.
+  describe("a conflicted file's menu", () => {
+    /** The menus raised: their items' titles, and what to choose them by. */
+    const raised: { titles: string[]; choose: (title: string) => void; source: HTMLElement }[] = [];
+    const contextMenu: WorkingTreePanelOptions["contextMenu"] = (_event, items, source) => {
+      const shown = items.filter((item) => item !== null);
+      raised.push({
+        titles: shown.map((item) => item.title),
+        choose: (title) => shown.find((item) => item.title === title)!.onClick(),
+        source
+      });
+    };
+    afterEach(() => {
+      raised.length = 0;
+    });
+
+    it("offers the merge editor and the merge tool by name, asking for the one chosen", async () => {
+      const mock = await load(true, { contextMenu });
+      hear(answer("workingTreeLoad"));
+      mock.sentMessages.length = 0;
+
+      rows("conflicted")[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      expect(raised.map((menu) => menu.titles)).toEqual([
+        ["Open in Merge Editor", "Open in Merge Tool"]
+      ]);
+      expect(raised[0].source).toBe(rows("conflicted")[0]);
+      raised[0].choose("Open in Merge Editor");
+      hear(answer("workingTreeOpenConflict"));
+
+      rows("conflicted")[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      raised[1].choose("Open in Merge Tool");
+
+      expect(mock.sentMessages).toEqual([
+        { command: "workingTreeOpenConflict", path: "both.txt", using: "mergeEditor" },
+        { command: "workingTreeOpenConflict", path: "both.txt", using: "mergeTool" }
+      ]);
+    });
+
+    it("is raised from the keyboard on a conflicted row, which takes the keyboard for it", async () => {
+      await load(true, { contextMenu });
+      hear(answer("workingTreeLoad"));
+      const row = rows("conflicted")[0];
+
+      expect(row.getAttribute("tabindex")).toBe("0");
+      row.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true })
+      );
+      row.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
+
+      expect(raised.map((menu) => menu.titles)).toEqual([
+        ["Open in Merge Editor", "Open in Merge Tool"],
+        ["Open in Merge Editor", "Open in Merge Tool"]
+      ]);
+    });
+
+    it("is on no other row, and on none while a request is out", async () => {
+      const mock = await load(true, { contextMenu });
+      hear(answer("workingTreeLoad"));
+
+      rows("unstaged")[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      button("[data-action=stageAll]").click();
+      rows("conflicted")[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+
+      expect(raised).toEqual([]);
+      expect(mock.sentMessages.at(-1)).toMatchObject({ command: "workingTreeStage" });
+    });
+
+    it("is not there without a context menu to raise, nor is the row focusable for it", async () => {
+      await load(true);
+      hear(answer("workingTreeLoad"));
+      const row = rows("conflicted")[0];
+
+      const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      row.dispatchEvent(event);
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(row.hasAttribute("tabindex")).toBe(false);
+    });
   });
 
   // #702: a rebase moving child branches along says, under its name, which

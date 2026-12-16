@@ -55,7 +55,9 @@ const STRINGS = {
   amendPushed: "The last commit is already on {0}. Amend it anyway?",
   amendPushedConfirm: "Amend",
   identityUnknown: "Git does not know who you are.",
-  openMergeTool: "Open in Merge Tool",
+  openConflict: "Open to Resolve",
+  openInMergeEditor: "Open in Merge Editor",
+  openInMergeTool: "Open in Merge Tool",
   markResolved: "Mark Resolved",
   inProgress: "{0} in progress",
   operations: { merge: "Merge", rebase: "Rebase", cherrypick: "Cherry-pick", revert: "Revert" },
@@ -210,7 +212,7 @@ test("a conflict's two buttons, and the operation's, stay in the panel beside a 
 
   const row = page.locator('.wtFile[data-area="conflicted"]');
   await row.hover();
-  await inPanel(row.getByRole("button", { name: "Open in Merge Tool" }));
+  await inPanel(row.getByRole("button", { name: "Open to Resolve" }));
   await inPanel(row.getByRole("button", { name: "Mark Resolved" }));
   expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 

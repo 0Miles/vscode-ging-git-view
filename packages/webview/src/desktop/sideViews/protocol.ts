@@ -180,6 +180,10 @@ export type SideViewStrings = {
   /** The graph's commit menu's item for a worktree on a new branch from the
    *  commit (#513): the desktop entry adds it there, not the side views. */
   createWorktreeFromCommit: string;
+  /** The menu of a file in the graph's conflict banner (#411): the desktop
+   *  entry adds it there, not the side views. */
+  openInMergeEditor: string;
+  openInMergeTool: string;
   /** The worktree menu's Lock… and Unlock (#511), and why both are greyed
    *  out on the main worktree. */
   lockWorktree: string;

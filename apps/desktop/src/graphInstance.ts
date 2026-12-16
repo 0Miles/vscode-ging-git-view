@@ -9,6 +9,7 @@ import { type NetworkGit, stoppableNetworkCommands } from "@ging/core/backend/gi
 import { repoPresence } from "@ging/core/backend/utils/repoPresence";
 import { reportMovedChildBranches } from "@ging/core/extension/childRebaseReport";
 import { createConflictCommands } from "@ging/core/extension/conflictCommands";
+import { createConflictOpening } from "@ging/core/extension/conflictOpening";
 import { createFetchService } from "@ging/core/extension/fetchService";
 import { createFileBlameService } from "@ging/core/extension/fileBlameService";
 import { fileCodec } from "@ging/core/extension/fileContents";
@@ -41,6 +42,7 @@ import type {
   RequestMessage,
   ResponseMessage
 } from "@ging/shared/types";
+import { isGraphOpenConflictRequest } from "@ging/webview/desktop/conflictOpen/protocol";
 import {
   BLAME_LINKS,
   type FileBlameHostMessage,
@@ -256,7 +258,8 @@ export function createGraphInstance(
   // switches the Tab to it, as choosing it in the Worktrees view does (#506).
   // The working tree panel's requests are not the graph's: answered here, by
   // core's working tree service, and never handed to the dispatch (ADR-0031).
-  // The banner's Mark Resolved is the graph's, asked about first (#410).
+  // The banner's Mark Resolved is the graph's, asked about first (#410); the
+  // way its menu picked to open a file is the Tab's opener's (#411).
   const channel: WebviewChannel = {
     postMessage: (message) => page.postMessage(message),
     onDidReceiveMessage: (listener) =>
@@ -275,6 +278,9 @@ export function createGraphInstance(
         if (isFileBlameRequest(posted)) return fileBlame.receive(posted);
         // Its first commit row's time, for the log (#490).
         if (isFirstCommitRowDrawn(posted)) return firstGraph.drawn(posted.ms);
+        if (isGraphOpenConflictRequest(posted)) {
+          return opener.openConflict(posted.filePath, posted.using);
+        }
         if (message.command === "markResolved") return markResolvedAsked(message, listener);
         // The merge editor's (#707): opened, and its save asked about first.
         if (isMergeEditorOpenRequest(posted)) return openMerge(posted.path);
@@ -434,10 +440,11 @@ export function createGraphInstance(
     l10n,
     logger
   });
-  // A conflict's (#410): the user's merge tool, for the panel and for the
-  // graph's own conflict banner (`Opener.openMergeEditor`), and the question
-  // before a file still holding markers is marked resolved, from either.
-  // Asked and said in this instance's page.
+  // A conflict's (#410): the user's merge tool, which the panel and the
+  // graph's own conflict banner open a file in by the opener's rule
+  // (`DesktopOpener.openConflict`, #411), and the question before a file
+  // still holding markers is marked resolved, from either. Asked and said in
+  // this instance's page.
   const conflicts = createConflictCommands({
     prompts,
     l10n,
@@ -449,7 +456,17 @@ export function createGraphInstance(
   });
   const panelStrings = workingTreeStrings(l10n, process.platform);
   const answerPanel = async (request: Exclude<WorkingTreeRequest, WorkingTreeShowDiffRequest>) =>
-    postPastType(await answerWorkingTree(workingTree, conflicts, panelStrings, request));
+    postPastType(
+      await answerWorkingTree(
+        workingTree,
+        {
+          confirmResolve: (files) => conflicts.confirmResolve(files),
+          openConflict: (file, using) => opener.openConflict(file, using)
+        },
+        panelStrings,
+        request
+      )
+    );
   // A file of the panel's, in the diff viewer (#460), and a hunk of it staged
   // or unstaged there (#406). A diff that cannot be read is said in this
   // instance's window, as the `Opener`'s are.
@@ -637,7 +654,8 @@ export function createGraphInstance(
     post: postDiff
   });
   /** Its page asked for a file's merge editor (#707). One it cannot take is
-   *  only logged: which other way to offer is #704's. */
+   *  only logged; the ways into a conflict go through the opener's
+   *  `openConflict` (#704), which says why and offers the merge tool. */
   const openMerge = (file: string) =>
     showMerge(repo, file).then(
       (shown) => {
@@ -648,6 +666,8 @@ export function createGraphInstance(
         void prompts.showError(l10n.t("desktop.merge.cannotRead", file));
       }
     );
+  // What deciding how a conflicted file opens reads of git (#411).
+  const conflictOpening = createConflictOpening({ git: () => gitClient.getInstance() });
   const opener = createDesktopOpener({
     ...notifier,
     os: shared.os,
@@ -657,7 +677,13 @@ export function createGraphInstance(
     showFile,
     platform: process.platform,
     env: process.env,
-    mergeTool: (filePath) => void conflicts.mergeTool(filePath)
+    // A conflicted file, opened by its rule (#411): the merge tool when one
+    // is configured, the merge editor (#707) when the file is one it takes.
+    conflicts: {
+      configuredMergeTool: () => conflictOpening.configuredMergeTool(),
+      showMerge: (filePath) => showMerge(repo, filePath),
+      mergeTool: (filePath) => void conflicts.mergeTool(filePath)
+    }
   });
   // Asked in this instance's page — Manage Pull Request Providers too, as the
   // failed Create Pull Request that offers it was.

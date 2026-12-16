@@ -5,12 +5,14 @@ import path from "node:path";
 
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 
+import { diffShown } from "./diffViewerPage";
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
 import { firstGraphDrawn, focusedTabPage } from "./tabPages";
 
 // A merge stopped on a conflict, worked from the desktop app (#410): the
-// conflicted file handed to the merge tool the user configured for git, marked
+// conflicted file handed to the merge tool the user configured for git — or,
+// with none configured, opened in the built-in merge editor (#411) — marked
 // resolved, and the merge continued — from the working tree panel and from the
 // graph's own conflict banner. Real git under the real main process. The
 // "merge tool" is a command in the fixture repository's config: it takes the
@@ -135,8 +137,9 @@ test("a conflict resolved with the configured merge tool from the working tree p
   // A conflict left: nothing to continue yet.
   await expect(continueButton).toHaveAttribute("aria-disabled", "true");
 
+  // Opened the default way: the merge tool, since one is configured (#411).
   await conflicted.hover();
-  await conflicted.getByRole("button", { name: "Open in Merge Tool" }).click();
+  await conflicted.getByRole("button", { name: "Open to Resolve" }).click();
 
   // The tool took the feature's side, and git staged it once it closed.
   await expect(conflicted).toHaveCount(0, MERGE_TOOL_RUN);
@@ -162,16 +165,51 @@ test("a conflict resolved with the configured merge tool from the working tree p
   await noErrorInTheLog();
 });
 
-test("with no merge tool configured, the graph's conflict banner says how to set one and runs no tool", async () => {
+test("with no merge tool configured, the graph's conflict banner opens the file in the built-in merge editor and runs no tool", async () => {
   repo = conflictedMerge(false);
   const git = gitIn(repo.path);
   const page = await launch(repo);
   await standInForMessageBoxes(app!);
 
-  // The conflict banner's file name: `Opener.openMergeEditor`.
+  // The conflict banner's file name: `Opener.openMergeEditor`, by default
+  // the merge editor when no merge tool is configured (#411).
   const banner = page.locator("#conflictBanner.active");
   await expect(banner).toBeVisible();
   await banner.locator(".conflictFile", { hasText: "file.txt" }).click();
+
+  await diffShown(page);
+  const viewer = page.locator("#diffViewer");
+  // The merge editor's own bar (#707, as mergeEditor.spec.ts reads it): its
+  // title, its count of conflicts left, and its save, which no diff carries.
+  await expect(viewer.locator(".diffViewerTitle")).toHaveText("Merging file.txt");
+  await expect(viewer.locator(".diffViewerRemaining")).toHaveText("1 conflict left");
+  await expect(viewer.getByRole("button", { name: "Save and Mark Resolved" })).toBeVisible();
+  // Nothing said, and nothing ran: git was not left to guess a tool, which
+  // would have started one and left its backup.
+  expect(await seenBoxes(app!)).toEqual([]);
+  expect(git("diff", "--name-only", "--diff-filter=U")).toBe("file.txt");
+  expect(existsSync(path.join(repo.path, "file.txt.orig"))).toBe(false);
+  await expect(page.locator("#dialog.active")).toHaveCount(0);
+
+  await noErrorInTheLog();
+});
+
+test("the conflict banner's menu hands a file to the merge tool by name, saying how to set one when none is configured", async () => {
+  repo = conflictedMerge(false);
+  const git = gitIn(repo.path);
+  const page = await launch(repo);
+  await standInForMessageBoxes(app!);
+
+  // The other way (#411): the desktop entry's menu on the banner's file.
+  const banner = page.locator("#conflictBanner.active");
+  await expect(banner).toBeVisible();
+  // Its words come with the side views' state: until then, no menu.
+  const item = page.locator("#contextMenu.active").getByText("Open in Merge Tool");
+  await expect(async () => {
+    await banner.locator(".conflictFile", { hasText: "file.txt" }).click({ button: "right" });
+    await expect(item).toBeVisible({ timeout: 1_000 });
+  }).toPass();
+  await item.click();
 
   await expect
     .poll(() => seenBoxes(app!))
@@ -181,11 +219,9 @@ test("with no merge tool configured, the graph's conflict banner says how to set
         message: expect.stringContaining('"git config --global merge.tool <tool>"')
       }
     ]);
-  // Nothing ran: git was not left to guess a tool, which would have started
-  // one and left its backup.
   expect(git("diff", "--name-only", "--diff-filter=U")).toBe("file.txt");
   expect(existsSync(path.join(repo.path, "file.txt.orig"))).toBe(false);
-  await expect(page.locator("#dialog.active")).toHaveCount(0);
+  await expect(page.locator("#diffViewer")).toBeHidden();
 
   await noErrorInTheLog();
 });

@@ -6,19 +6,26 @@
  * (#397), the window's own page — the tab strip (#393) — and a new tab's
  * Welcome page (#501), the working tree panel (#403), the diff viewer (#404),
  * which shows a file read-only too (#405) with its blame (#409) and a
- * conflicted file in the merge editor (#707), the file
- * history panel (#408), every page's scrollbars (#500), and the worktree
- * items of the graph's branch and commit menus (#513).
+ * conflicted file in the merge editor (#707), the file history panel
+ * (#408), every page's scrollbars (#500), the worktree items of the graph's
+ * branch and commit menus (#513), and the menu of the conflict banner's
+ * files (#411).
  *
  * Importing it only marks the page; `startDesktopEntry` starts what the page
  * shows. The app calls it, handing in what the webview may not import itself:
  * the editors, which are Monaco's (`apps/desktop/src/web/page.ts`). */
 
-import { askInGraphDialog, startGitGraphView, tellInGraphDialog } from "@ging/webview/gitGraphView";
+import {
+  askInGraphDialog,
+  type GraphMenuContributions,
+  startGitGraphView,
+  tellInGraphDialog
+} from "@ging/webview/gitGraphView";
 import { formatDate } from "@ging/webview/utils/date";
 import { escapeHtml } from "@ging/webview/utils/html";
 import { sendMessage } from "@ging/webview/utils/vscode";
 
+import { createGraphConflictMenu } from "./conflictOpen/conflictMenu";
 import { isFileBlameHostMessage } from "./diff/blameProtocol";
 import { createDiffPanel } from "./diff/diffPanel";
 import {
@@ -132,15 +139,18 @@ function servedSideViewLayout(): SideViewLayout | undefined {
 }
 
 /** The graph's worktree items (#513), added to its branch and commit menus as
- *  it starts (ADR-0035), their words from the side views' state as it comes:
- *  this listener drops everything else, as the side views' own drops this
- *  one's concern. */
-function graphWorktreeMenu() {
-  const menu = createGraphWorktreeMenu(postToHost);
+ *  it starts (ADR-0035), and the conflict banner's files' menu (#411), their
+ *  words from the side views' state as it comes: this listener drops
+ *  everything else, as the side views' own drops this one's concern. */
+function graphMenus(): GraphMenuContributions {
+  const worktree = createGraphWorktreeMenu(postToHost);
+  const conflict = createGraphConflictMenu(postToHost);
   window.addEventListener("message", (event: MessageEvent) => {
-    if (isSideViewStateMessage(event.data)) menu.hear(event.data);
+    if (!isSideViewStateMessage(event.data)) return;
+    worktree.hear(event.data);
+    conflict.hear(event.data);
   });
-  return menu.contributions;
+  return { ...worktree.contributions, ...conflict.contributions };
 }
 
 /** What the app hands the desktop entry: what the webview may not import. */
@@ -163,8 +173,9 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
       if (typeof viewState === "undefined") {
         reportMissing("graph page without a viewState");
       } else {
-        // Its branch and commit menus carry the worktree items (#513).
-        const graph = startGitGraphView(graphWorktreeMenu());
+        // Its branch and commit menus carry the worktree items (#513), and
+        // its conflict banner's files a menu of the ways to open them (#411).
+        const graph = startGitGraphView(graphMenus());
         // When it draws its first commit row, for the host's log (#490).
         reportFirstCommitRow(document, postToHost);
         // The side views sit beside the graph, in this page (#399).
@@ -175,8 +186,11 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
         // Beside the graph, on its repository (#403), asking in the graph's own
         // dialog before it rewrites pushed history (#407).
         // Its files' diffs open in the diff viewer, by the host (#460).
+        // A conflicted file's menu, of the ways to open it (#411), is the
+        // graph's own context menu.
         startWorkingTreePanel({
           confirm: askInGraphDialog,
+          contextMenu: graph.showContextMenu,
           showDiff: (file, area) =>
             askHost({
               command: "workingTreeShowDiff",

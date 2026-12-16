@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { L10nArg } from "@ging/core/host/ports";
 import type { DiffRequest, FileRequest } from "@ging/desktop/diffViewer";
+import type { MergeShown } from "@ging/desktop/mergeEditor";
 import {
   createDesktopOpener,
   type FileFacts,
@@ -43,7 +44,9 @@ function setUp({
   openPath = async (_file: string) => "",
   openTerminal = async (_cwd: string, _title: string) => {},
   showDiff = async (_request: DiffRequest): Promise<boolean> => true,
-  showFile = async (_request: FileRequest): Promise<boolean> => true
+  showFile = async (_request: FileRequest): Promise<boolean> => true,
+  mergeToolConfigured = null as string | null,
+  showMerge = async (_filePath: string): Promise<MergeShown> => "shown"
 } = {}) {
   const calls: unknown[][] = [];
   const logged: string[] = [];
@@ -67,6 +70,10 @@ function setUp({
       showError: async (message) => {
         calls.push(["showError", message]);
         return undefined;
+      },
+      showInformation: async (message) => {
+        calls.push(["showInformation", message]);
+        return undefined;
       }
     },
     l10n: { t: (key: string, ...args: L10nArg[]) => [key, ...args].join(" ") },
@@ -86,7 +93,14 @@ function setUp({
     platform,
     env,
     files,
-    mergeTool: (filePath) => calls.push(["mergeTool", filePath])
+    conflicts: {
+      configuredMergeTool: async () => mergeToolConfigured,
+      showMerge: (filePath) => {
+        calls.push(["showMerge", filePath]);
+        return showMerge(filePath);
+      },
+      mergeTool: (filePath) => calls.push(["mergeTool", filePath])
+    }
   });
   return { opener, calls, logged };
 }
@@ -245,16 +259,121 @@ describe("the desktop Opener", () => {
     ]);
     expect(logged).toEqual([expect.stringContaining("ERROR: opener: could not open a terminal")]);
   });
+});
 
-  // No longer a stub (#410): the file goes to the user's merge tool, which
-  // says what came of it, and nothing says "not yet".
-  it("openMergeEditor hands the file to the merge tool, saying nothing itself", () => {
-    const { opener, calls, logged } = setUp();
+// Which way a conflicted file opens (#411): the merge tool the user
+// configured for git when there is one (#410), the built-in merge editor
+// otherwise, and why neither when the editor cannot take the file. The
+// conflict banner's file name and the working tree panel's button ask
+// `openMergeEditor`; their "the other one" asks `openConflict` with a way.
+describe("the desktop Opener's conflicted files (#411)", () => {
+  it("hands the file to the merge tool configured for git, reading nothing of it", async () => {
+    const { opener, calls, logged } = setUp({ mergeToolConfigured: "meld" });
 
     opener.openMergeEditor(REPO, "dir/a b.txt");
+    await settled();
 
     expect(calls).toEqual([["mergeTool", "dir/a b.txt"]]);
     expect(logged).toEqual([]);
+  });
+
+  it("opens the merge editor when no merge tool is configured and the editor takes the file", async () => {
+    const { opener, calls } = setUp();
+
+    opener.openMergeEditor(REPO, "dir/a b.txt");
+    await settled();
+
+    expect(calls).toEqual([["showMerge", "dir/a b.txt"]]);
+  });
+
+  it.each([
+    ["binary", "mergeEditor.unmergeable.binary"],
+    ["deleted", "mergeEditor.unmergeable.deleted"],
+    ["tooLarge", "mergeEditor.unmergeable.tooLarge"]
+  ] as const)(
+    "says why a %s file opens in neither, and how to set a merge tool, when none is configured",
+    async (reason, key) => {
+      const { opener, calls } = setUp({ showMerge: async () => reason });
+
+      opener.openMergeEditor(REPO, "a.bin");
+      await settled();
+
+      expect(calls).toEqual([
+        ["showMerge", "a.bin"],
+        ["showError", `mergeEditor.cannotOpen ${key} a.bin mergeEditor.setUpMergeTool`]
+      ]);
+    }
+  );
+
+  it("says a file no longer in conflict has none to resolve, opening nothing", async () => {
+    const { opener, calls } = setUp({ showMerge: async () => "notConflicted" });
+
+    opener.openMergeEditor(REPO, "a.txt");
+    await settled();
+
+    expect(calls).toEqual([
+      ["showMerge", "a.txt"],
+      ["showInformation", "mergeTool.notConflicted a.txt"]
+    ]);
+  });
+
+  it("opens the merge editor when asked for it, a merge tool configured or not", async () => {
+    const { opener, calls } = setUp({ mergeToolConfigured: "meld" });
+
+    await opener.openConflict("a.txt", "mergeEditor");
+
+    expect(calls).toEqual([["showMerge", "a.txt"]]);
+  });
+
+  it("says why the merge editor cannot take a file asked of it, pointing at the merge tool configured", async () => {
+    const { opener, calls } = setUp({
+      mergeToolConfigured: "meld",
+      showMerge: async () => "binary"
+    });
+
+    await opener.openConflict("a.bin", "mergeEditor");
+
+    expect(calls).toEqual([
+      ["showMerge", "a.bin"],
+      [
+        "showError",
+        "mergeEditor.cannotOpen mergeEditor.unmergeable.binary a.bin mergeEditor.useMergeTool"
+      ]
+    ]);
+  });
+
+  it("hands the file to the merge tool when asked for it, which says itself when none is configured", async () => {
+    const { opener, calls } = setUp();
+
+    await opener.openConflict("a.txt", "mergeTool");
+
+    expect(calls).toEqual([["mergeTool", "a.txt"]]);
+  });
+
+  it("says, and logs, what kept the merge editor from opening", async () => {
+    const { opener, calls, logged } = setUp({
+      showMerge: async () => {
+        throw new Error("git ls-files failed");
+      }
+    });
+
+    await opener.openConflict("a.txt");
+
+    expect(calls.at(-1)).toEqual(["showError", "mergeEditor.failed Error: git ls-files failed"]);
+    expect(logged).toEqual([
+      expect.stringContaining("ERROR: opener: could not open a.txt to merge it")
+    ]);
+  });
+
+  it("logs a merge editor the Tab's page is gone for", async () => {
+    const { opener, calls, logged } = setUp({ showMerge: async () => "pageGone" });
+
+    await opener.openConflict("a.txt");
+
+    expect(calls.at(-1)).toEqual(["showMerge", "a.txt"]);
+    expect(logged).toEqual([
+      expect.stringContaining("opener: the merge editor did not open on a.txt")
+    ]);
   });
 });
 

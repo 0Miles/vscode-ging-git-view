@@ -15,6 +15,7 @@ import type {
 } from "@ging/shared/backend/types";
 import type { RequestMessage, ResponseMessage } from "@ging/shared/types";
 import type { ChildRebaseProgressStrings } from "@ging/webview/childRebaseProgress";
+import { type ConflictOpener, isConflictOpener } from "@ging/webview/desktop/conflictOpen/protocol";
 import {
   isRecord,
   isStringArray,
@@ -59,8 +60,11 @@ export type WorkingTreeStrings = {
   amendPushedConfirm: string;
   /** git knows no committer. */
   identityUnknown: string;
-  /** On a conflicted file's row (#410). */
-  openMergeTool: string;
+  /** On a conflicted file's row (#410): its button, which opens it the
+   *  host's default way (#411), and its menu's two ways by name. */
+  openConflict: string;
+  openInMergeEditor: string;
+  openInMergeTool: string;
   markResolved: string;
   /** Over the lists while an operation is in progress: `{0}` is its name,
    *  from `operations`. */
@@ -93,10 +97,13 @@ export type WorkingTreeRequest =
   | { command: "workingTreeStage"; paths: string[] }
   | { command: "workingTreeUnstage"; paths: string[] }
   | WorkingTreeCommitRequest
-  /** A conflicted file handed to the user's merge tool (#410). Answered at
-   *  once, with the status as it is: the tool stays open as long as the user
-   *  works in it, and the graph's refresh after it reads the panel anew. */
-  | { command: "workingTreeMergeTool"; path: string }
+  /** A conflicted file opened (#411): `using` the merge editor or the merge
+   *  tool configured for git (#410), or without it the host's default way —
+   *  the merge tool when one is configured, the merge editor otherwise.
+   *  Answered at once, with the status as it is: either stays open as long
+   *  as the user works in it, and the graph's refresh after it reads the
+   *  panel anew. */
+  | { command: "workingTreeOpenConflict"; path: string; using?: ConflictOpener }
   /** Conflicted files marked resolved, each staged whole as it is; the host
    *  asks first when conflict markers remain. */
   | { command: "workingTreeResolve"; paths: string[] }
@@ -163,8 +170,10 @@ export function isWorkingTreeRequest(data: unknown): data is WorkingTreeRequest 
     case "workingTreeUnstage":
     case "workingTreeResolve":
       return isStringArray(data.paths);
-    case "workingTreeMergeTool":
-      return typeof data.path === "string";
+    case "workingTreeOpenConflict":
+      return (
+        typeof data.path === "string" && (data.using === undefined || isConflictOpener(data.using))
+      );
     case "workingTreeShowDiff":
       return (
         typeof data.path === "string" &&
