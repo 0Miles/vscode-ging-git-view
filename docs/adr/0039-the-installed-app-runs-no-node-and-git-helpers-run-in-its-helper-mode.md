@@ -10,7 +10,7 @@ status: accepted
 
 - **`apps/desktop/electron-builder.yml` 用 `electronFuses` 明寫 `runAsNode: false`、`enableNodeCliInspectArguments: false`**,不依賴 electron-builder 的預設;其他 fuse 維持 Electron 的預設。electron-builder 在簽章之前改 fuse,所以 macOS 的 ad-hoc 簽章仍然有效。
 - **helper 的啟動方式由 host 決定(`packages/core/src/extension/helperLaunch.ts` 的 `HelperLaunch`)。**
-  - VS Code(不給,預設 `runAsNode`):照舊帶 `ELECTRON_RUN_AS_NODE=1`,`AskpassManager` 與 `SequenceEditorManager` 給 VS Code 的環境不變。
+  - VS Code(不給,預設 `runAsNode`):照舊帶 `ELECTRON_RUN_AS_NODE=1`,另外把下面兩個桌面版的變數設成空字串:VS Code 若是由桌面版的 git 啟動的(mergetool),會繼承桌面版的這兩個變數，不清掉的話 VS Code 的 helper 會被當成 Node 帶著 `--no-sandbox` 或 app 路徑啟動而失敗。
   - 桌面版(`app`):不帶 `ELECTRON_RUN_AS_NODE`。`askpass.sh` / `sequenceEditor.sh` 照舊以 `process.execPath` 加上 helper 的 bundle(`askpassMain.js`、`sequenceEditorMain.js`)與 git 的參數啟動，另外在前面放兩個選填的變數:`GING_HELPER_SWITCHES`(Electron 的 switch,以空白切開;目前只有 app 自己帶著的 `--no-sandbox`)與 `GING_HELPER_APP`(未打包時 `electron <app>` 的那個 app 路徑)。空值或沒設時什麼都不加，所以 VS Code 的呼叫與以前逐字相同。桌面版一律把兩者設成值(可能是空字串),GING 自己被啟動時環境裡若有同名變數，也不會傳到 helper。
 - **桌面版的 main process 在做任何事之前先辨識 helper 呼叫([helperMode.ts](../../apps/desktop/src/helperMode.ts) 的 `startMainProcess`)。** 使用者的參數裡第一個不是 switch 的，正是 `helperDir`(main bundle 自己的資料夾)裡的 `askpassMain.js` 或 `sequenceEditorMain.js` 時(Windows 不分大小寫;`--repo` 後面的路徑不算),就是 helper 呼叫：
   - 不拿 single-instance lock(不是一次 launch,也不能交給正在跑的 GING),不建視窗、不開 log、不碰最近使用清單 —— main.ts 只有在 `first` 時才做這些。

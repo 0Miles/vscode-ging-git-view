@@ -28,8 +28,8 @@ describe("SequenceEditorManager", () => {
     const env = manager.getEnv();
     expect(env.GING_SEQUENCE_EDITOR_NODE).toBe(process.execPath);
     expect(env.ELECTRON_RUN_AS_NODE).toBe("1");
-    expect(env).not.toHaveProperty("GING_HELPER_SWITCHES");
-    expect(env).not.toHaveProperty("GING_HELPER_APP");
+    expect(env.GING_HELPER_SWITCHES).toBe("");
+    expect(env.GING_HELPER_APP).toBe("");
   });
 
   it("has the helper start the app itself when told so", () => {

@@ -3,8 +3,14 @@ import { describe, expect, it } from "vitest";
 import { helperLaunchEnv, RUN_AS_NODE } from "@ging/core/extension/helperLaunch";
 
 describe("helperLaunchEnv", () => {
-  it("runs the helper as Node through ELECTRON_RUN_AS_NODE, VS Code's way", () => {
-    expect(helperLaunchEnv(RUN_AS_NODE)).toEqual({ ELECTRON_RUN_AS_NODE: "1" });
+  // Emptied, not left out: a VS Code the desktop app's git started inherits
+  // the desktop's.
+  it("runs the helper as Node through ELECTRON_RUN_AS_NODE, VS Code's way, the app's variables emptied", () => {
+    expect(helperLaunchEnv(RUN_AS_NODE)).toEqual({
+      ELECTRON_RUN_AS_NODE: "1",
+      GING_HELPER_SWITCHES: "",
+      GING_HELPER_APP: ""
+    });
   });
 
   it("names an unpackaged app's switches and path for the scripts, ELECTRON_RUN_AS_NODE unset", () => {

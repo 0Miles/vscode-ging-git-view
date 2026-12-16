@@ -31,13 +31,17 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 
-const {
-  FuseState,
-  FuseV1Options,
-  FuseVersion,
-  flipFuses,
-  getCurrentFuseWire
-} = require("@electron/fuses");
+const { FuseV1Options, FuseVersion, flipFuses, getCurrentFuseWire } = require("@electron/fuses");
+
+/** A fuse's byte in the wire, by the name @electron/fuses gives it. The
+ *  package keeps its FuseState enum to itself (its index exports only
+ *  ./config), so the bytes are named here: "0", "1", "r", and 0x90. */
+const FUSE_STATES = new Map([
+  [48, "DISABLE"],
+  [49, "ENABLE"],
+  [114, "REMOVED"],
+  [144, "INHERIT"]
+]);
 
 /** The username and password the remote lets in, and the askpass answers. */
 const USERNAME = "alice";
@@ -79,7 +83,10 @@ function appRootOf(exe) {
 /** The two fuses ADR-0039 is about, as the executable has them. */
 async function readFuses(exe) {
   const wire = await getCurrentFuseWire(exe);
-  const state = (name) => FuseState[wire[FuseV1Options[name]]] ?? String(wire[FuseV1Options[name]]);
+  const state = (name) => {
+    const byte = wire[FuseV1Options[name]];
+    return FUSE_STATES.get(byte) ?? `unknown (${String(byte)})`;
+  };
   return {
     RunAsNode: state("RunAsNode"),
     EnableNodeCliInspectArguments: state("EnableNodeCliInspectArguments")

@@ -33,12 +33,17 @@ export type HelperLaunchEnvironment = {
 };
 
 /**
- * `launch` as the helper scripts read it. The app's way sets both of its
- * variables, empty when there is nothing to pass, so a value GING itself was
+ * `launch` as the helper scripts read it. Both of the app's variables are
+ * always set, empty when there is nothing to pass, so a value the host was
  * started with never reaches a helper; the scripts take an empty one as none.
+ * VS Code's way empties them too: a VS Code started from the desktop app's
+ * git (a mergetool) inherits the desktop's, and its helper, run as Node,
+ * would take the desktop's `--no-sandbox` or app path for its own.
  */
 export function helperLaunchEnv(launch: HelperLaunch): HelperLaunchEnvironment {
-  if (launch.kind === "runAsNode") return { ELECTRON_RUN_AS_NODE: "1" };
+  if (launch.kind === "runAsNode") {
+    return { ELECTRON_RUN_AS_NODE: "1", GING_HELPER_SWITCHES: "", GING_HELPER_APP: "" };
+  }
   return {
     GING_HELPER_SWITCHES: launch.switches.join(" "),
     GING_HELPER_APP: launch.appPath ?? ""
