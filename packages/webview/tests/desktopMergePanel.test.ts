@@ -478,6 +478,21 @@ describe("the merge editor", () => {
     expect(saved).toHaveLength(3);
   });
 
+  it("writes nothing with a box while its save is under way: the box goes back", async () => {
+    const { merges, made, saved } = setUp();
+    await merges.showMerge(message());
+    const viewer = made[0];
+    viewer.tick(0, "ours", true);
+    button("diffViewerSave").click();
+    const sent = viewer.result();
+
+    viewer.tick(1, "theirs", true);
+
+    expect(viewer.result()).toBe(sent);
+    expect(saved[0].text).toBe(sent);
+    expect(viewer.drawn.at(-1)![1]).toMatchObject({ theirs: false, unresolved: true });
+  });
+
   it("shows no merge editor without a way to save it", async () => {
     const { editors, made } = fakeEditors();
     const merges = createDiffPanel(editors, { storage: null });

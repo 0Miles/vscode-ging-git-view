@@ -10,8 +10,9 @@
  * - Lines of a conflict edited by hand are not written over by its boxes any
  *   more: the boxes are off, and say so.
  *
- * The result starts as the working tree's file, never as a text made anew:
- * what the user, or git's rerere, already did there is kept (`placed`). */
+ * The result starts as the working tree's file: what the user, or git's
+ * rerere, already did there is kept (`placeConflicts`). Made anew only when
+ * there is nothing of anybody's in it to keep (`isUntouchedGitMerge`). */
 
 import type { LineRange, MergeBlock, MergeChoice } from "@ging/shared/backend/types";
 import { resolveMergeBlocks } from "@ging/shared/backend/utils/mergeBlocks";
@@ -133,6 +134,61 @@ export function placeConflicts(blocks: readonly MergeBlock[], working: string): 
   }
 }
 
+/** A line of git's conflict markers: which, or none. The `=======` line has
+ *  no label; the others may. */
+function markerOf(line: string): "<" | "|" | "=" | ">" | null {
+  const found = /^(<{7,}|\|{7,}|>{7,})(?:[ \t]|\r?\n|$)|^(={7,})(?:\r?\n|$)/.exec(line);
+  if (found === null) return null;
+  return (found[1] ?? found[2])[0] as "<" | "|" | "=" | ">";
+}
+
+/**
+ * `working` read as git's merge leaves it: the text with each marked conflict
+ * taken as ours, and as theirs — markers and any base between them (diff3)
+ * left out — and whether it holds any. Null when its markers do not pair up.
+ */
+export function gitMarkedViews(
+  working: string
+): { ours: string; theirs: string; marked: boolean } | null {
+  let ours = "";
+  let theirs = "";
+  let marked = false;
+  /** Where in a marked conflict the lines are: outside one, ours, base, theirs. */
+  let part: "outside" | "ours" | "base" | "theirs" = "outside";
+  for (const line of working.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? []) {
+    const marker = markerOf(line);
+    if (marker === "<" && part === "outside") {
+      part = "ours";
+      marked = true;
+    } else if (marker === "|" && part === "ours") part = "base";
+    else if (marker === "=" && (part === "ours" || part === "base")) part = "theirs";
+    else if (marker === ">" && part === "theirs") part = "outside";
+    else if (part === "outside") {
+      ours += line;
+      theirs += line;
+    } else if (part === "ours") ours += line;
+    else if (part === "theirs") theirs += line;
+  }
+  return part === "outside" ? { ours, theirs, marked } : null;
+}
+
+/** Whether `working` is git's own merge of `blocks`, every conflict still
+ *  marked, however git grouped them: conflicts a few lines apart joined
+ *  under one pair of markers, lines both sides added moved out of them —
+ *  which `placeConflicts` cannot place one conflict at a time. Taken as ours
+ *  it is the merge with every conflict ours, and as theirs, every conflict
+ *  theirs: nothing in it is anybody's but the merge's. */
+export function isUntouchedGitMerge(blocks: readonly MergeBlock[], working: string): boolean {
+  const views = gitMarkedViews(working);
+  if (views === null || !views.marked) return false;
+  const all = (choice: MergeChoice) =>
+    resolveMergeBlocks(
+      blocks,
+      blocks.filter((block) => block.kind === "conflict").map(() => choice)
+    );
+  return views.ours === all("ours") && views.theirs === all("theirs");
+}
+
 export type MergeState = {
   /** The result to start with: the working tree's file, as it is. */
   readonly initial: string;
@@ -156,10 +212,21 @@ export type MergeState = {
 };
 
 /** The merge editor's state over `blocks`, its result starting as `working`,
- *  the working tree's file. */
+ *  the working tree's file — or, when that is git's own merge with every
+ *  conflict still marked but grouped otherwise, as the merge with each
+ *  conflict marked on its own (`isUntouchedGitMerge`). */
 export function createMergeState(blocks: readonly MergeBlock[], working: string): MergeState {
   const conflicts = blocks.filter((block): block is Conflict => block.kind === "conflict");
-  const placed = placeConflicts(blocks, working);
+  // The working tree's file, its conflicts placed one by one; or, when that
+  // leaves them not all unresolved and the file is git's untouched merge
+  // grouped otherwise (#707's review 2, F3), the merge with every conflict
+  // marked one by one — the same text, but for markers.
+  const direct = placeConflicts(blocks, working);
+  const untouched =
+    direct !== null && direct.every((c) => !c.edited && !c.taken.ours && !c.taken.theirs);
+  const initial =
+    !untouched && isUntouchedGitMerge(blocks, working) ? resolveMergeBlocks(blocks, []) : working;
+  const placed = initial === working ? direct : placeConflicts(blocks, initial);
   const kept: Placed[] =
     placed ??
     conflicts.map(() => ({
@@ -198,7 +265,7 @@ export function createMergeState(blocks: readonly MergeBlock[], working: string)
   };
 
   return {
-    initial: working,
+    initial,
     unplaced: placed === null,
     conflicts,
     accept: (index, side, taken) => {

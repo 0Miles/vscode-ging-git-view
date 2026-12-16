@@ -7,6 +7,7 @@ import { gitClientFactory } from "@ging/core/backend/gitClient";
 import { fileCodec } from "@ging/core/extension/fileContents";
 import type { L10nArg } from "@ging/core/host/ports";
 import { createShowMerge } from "@ging/desktop/mergeEditor";
+import { createMergeState } from "@ging/webview/desktop/diff/mergeState";
 import type { ShowMergeMessage } from "@ging/webview/desktop/diff/protocol";
 
 import { makeMergeConflict, makeRepo, rev, rmrf } from "@ging/core/tests/helpers";
@@ -155,5 +156,51 @@ describe("showing a conflict in a Tab's merge editor", () => {
     await expect(showMerge(other, "file.txt")).rejects.toThrow("is not this Tab's repository");
     await expect(showMerge(repo, "../file.txt")).rejects.toThrow("is not a file of the repository");
     expect(posted).toEqual([]);
+  });
+
+  // #707's review 2, F3: git's own merge writes the working tree's file
+  // differently from the blocks conflictSides cuts — conflicts 3 lines apart
+  // or fewer joined under one pair of markers, lines both sides added moved
+  // out of the markers. An untouched file of either kind is still every
+  // conflict unresolved, its boxes working.
+  it("opens git's untouched merge with every conflict unresolved when git joined two conflicts 1 line apart", async () => {
+    const { repo, posted, showMerge } = setUp([], {
+      base: { "m.txt": "a\nb1\nc\nb2\ne\n" },
+      main: { "m.txt": "a\nO1\nc\nO2\ne\n" },
+      side: { "m.txt": "a\nT1\nc\nT2\ne\n" }
+    });
+
+    await showMerge(repo, "m.txt");
+    const { working, blocks } = posted[0];
+    // What git wrote: one pair of markers over both conflicts.
+    expect(working.match(/^<{7}/gm)).toHaveLength(1);
+    expect(blocks.filter((block) => block.kind === "conflict")).toHaveLength(2);
+
+    const state = createMergeState(blocks, working);
+    expect(state.unresolved()).toBe(2);
+    expect(state.states().map((c) => c.edited)).toEqual([false, false]);
+    expect(state.accept(0, "theirs", true)?.text).toBe("T1\n");
+    expect(state.accept(1, "ours", true)?.text).toBe("O2\n");
+  });
+
+  it("opens git's untouched merge with its conflict unresolved when git moved a line both sides added out of the markers", async () => {
+    const { repo, posted, showMerge } = setUp([], {
+      base: { "m.txt": "a\nb\nc\n" },
+      main: { "m.txt": "a\nX\nB-ours\nc\n" },
+      side: { "m.txt": "a\nX\nB-theirs\nc\n" }
+    });
+
+    await showMerge(repo, "m.txt");
+    const { working, blocks } = posted[0];
+    // What git wrote: the line both added above the markers.
+    expect(working).toMatch(/^a\nX\n<{7}/);
+
+    const state = createMergeState(blocks, working);
+    expect(state.unresolved()).toBe(1);
+    expect(state.states()[0].edited).toBe(false);
+    const taken = state.accept(0, "theirs", true);
+    expect(taken).not.toBeNull();
+    expect(taken!.text).toMatch(/B-theirs\n$/);
+    expect(taken!.text).not.toContain("B-ours");
   });
 });
