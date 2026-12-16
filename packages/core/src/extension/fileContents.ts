@@ -14,16 +14,16 @@ import {
   TOO_LARGE
 } from "@ging/core/backend/queries/commitFileContent";
 import { looksBinary } from "@ging/core/backend/utils/binary";
+import { FILE_TEXT_LIMIT } from "@ging/core/backend/utils/fileText";
 
 import type { DiffSide } from "./commitDiff";
 
 /** A file as an editor can show it: its text, or why there is none. */
 export type FileText = { kind: "text"; text: string } | { kind: "binary" } | { kind: "tooLarge" };
 
-/** The most of a file read for an editor, in bytes: past it the file is not
- *  shown. A diff's two sides travel to the page whole, and Monaco slows to a
- *  crawl long before files this size anyway. */
-export const FILE_TEXT_LIMIT = 5 * 1024 * 1024;
+export { FILE_TEXT_LIMIT } from "@ging/core/backend/utils/fileText";
+/** The codec a host hands the message dispatch (`MessageHandlerDeps.fileCodec`). */
+export { fileCodec } from "@ging/core/backend/queries/commitFileContent";
 
 /** `bytes` as text, unless git would call them binary: a NUL in the first
  *  8000 bytes. A UTF-16 file has them too, and git does not diff it as text

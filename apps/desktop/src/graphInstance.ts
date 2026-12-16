@@ -10,6 +10,7 @@ import { repoPresence } from "@ging/core/backend/utils/repoPresence";
 import { createConflictCommands } from "@ging/core/extension/conflictCommands";
 import { createFetchService } from "@ging/core/extension/fetchService";
 import { createFileBlameService } from "@ging/core/extension/fileBlameService";
+import { fileCodec } from "@ging/core/extension/fileContents";
 import { createFileHistoryService } from "@ging/core/extension/fileHistoryService";
 import { findWatchPathsOutside } from "@ging/core/extension/gitDirsOutside";
 import { buildGraphViewState } from "@ging/core/extension/graphViewState";
@@ -758,7 +759,9 @@ export function createGraphInstance(
       configurePullRequestProvider: (host) => void appCommands.managePullRequestProviders(host),
       // The host's own source control view is the working tree panel beside
       // the graph, in the same page (#403).
-      openScmView: () => postPastType({ command: "workingTreeShow" })
+      openScmView: () => postPastType({ command: "workingTreeShow" }),
+      // One setting for every repository here (`RESOURCE_SETTINGS_AS_GLOBAL`).
+      fileCodec: () => fileCodec(config.fileEncoding())
     }
   );
 

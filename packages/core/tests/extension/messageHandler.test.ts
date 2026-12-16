@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { gitClientFactory } from "@ging/core/backend/gitClient";
+import { fileCodec } from "@ging/core/backend/queries/commitFileContent";
 import type { BranchFilterChange } from "@ging/core/extension/branchFilter";
 import { createFetchService } from "@ging/core/extension/fetchService";
 import {
@@ -19,6 +20,7 @@ import {
   fakePorts,
   fakeWebview,
   git,
+  makeMergeConflict,
   makeRepo,
   pushTwoStashes,
   rev,
@@ -79,6 +81,7 @@ function harness(
     showAllBranches: async (repo) => calls.push(["showAllBranches", repo]),
     configurePullRequestProvider: (host) => calls.push(["configurePullRequestProvider", host]),
     openScmView: () => calls.push(["openScmView"]),
+    fileCodec: () => fileCodec("utf8"),
     ...depOverrides
   };
   const handlers = registerMessageHandlers(bridge, ports, deps);
@@ -401,6 +404,117 @@ describe("actions", () => {
 // handler mutes the watcher and reports the mutation; the hook the service's
 // other callers run inside would nest a second mute in the first, and the
 // watcher's mute is a flag, not a count.
+// The merge editor's read and save (#703): what each answers over the
+// channel, in the encoding the host says applies to the repo.
+describe("merge editor", () => {
+  let conflicted: string;
+  beforeEach(() => {
+    conflicted = toRepoPath(makeMergeConflict(["m"]));
+  });
+  afterEach(() => rmrf(conflicted));
+
+  /** A harness whose encoding is latin1, saying which repo it was asked for. */
+  function latin1() {
+    const asked: string[] = [];
+    const h = harness({
+      fileCodec: (asking) => {
+        asked.push(asking);
+        return fileCodec("latin1");
+      }
+    });
+    return { h, asked };
+  }
+
+  it("answers conflictSides with the file's sides, read in the repo's encoding", async () => {
+    const { h, asked } = latin1();
+    await h.send({ command: "selectRepo", repo: conflicted });
+    h.posted.length = 0;
+
+    await h.send({ command: "conflictSides", repo: conflicted, filePath: "m" });
+
+    expect(h.posted).toEqual([
+      {
+        command: "conflictSides",
+        filePath: "m",
+        result: expect.objectContaining({
+          mergeable: true,
+          stages: {
+            base: rev(conflicted, ":1:m"),
+            ours: rev(conflicted, ":2:m"),
+            theirs: rev(conflicted, ":3:m")
+          },
+          ours: "main\n",
+          theirs: "side\n"
+        })
+      }
+    ]);
+    expect(asked).toEqual([conflicted]);
+  });
+
+  it("answers conflictSides with a null result when git cannot be asked", async () => {
+    const h = harness();
+    await h.send({ command: "selectRepo", repo });
+    h.posted.length = 0;
+    // The repository is gone from under the client.
+    rmrf(path.join(repo, ".git"));
+
+    await h.send({ command: "conflictSides", repo, filePath: "f" });
+
+    expect(h.posted).toEqual([{ command: "conflictSides", filePath: "f", result: null }]);
+  });
+
+  it("saves a merge result in the repo's encoding and marks the file resolved", async () => {
+    const { h, asked } = latin1();
+    await h.send({ command: "selectRepo", repo: conflicted });
+    h.posted.length = 0;
+
+    await h.send({
+      command: "saveMergeResult",
+      repo: conflicted,
+      filePath: "m",
+      text: "caf\u00e9\n",
+      expectedStages: {
+        base: rev(conflicted, ":1:m"),
+        ours: rev(conflicted, ":2:m"),
+        theirs: rev(conflicted, ":3:m")
+      }
+    });
+
+    expect(h.posted).toEqual([
+      { command: "saveMergeResult", status: null, saveMergeFailure: null }
+    ]);
+    expect(asked).toEqual([conflicted]);
+    expect(fs.readFileSync(path.join(conflicted, "m"))).toEqual(
+      Buffer.from("caf\u00e9\n", "latin1")
+    );
+    expect(
+      cp
+        .execFileSync("git", ["diff", "--name-only", "--diff-filter=U"], { cwd: conflicted })
+        .toString()
+    ).toBe("");
+  });
+
+  it("says why a save was refused", async () => {
+    const h = harness();
+    await h.send({ command: "selectRepo", repo: conflicted });
+    h.posted.length = 0;
+    const before = fs.readFileSync(path.join(conflicted, "m"), "utf8");
+
+    await h.send({
+      command: "saveMergeResult",
+      repo: conflicted,
+      filePath: "m",
+      text: "resolved\n",
+      expectedStages: { base: null, ours: HASH, theirs: HASH }
+    });
+
+    expect(h.posted).toEqual([
+      { command: "saveMergeResult", status: expect.any(String), saveMergeFailure: "stagesChanged" }
+    ]);
+    expect(fs.readFileSync(path.join(conflicted, "m"), "utf8")).toBe(before);
+  });
+});
+
 describe("fetch", () => {
   it("fetches inside the bridge's mute, not the service's hook", async () => {
     const h = harness();

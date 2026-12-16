@@ -8,6 +8,7 @@ import type {
   GitTagDetails,
   SelectionDiff
 } from "./git.types";
+import type { ConflictSides } from "./mergeEditor.types";
 
 /** A child branch of a rebase (#194) that can move with it: a local branch,
  *  other than the one being rebased, whose fork point lies in the replayed
@@ -71,6 +72,13 @@ type QueryPayloads = {
   operationState: {
     request: { repo: string };
     response: { operation: GitOperation | null; conflictedFiles: string[] };
+  };
+  /** An unmerged file as the merge editor reads it (#703): its sides, the
+   *  working tree's file and the merge's blocks, or why the editor cannot
+   *  take it. The answer echoes `filePath`; `result` is null when git failed. */
+  conflictSides: {
+    request: { repo: string; filePath: string };
+    response: { filePath: string; result: ConflictSides | null };
   };
   /** The diff of a selection of commits (#553), in any order. The answer
    *  echoes the request's `hashes`, so the webview can tell whether it is still

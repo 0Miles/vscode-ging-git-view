@@ -9958,6 +9958,14 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
     case "operationState":
       gitGraph.showConflictBanner(msg.operation, msg.conflictedFiles);
       break;
+    // The merge editor's (#703), which reads and reports them itself: the
+    // graph sent neither and raised no dialog for them. A save changed the
+    // conflicts the banner shows, with the watcher muted while it ran.
+    case "conflictSides":
+      break;
+    case "saveMergeResult":
+      gitGraph.refresh(false);
+      break;
     case "commitDetails":
       if (msg.commitDetails === null) {
         gitGraph.failCommitDetails();
@@ -10186,7 +10194,9 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
  *
  * `deleteBranch` and `pushBranch` are excluded because they do not belong
  * here: each reports a classification as well (`notFullyMerged`,
- * `remoteUpdatedSinceCheckout`) and has a response handler built on it. The
+ * `remoteUpdatedSinceCheckout`) and has a response handler built on it.
+ * `saveMergeResult` is excluded too: the merge editor sends it and tells its
+ * own failures (#703), never the graph. The
  * checkout, move and create actions stay in: their arm adds which worktree holds the
  * branch, when the host found one, to the message here, and offers the switch
  * to it ({@link refreshGraphOrDisplayHeldError}). The four stash actions stay in although
@@ -10201,7 +10211,7 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
  * the person reading the error (ADR-0022).
  */
 const ACTION_FAILURE: Record<
-  Exclude<ActionRequest["command"], "deleteBranch" | "pushBranch"> | "fetch",
+  Exclude<ActionRequest["command"], "deleteBranch" | "pushBranch" | "saveMergeResult"> | "fetch",
   keyof LocalizedStrings
 > = {
   addTag: "unableToAddTag",

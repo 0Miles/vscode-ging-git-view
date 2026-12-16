@@ -120,7 +120,13 @@ function makeDeps(overrides: DepOverrides = {}): [HostPorts, MessageHandlerDeps]
     onDelegatedRan: noop,
     showAllBranches: async () => {},
     configurePullRequestProvider: noop,
-    openScmView: noop
+    openScmView: noop,
+    // utf8 by Buffer: these suites run tsc output, which cannot load
+    // iconv-lite (#703).
+    fileCodec: () => ({
+      decode: (bytes) => bytes.toString("utf8"),
+      encode: (text) => Buffer.from(text, "utf8")
+    })
   };
   return [ports, deps];
 }

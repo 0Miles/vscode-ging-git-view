@@ -29,6 +29,7 @@ import {
   revertCommit
 } from "@ging/core/backend/actions/commit";
 import { mergeBranch, mergeCommit } from "@ging/core/backend/actions/merge";
+import { saveMergeFacts, saveMergeResult } from "@ging/core/backend/actions/mergeResult";
 import {
   abortOperation,
   continueOperation,
@@ -61,6 +62,7 @@ import { checkBranchRedundancy } from "@ging/core/backend/queries/branchRedundan
 import { findCommitLogDepth, loadBranchSearchIndex } from "@ging/core/backend/queries/branchSearch";
 import { commitDetails } from "@ging/core/backend/queries/commitDetails";
 import { compareCommits } from "@ging/core/backend/queries/compareCommits";
+import { conflictSides } from "@ging/core/backend/queries/conflictSides";
 import { loadCommits } from "@ging/core/backend/queries/loadCommits";
 import { loadRemotes } from "@ging/core/backend/queries/loadRemotes";
 import { operationState } from "@ging/core/backend/queries/operationState";
@@ -69,6 +71,7 @@ import { rebaseChildren } from "@ging/core/backend/queries/rebaseChildren";
 import { getNewPathOfRenamedFile } from "@ging/core/backend/queries/renamedFilePath";
 import { tagDetails } from "@ging/core/backend/queries/tagDetails";
 import { fileChangeRevision } from "@ging/core/backend/utils/fileChangeRevision";
+import { FILE_TEXT_LIMIT, type FileCodec } from "@ging/core/backend/utils/fileText";
 import { formatGitError, isNotFullyMergedError } from "@ging/core/backend/utils/gitError";
 import { parseRemoteUrl, pullRequestCreateUrl } from "@ging/core/backend/utils/pullRequest";
 import { abbrevCommit, isCommitHash } from "@ging/core/backend/utils/string";
@@ -88,7 +91,8 @@ import type {
   BatchActionRequest,
   BatchResultOf,
   BranchSearchEntry,
-  CommitOrdering
+  CommitOrdering,
+  ConflictSides
 } from "@ging/shared/backend/types";
 import { RequestMessage, ResponseMessage } from "@ging/shared/types";
 
@@ -129,6 +133,11 @@ export type MessageHandlerDeps = {
   configurePullRequestProvider: (host: string) => void;
   /** The host's own source-control view. */
   openScmView: () => void;
+  /** The codec of the `defaultFileEncoding` setting as it applies to
+   *  `repo`: what the merge editor's sides are read in and its result
+   *  written in (#703). A host builds it with `fileCodec`, so that the
+   *  dispatch itself never loads the decoder. */
+  fileCodec: (repo: string) => FileCodec;
 };
 
 /**
@@ -155,7 +164,8 @@ export function registerMessageHandlers(
     onDelegatedRan,
     showAllBranches,
     configurePullRequestProvider,
-    openScmView
+    openScmView,
+    fileCodec
   } = deps;
 
   let currentRepo: string | null = null;
@@ -331,6 +341,11 @@ export function registerMessageHandlers(
   registerAction("continueOperation", () => continueOperation(gitClient.getInstance()));
   registerAction("abortOperation", () => abortOperation(gitClient.getInstance()));
   registerAction("markResolved", (msg) => markResolved(gitClient.getInstance(), msg));
+  registerAction(
+    "saveMergeResult",
+    (msg) => saveMergeResult(gitClient.getInstance(), msg, fileCodec(msg.repo)),
+    saveMergeFacts
+  );
 
   // --- Query handlers ---
 
@@ -529,6 +544,26 @@ export function registerMessageHandlers(
         command: "operationState",
         ...(await operationState(gitClient.getInstance()))
       });
+    },
+    { mutatesRepo: false }
+  );
+
+  // The merge editor's read of one conflicted file (#703). Like
+  // operationState, it reads the gitClient's current repo; `msg.repo` scopes
+  // the encoding setting.
+  bridge.onMessage(
+    "conflictSides",
+    async (msg) => {
+      let result: ConflictSides | null = null;
+      try {
+        result = await conflictSides(gitClient.getInstance(), msg.filePath, {
+          codec: fileCodec(msg.repo),
+          limit: FILE_TEXT_LIMIT
+        });
+      } catch (error: unknown) {
+        logger.logError(`conflictSides ${msg.filePath}: ${formatGitError(error)}`);
+      }
+      bridge.post({ command: "conflictSides", filePath: msg.filePath, result });
     },
     { mutatesRepo: false }
   );
