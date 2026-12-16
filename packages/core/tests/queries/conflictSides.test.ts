@@ -4,8 +4,9 @@ import * as path from "node:path";
 import { simpleGit } from "simple-git";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { fileCodec } from "@ging/core/backend/queries/commitFileContent";
 import { conflictSides } from "@ging/core/backend/queries/conflictSides";
-import { FILE_TEXT_LIMIT } from "@ging/core/extension/fileContents";
+import { FILE_TEXT_LIMIT } from "@ging/core/backend/utils/fileText";
 
 import { git, gitMayFail, makeMergeConflict, makeRepo, rev, rmrf } from "@ging/core/tests/helpers";
 
@@ -22,8 +23,27 @@ function conflicted(more: Parameters<typeof makeMergeConflict>[1]): string {
   return repo;
 }
 
+/** A merge of side into main that conflicts on "l", each side written as
+ *  latin1 bytes: no helper writes anything but utf8. */
+function latin1Conflict(): string {
+  const repo = makeRepo();
+  cleanUp.push(repo);
+  const write = (text: string) => {
+    fs.writeFileSync(path.join(repo, "l"), Buffer.from(text, "latin1"));
+    git(["add", "l"], repo);
+    git(["commit", "-m", text], repo);
+  };
+  write("caf\u00e9\n");
+  git(["checkout", "-b", "side"], repo);
+  write("na\u00efve\n");
+  git(["checkout", "main"], repo);
+  write("cr\u00e8me\n");
+  gitMayFail(["merge", "side"], repo);
+  return repo;
+}
+
 const lines = (...each: string[]) => each.map((line) => `${line}\n`).join("");
-const utf8 = { encoding: "utf8", limit: FILE_TEXT_LIMIT };
+const utf8 = { codec: fileCodec("utf8"), limit: FILE_TEXT_LIMIT };
 
 describe("conflictSides", () => {
   it("reads a text conflict's three sides, the working tree's file, each stage's blob and the merge cut into blocks", async () => {
@@ -236,7 +256,7 @@ describe("conflictSides", () => {
     });
 
     expect(
-      await conflictSides(simpleGit(repo), "m", { encoding: "utf8", limit: 10 })
+      await conflictSides(simpleGit(repo), "m", { codec: fileCodec("utf8"), limit: 10 })
     ).toMatchObject({ mergeable: false, reason: "tooLarge" });
   });
 
@@ -282,22 +302,12 @@ describe("conflictSides", () => {
   });
 
   it("decodes every side in the encoding it is given", async () => {
-    // Written as latin1 bytes: no helper writes anything but utf8.
-    const repo = makeRepo();
-    cleanUp.push(repo);
-    const write = (text: string) => {
-      fs.writeFileSync(path.join(repo, "l"), Buffer.from(text, "latin1"));
-      git(["add", "l"], repo);
-      git(["commit", "-m", text], repo);
-    };
-    write("café\n");
-    git(["checkout", "-b", "side"], repo);
-    write("naïve\n");
-    git(["checkout", "main"], repo);
-    write("crème\n");
-    gitMayFail(["merge", "side"], repo);
+    const repo = latin1Conflict();
 
-    const sides = await conflictSides(simpleGit(repo), "l", { encoding: "latin1", limit: 100 });
+    const sides = await conflictSides(simpleGit(repo), "l", {
+      codec: fileCodec("latin1"),
+      limit: 100
+    });
 
     expect(sides).toMatchObject({
       mergeable: true,
@@ -314,6 +324,168 @@ describe("conflictSides", () => {
         oursLines: { start: 1, count: 1 },
         theirsLines: { start: 1, count: 1 }
       }
+    ]);
+  });
+
+  it("leaves to another tool a file its encoding cannot read without loss", async () => {
+    // latin1 bytes read as utf8: é is no UTF-8, and a save would write U+FFFD.
+    const repo = latin1Conflict();
+
+    expect(await conflictSides(simpleGit(repo), "l", utf8)).toMatchObject({
+      mergeable: false,
+      reason: "binary"
+    });
+  });
+
+  it("still takes a file that starts with a UTF-8 byte order mark", async () => {
+    const bom = "\ufeff";
+    const repo = conflicted({
+      base: { m: `${bom}a\nb\n` },
+      main: { m: `${bom}a\nX\n` },
+      side: { m: `${bom}a\nY\n` }
+    });
+
+    expect(await conflictSides(simpleGit(repo), "m", utf8)).toMatchObject({
+      mergeable: true,
+      ours: "a\nX\n",
+      theirs: "a\nY\n"
+    });
+  });
+
+  it("finds the conflict git merge left, which merge-file's default diff would merge away", async () => {
+    // Three sides on which myers and histogram disagree: git merge (ort,
+    // histogram) leaves one conflict, merge-file's default leaves none.
+    const base = lines(
+      "c",
+      "if (y) {",
+      "return x;",
+      "a",
+      "b",
+      "{",
+      "return x;",
+      "a",
+      "b",
+      "b",
+      "if (y) {",
+      "if (y) {",
+      "a",
+      "}",
+      "c",
+      "b",
+      "a",
+      "c",
+      "{",
+      "{",
+      "return x;",
+      "return x;",
+      "a",
+      "c",
+      "if (y) {",
+      "{",
+      "}",
+      "return x;",
+      "",
+      "}"
+    );
+    const ours = lines(
+      "if (y) {X",
+      "if (y) {",
+      "return x;",
+      "a",
+      "b",
+      "{",
+      "return x;",
+      "}",
+      "a",
+      "b",
+      "b",
+      "if (y) {",
+      "if (y) {",
+      "a",
+      "}",
+      "c",
+      "b",
+      "a",
+      "c",
+      "{",
+      "{",
+      "}",
+      "return x;",
+      "return x;",
+      "c",
+      "if (y) {",
+      "{",
+      "}",
+      "return x;",
+      "",
+      "}"
+    );
+    const theirs = lines(
+      "c",
+      "if (y) {",
+      "return x;",
+      "a",
+      "b",
+      "{",
+      "return x;",
+      "a",
+      "b",
+      "b",
+      "if (y) {",
+      "if (y) {",
+      "}",
+      "",
+      "c",
+      "return x;X",
+      "a",
+      "c",
+      "{",
+      "{",
+      "return x;",
+      "return x;",
+      "a",
+      "c",
+      "if (y) {",
+      "{",
+      "}",
+      "return x;",
+      "if (y) {X",
+      "}"
+    );
+    const repo = conflicted({ base: { f: base }, main: { f: ours }, side: { f: theirs } });
+    const leftByGit = (fs.readFileSync(path.join(repo, "f"), "utf8").match(/^<<<<<<< /gm) ?? [])
+      .length;
+    expect(leftByGit).toBe(1);
+
+    const sides = await conflictSides(simpleGit(repo), "f", utf8);
+
+    expect(sides.mergeable && sides.blocks.filter((b) => b.kind === "conflict")).toHaveLength(
+      leftByGit
+    );
+  });
+
+  it("places the conflicts with core.autocrlf on, as Git for Windows has it", async () => {
+    // Theirs' clean change above the conflict makes the places a diff away.
+    const repo = conflicted({
+      base: { m: lines("a", "b", "c", "d", "e") },
+      main: { m: lines("a", "b", "X", "d", "e") },
+      side: { m: lines("t", "a", "b", "Y", "d", "e") }
+    });
+    const autocrlf = simpleGit({ baseDir: repo, config: ["core.autocrlf=true"] });
+
+    const sides = await conflictSides(autocrlf, "m", utf8);
+
+    expect(sides.mergeable && sides.blocks).toEqual([
+      { kind: "merged", text: lines("t", "a", "b") },
+      {
+        kind: "conflict",
+        ours: "X\n",
+        base: "c\n",
+        theirs: "Y\n",
+        oursLines: { start: 3, count: 1 },
+        theirsLines: { start: 4, count: 1 }
+      },
+      { kind: "merged", text: lines("d", "e") }
     ]);
   });
 });

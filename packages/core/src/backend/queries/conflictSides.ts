@@ -4,8 +4,8 @@ import * as path from "node:path";
 
 import type { SimpleGit } from "simple-git";
 
-import { decodeFileBytes } from "@ging/core/backend/queries/commitFileContent";
 import { looksBinary } from "@ging/core/backend/utils/binary";
+import { decodesLosslessly, type FileCodec } from "@ging/core/backend/utils/fileText";
 import type {
   ConflictSides,
   ConflictStages,
@@ -87,10 +87,10 @@ async function readWorking(full: string, limit: number): Promise<Buffer | null> 
   }
 }
 
-/** What `conflictSides` reads with: the `defaultFileEncoding` setting, and
- *  the most bytes it reads of any side or the working tree's file — the
- *  editor's `FILE_TEXT_LIMIT`. */
-export type ConflictSidesOptions = { encoding: string; limit: number };
+/** What `conflictSides` reads with: the codec of the `defaultFileEncoding`
+ *  setting, and the most bytes it reads of any side or the working tree's
+ *  file — the editor's `FILE_TEXT_LIMIT`. */
+export type ConflictSidesOptions = { codec: FileCodec; limit: number };
 
 /**
  * An unmerged `file`, repository-relative, as the merge editor reads it
@@ -101,8 +101,10 @@ export type ConflictSidesOptions = { encoding: string; limit: number };
  *
  * Not taken, in this order: a file that is not unmerged (`notConflicted`);
  * one a side deleted (`deleted`); a stage or the working tree's file larger
- * than `options.limit` (`tooLarge`); a stage that is not a regular file, or
- * a stage or the working tree's file git would call binary (`binary`).
+ * than `options.limit` (`tooLarge`); a stage that is not a regular file, a
+ * stage or the working tree's file git would call binary, or one the codec
+ * cannot read without loss — bytes its encoding has no character for, which
+ * a save would write back as U+FFFD — (`binary`).
  *
  * Reads the index without writing it, and writes nothing in the repository:
  * the merge is run on copies in a temporary directory. Rejects when git
@@ -141,16 +143,19 @@ export async function conflictSides(
       ? Promise.resolve(Buffer.alloc(0))
       : (git.binaryCatFile(["blob", entry.oid]) as Promise<Buffer>);
   const bytes = await Promise.all([blob(index.base), blob(index.ours), blob(index.theirs)]);
-  if ([...bytes, working].some(looksBinary)) return refuse("binary");
+  const { codec } = options;
+  if ([...bytes, working].some((b) => looksBinary(b) || !decodesLosslessly(codec, b))) {
+    return refuse("binary");
+  }
 
-  const [base, ours, theirs] = bytes.map((b) => decodeFileBytes(b, options.encoding));
+  const [base, ours, theirs] = bytes.map((b) => codec.decode(b));
   return {
     mergeable: true,
     stages,
     base,
     ours,
     theirs,
-    working: decodeFileBytes(working, options.encoding),
+    working: codec.decode(working),
     blocks: await mergeBlocks(git, { base, ours, theirs })
   };
 }
@@ -289,6 +294,12 @@ async function locate(
     ? []
     : parseHunks(
         await git.raw([
+          // The scratch files are not the repository's: no line ending is
+          // converted, nor warned of on stderr, which would fail the read.
+          "-c",
+          "core.autocrlf=false",
+          "-c",
+          "core.safecrlf=false",
           "diff",
           "--no-index",
           "--no-color",
@@ -341,7 +352,10 @@ async function locate(
  * Merged by `git merge-file -p --diff3` on copies in a temporary directory,
  * as UTF-8 — the texts are already decoded — with a marker size longer than
  * any marker-like line the texts hold (`markerSize`), so that only git's own
- * markers are read as markers.
+ * markers are read as markers. With the histogram diff `git merge` (ort)
+ * uses, so that the conflicts are the ones it left: merge-file's own default,
+ * myers, can merge cleanly what it did not. A git older than 2.44 has no
+ * `--diff-algorithm` for merge-file, and merges with its default.
  */
 async function mergeBlocks(
   git: SimpleGit,
@@ -357,24 +371,36 @@ async function mergeBlocks(
   };
   try {
     const size = markerSize([texts.base, texts.ours, texts.theirs]);
-    // `-q`: a conflict is no warning. git then writes nothing on stderr, and
-    // its exit code — the number of conflicts — is not taken for a failure.
-    const output = await git.raw([
-      "merge-file",
-      "-p",
-      "-q",
-      "--diff3",
-      `--marker-size=${size}`,
-      "-L",
-      "ours",
-      "-L",
-      "base",
-      "-L",
-      "theirs",
+    const files = [
       await scratch.file("ours", texts.ours),
       await scratch.file("base", texts.base),
       await scratch.file("theirs", texts.theirs)
-    ]);
+    ];
+    // `-q`: a conflict is no warning. git then writes nothing on stderr, and
+    // its exit code — the number of conflicts — is not taken for a failure.
+    const merge = (algorithm: string[]) =>
+      git.raw([
+        "merge-file",
+        "-p",
+        "-q",
+        "--diff3",
+        ...algorithm,
+        `--marker-size=${size}`,
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        ...files
+      ]);
+    let output: string;
+    try {
+      output = await merge(["--diff-algorithm=histogram"]);
+    } catch (e) {
+      if (!String(e).includes("diff-algorithm")) throw e;
+      output = await merge([]);
+    }
     const pieces = parseMerge(output, size);
     const inOurs = await locate(git, scratch, pieces, texts.ours, "ours");
     const inTheirs = await locate(git, scratch, pieces, texts.theirs, "theirs");

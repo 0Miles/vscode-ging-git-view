@@ -69,6 +69,7 @@ import { predictConflicts } from "@ging/core/backend/queries/predictConflicts";
 import { getNewPathOfRenamedFile } from "@ging/core/backend/queries/renamedFilePath";
 import { tagDetails } from "@ging/core/backend/queries/tagDetails";
 import { fileChangeRevision } from "@ging/core/backend/utils/fileChangeRevision";
+import { FILE_TEXT_LIMIT, type FileCodec } from "@ging/core/backend/utils/fileText";
 import { formatGitError, isNotFullyMergedError } from "@ging/core/backend/utils/gitError";
 import { parseRemoteUrl, pullRequestCreateUrl } from "@ging/core/backend/utils/pullRequest";
 import { abbrevCommit, isCommitHash } from "@ging/core/backend/utils/string";
@@ -78,7 +79,6 @@ import { type BranchCleanup } from "@ging/core/extension/branchCleanupService";
 import { type BranchFacts } from "@ging/core/extension/branchFacts";
 import { type BranchFilterStore } from "@ging/core/extension/branchFilterStore";
 import { type FetchService } from "@ging/core/extension/fetchService";
-import { FILE_TEXT_LIMIT } from "@ging/core/extension/fileContents";
 import { resolveRepoScope, resolveShowRemoteBranches } from "@ging/core/extension/repoSettings";
 import { type WebviewBridge } from "@ging/core/extension/webviewBridge";
 import { createWebviewErrorSink } from "@ging/core/extension/webviewErrorSink";
@@ -131,9 +131,11 @@ export type MessageHandlerDeps = {
   configurePullRequestProvider: (host: string) => void;
   /** The host's own source-control view. */
   openScmView: () => void;
-  /** The `defaultFileEncoding` setting as it applies to `repo`: what the
-   *  merge editor's sides are read in and its result written in (#703). */
-  fileEncoding: (repo: string) => string;
+  /** The codec of the `defaultFileEncoding` setting as it applies to
+   *  `repo`: what the merge editor's sides are read in and its result
+   *  written in (#703). A host builds it with `fileCodec`, so that the
+   *  dispatch itself never loads the decoder. */
+  fileCodec: (repo: string) => FileCodec;
 };
 
 /**
@@ -161,7 +163,7 @@ export function registerMessageHandlers(
     showAllBranches,
     configurePullRequestProvider,
     openScmView,
-    fileEncoding
+    fileCodec
   } = deps;
 
   let currentRepo: string | null = null;
@@ -332,7 +334,7 @@ export function registerMessageHandlers(
   registerAction("markResolved", (msg) => markResolved(gitClient.getInstance(), msg));
   registerAction(
     "saveMergeResult",
-    (msg) => saveMergeResult(gitClient.getInstance(), msg, fileEncoding(msg.repo)),
+    (msg) => saveMergeResult(gitClient.getInstance(), msg, fileCodec(msg.repo)),
     saveMergeFacts
   );
 
@@ -546,7 +548,7 @@ export function registerMessageHandlers(
       let result: ConflictSides | null = null;
       try {
         result = await conflictSides(gitClient.getInstance(), msg.filePath, {
-          encoding: fileEncoding(msg.repo),
+          codec: fileCodec(msg.repo),
           limit: FILE_TEXT_LIMIT
         });
       } catch (error: unknown) {

@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { gitClientFactory } from "@ging/core/backend/gitClient";
+import { fileCodec } from "@ging/core/backend/queries/commitFileContent";
 import type { BranchFilterChange } from "@ging/core/extension/branchFilter";
 import { createFetchService } from "@ging/core/extension/fetchService";
 import {
@@ -80,7 +81,7 @@ function harness(
     showAllBranches: async (repo) => calls.push(["showAllBranches", repo]),
     configurePullRequestProvider: (host) => calls.push(["configurePullRequestProvider", host]),
     openScmView: () => calls.push(["openScmView"]),
-    fileEncoding: () => "utf8",
+    fileCodec: () => fileCodec("utf8"),
     ...depOverrides
   };
   const handlers = registerMessageHandlers(bridge, ports, deps);
@@ -416,9 +417,9 @@ describe("merge editor", () => {
   function latin1() {
     const asked: string[] = [];
     const h = harness({
-      fileEncoding: (asking) => {
+      fileCodec: (asking) => {
         asked.push(asking);
-        return "latin1";
+        return fileCodec("latin1");
       }
     });
     return { h, asked };

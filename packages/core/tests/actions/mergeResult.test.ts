@@ -10,6 +10,7 @@ import {
   saveMergeFacts,
   saveMergeResult
 } from "@ging/core/backend/actions/mergeResult";
+import { fileCodec } from "@ging/core/backend/queries/commitFileContent";
 import { unmergedFiles } from "@ging/core/backend/queries/unmergedFiles";
 import type { ConflictStages } from "@ging/shared/backend/types";
 
@@ -53,7 +54,7 @@ describe("saveMergeResult", () => {
     await saveMergeResult(
       simpleGit(repo),
       { filePath: "m", text: "resolved\n", expectedStages: stagesOf(repo, "m") },
-      "utf8"
+      fileCodec("utf8")
     );
 
     expect(read(repo, "m")).toBe("resolved\n");
@@ -68,7 +69,7 @@ describe("saveMergeResult", () => {
     await saveMergeResult(
       simpleGit(repo),
       { filePath: "m", text: "café\n", expectedStages: stagesOf(repo, "m") },
-      "latin1"
+      fileCodec("latin1")
     );
 
     expect(fs.readFileSync(path.join(repo, "m"))).toEqual(
@@ -76,34 +77,44 @@ describe("saveMergeResult", () => {
     );
   });
 
-  it("refuses, writing nothing, when a stage is no longer the blob the editor read", async () => {
-    const repo = conflicted();
-    const read0 = stagesOf(repo, "m");
-    // Ours is replaced in the index behind the editor's back.
-    const blob = cp
-      .execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: repo, input: "other ours\n" })
-      .toString()
-      .trim();
-    cp.execFileSync("git", ["update-index", "--index-info"], {
-      cwd: repo,
-      input: `100644 ${blob} 2\tm\n`
-    });
-    expect(rev(repo, ":2:m")).toBe(blob);
-    const before = read(repo, "m");
+  it.each([
+    ["the base", 1],
+    ["ours", 2],
+    ["theirs", 3]
+  ])(
+    "refuses, writing nothing, when %s is no longer the blob the editor read",
+    async (_, stage) => {
+      const repo = conflicted();
+      const read0 = stagesOf(repo, "m");
+      // That one stage alone is replaced in the index behind the editor's back.
+      const blob = cp
+        .execFileSync("git", ["hash-object", "-w", "--stdin"], {
+          cwd: repo,
+          input: `another stage ${stage}\n`
+        })
+        .toString()
+        .trim();
+      cp.execFileSync("git", ["update-index", "--index-info"], {
+        cwd: repo,
+        input: `100644 ${blob} ${stage}\tm\n`
+      });
+      expect(rev(repo, `:${stage}:m`)).toBe(blob);
+      const before = read(repo, "m");
 
-    const error = await failureOf(
-      saveMergeResult(
-        simpleGit(repo),
-        { filePath: "m", text: "resolved\n", expectedStages: read0 },
-        "utf8"
-      )
-    );
+      const error = await failureOf(
+        saveMergeResult(
+          simpleGit(repo),
+          { filePath: "m", text: "resolved\n", expectedStages: read0 },
+          fileCodec("utf8")
+        )
+      );
 
-    expect(error).toBeInstanceOf(MergeResultError);
-    expect(saveMergeFacts(error)).toEqual({ saveMergeFailure: "stagesChanged" });
-    expect(read(repo, "m")).toBe(before);
-    expect(await unmergedFiles(simpleGit(repo))).toEqual(["m", "other"]);
-  });
+      expect(error).toBeInstanceOf(MergeResultError);
+      expect(saveMergeFacts(error)).toEqual({ saveMergeFailure: "stagesChanged" });
+      expect(read(repo, "m")).toBe(before);
+      expect(await unmergedFiles(simpleGit(repo))).toEqual(["m", "other"]);
+    }
+  );
 
   it("refuses, writing nothing, when the file was resolved meanwhile", async () => {
     const repo = conflicted();
@@ -115,7 +126,7 @@ describe("saveMergeResult", () => {
       saveMergeResult(
         simpleGit(repo),
         { filePath: "m", text: "resolved\n", expectedStages: read0 },
-        "utf8"
+        fileCodec("utf8")
       )
     );
 
@@ -137,7 +148,7 @@ describe("saveMergeResult", () => {
           text: "x\n",
           expectedStages: { base: null, ours: null, theirs: null }
         },
-        "utf8"
+        fileCodec("utf8")
       )
     );
 

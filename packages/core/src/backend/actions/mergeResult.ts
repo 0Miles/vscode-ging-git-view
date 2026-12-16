@@ -4,13 +4,13 @@ import * as path from "node:path";
 import type { SimpleGit } from "simple-git";
 
 import { resolveFiles } from "@ging/core/backend/actions/workingTree";
-import { encodeFileText } from "@ging/core/backend/queries/commitFileContent";
 import {
   leavesRepository,
   readConflictIndex,
   stageIds
 } from "@ging/core/backend/queries/conflictSides";
 import { unmergedFiles } from "@ging/core/backend/queries/unmergedFiles";
+import type { FileCodec } from "@ging/core/backend/utils/fileText";
 import type {
   ActionPayload,
   ActionResponseExtra,
@@ -46,7 +46,7 @@ const sameStages = (a: ConflictStages, b: ConflictStages) =>
 
 /**
  * The merge editor's save (#703): `input.text` written as the working tree's
- * `input.filePath`, in `encoding` (the `defaultFileEncoding` setting), then
+ * `input.filePath`, encoded by `codec` (the `defaultFileEncoding` setting's), then
  * marked resolved through the Working Tree panel's `resolveFiles`.
  *
  * Judged by the unmerged paths before and after it (ADR-0030), and refused
@@ -62,7 +62,7 @@ const sameStages = (a: ConflictStages, b: ConflictStages) =>
 export async function saveMergeResult(
   git: SimpleGit,
   input: ActionPayload<"saveMergeResult">,
-  encoding: string
+  codec: FileCodec
 ): Promise<void> {
   const file = input.filePath;
   if (leavesRepository(file) || !(await unmergedFiles(git)).includes(file)) {
@@ -72,7 +72,7 @@ export async function saveMergeResult(
     throw new MergeResultError("stagesChanged", file);
   }
   const top = (await git.revparse(["--show-toplevel"])).trim();
-  await fs.writeFile(path.resolve(top, file), encodeFileText(input.text, encoding));
+  await fs.writeFile(path.resolve(top, file), codec.encode(input.text));
   await resolveFiles(git, [file]);
   if ((await unmergedFiles(git)).includes(file)) {
     throw new MergeResultError("stillConflicted", file);

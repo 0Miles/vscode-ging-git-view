@@ -11,6 +11,7 @@ import { createBranchCleanup } from "@ging/core/extension/branchCleanupService";
 import { createBranchFacts, createGitSnapshotReader } from "@ging/core/extension/branchFacts";
 import { createBranchFilterStore } from "@ging/core/extension/branchFilterStore";
 import { batchNoTargetsMessage, resolveSideViewToggle } from "@ging/core/extension/branchSideView";
+import { fileCodec } from "@ging/core/extension/fileContents";
 import { findWatchPathsOutside } from "@ging/core/extension/gitDirsOutside";
 import { createInfoCommands } from "@ging/core/extension/infoCommands";
 import { registerMessageHandlers } from "@ging/core/extension/messageHandler";
@@ -558,7 +559,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           void vscode.commands.executeCommand("ging-git-view.managePullRequestProviders", host),
         openScmView: () => void vscode.commands.executeCommand("workbench.view.scm"),
         // At the repo's Workspace Folder scope, as its diffs are read.
-        fileEncoding: (repo) => config.fileEncoding(vscode.Uri.file(repo))
+        fileCodec: (repo) => fileCodec(config.fileEncoding(vscode.Uri.file(repo)))
       }
     );
     currentPanel = createWebviewPanel({
