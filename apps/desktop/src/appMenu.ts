@@ -15,8 +15,10 @@ import type { KeybindingConfig } from "@ging/shared/types";
  *  (`Menu.getApplicationMenu().getMenuItemById`). Every entry of GING's own
  *  has one; Electron's role menus and the separators have none. */
 export const MENU_IDS = {
-  /** macOS only: the app menu, Settings… and Hide in it. */
+  /** macOS only: the app menu, Settings…, Install 'ging' Command in PATH
+   *  (#710) and Hide in it. */
   appMenu: "ging.appMenu",
+  installCli: "ging.installCli",
   hide: "ging.hide",
   fileMenu: "ging.fileMenu",
   /** #502's: the tab strip's + button. */
@@ -96,6 +98,9 @@ export type AppMenuCommands = {
   toggleSideViews(): void;
   /** macOS: hide the app (Electron's `hide` role, without its Cmd+H). */
   hideApp(): void;
+  /** macOS: put the `ging` command on the PATH (#710), saying how it went.
+   *  The installers do it on the other platforms. */
+  installCliCommand(): void;
   // #394's: each entry is in the menu once its handler is given here.
   openFolder?(): void;
   /** Open `repo`, one of `AppMenuState.recentRepos`. */
@@ -185,7 +190,8 @@ export function tabSwitchStep(
  *   Recent only with a repository to list.
  *
  * Settings… is in the app menu on macOS, as the platform has it, and in the
- * File menu elsewhere.
+ * File menu elsewhere. So is Install 'ging' Command in PATH (#710), on macOS
+ * only: elsewhere the installer puts the command there.
  */
 export function appMenuTemplate(
   l10n: L10n,
@@ -277,6 +283,7 @@ export function appMenuTemplate(
               { role: "about" },
               separator,
               settings,
+              item(MENU_IDS.installCli, "desktop.menu.installCli", commands.installCliCommand),
               separator,
               { role: "services" },
               separator,

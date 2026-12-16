@@ -80,6 +80,14 @@ import { getWebviewLocalizedStrings } from "@ging/webview/webviewL10n";
 import { type AppCommands, createAppCommands } from "./appCommands";
 import { type AppMenuCommands, appMenuTemplate, menuFocus, tabSwitchStep } from "./appMenu";
 import { CHANNELS } from "./channels";
+import {
+  CLI_NAME,
+  CLI_TARGET_DIR,
+  cliInstallMessage,
+  installCliCommand,
+  osascriptElevate
+} from "./cliInstall";
+import { cliLaunchArgs, startDetached } from "./cliShim";
 import { createGraphInstance, type GraphInstance, type InstanceCommands } from "./graphInstance";
 import { desktopHelperLaunch, runHelper, startMainProcess } from "./helperMode";
 import { handleLaterLaunches, tabTook } from "./laterLaunches";
@@ -347,19 +355,47 @@ const tabAsks = (tab: { content: { page: { asking: boolean } } }) => tab.content
 
 const thisLaunch: LaunchCommandLine = { argv: process.argv, workingDirectory: process.cwd() };
 const runtime: LaunchRuntime = { defaultApp: process.defaultApp === true };
+/** What the `ging` command starts the app with, when this is its launch. */
+const cliArgs = cliLaunchArgs(thisLaunch, runtime);
 
-/** git running one of the app's helpers, which runs and exits (ADR-0039); or
- *  the app, holding the single-instance lock or handing this launch to the
- *  one that holds it. */
-const started = startMainProcess({
-  app,
-  commandLine: thisLaunch,
-  runtime,
-  helperDir: __dirname,
-  run: (call) => runHelper(call, process.env)
-});
+/**
+ * How this process starts:
+ * - The `ging` command's launch (#710): no lock, no log, no window. The app
+ *   is started again, detached from the terminal, and this process exits —
+ *   and with it the shim, giving the terminal back. Asked first, and only of
+ *   a start whose first argument is the shim's switch, which no start of git's
+ *   helpers has: those still reach `startMainProcess` below.
+ * - git running one of the app's helpers, which runs and exits (ADR-0039); or
+ *   the app, holding the single-instance lock or handing this launch to the
+ *   one that holds it.
+ */
+const started =
+  cliArgs === null
+    ? startMainProcess({
+        app,
+        commandLine: thisLaunch,
+        runtime,
+        helperDir: __dirname,
+        run: (call) => runHelper(call, process.env)
+      })
+    : "cli";
 
-if (started === "first") {
+if (cliArgs !== null) {
+  app.dock?.hide();
+  startDetached(
+    (command, args, options) => childProcess.spawn(command, args, options),
+    process.execPath,
+    cliArgs,
+    thisLaunch.workingDirectory
+  ).then(
+    () => app.exit(0),
+    (e: unknown) => {
+      // The terminal's: the shim's stderr is still its.
+      process.stderr.write(`ging: could not start GING: ${String(e)}\n`);
+      app.exit(1);
+    }
+  );
+} else if (started === "first") {
   // Only the process holding the lock writes the log: the lock's scope is the
   // user data folder the log is in (ADR-0032), so the file is this process's.
   const logger = createDesktopLogger({
@@ -498,6 +534,27 @@ if (started === "first") {
         syncMenu();
       },
       hideApp: () => app.hide(),
+      // #710's, macOS only: the shim in the app's resources linked in
+      // /usr/local/bin, said in a system dialog.
+      installCliCommand: () => {
+        if (shared === null) return;
+        const { l10n } = shared;
+        void installCliCommand({
+          shim: path.join(process.resourcesPath, "bin", CLI_NAME),
+          targetDir: CLI_TARGET_DIR,
+          elevate: osascriptElevate((file, args, callback) =>
+            childProcess.execFile(file, args, callback)
+          )
+        }).then((result) => {
+          logger.log(`cli: install ${JSON.stringify(result)}`);
+          const message = cliInstallMessage(result, l10n);
+          const owner = liveWindow();
+          if (message === null) return;
+          void (owner === null
+            ? dialog.showMessageBox(message)
+            : dialog.showMessageBox(owner, message));
+        });
+      },
       // In a system dialog, so it needs no page: the window's will do behind
       // a notice.
       versionInfo: () => {

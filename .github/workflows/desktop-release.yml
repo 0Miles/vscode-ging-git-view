@@ -13,8 +13,10 @@ name: Desktop Release
 # installed app smoked (ADR-0039, apps/desktop/smoke/installedApp.js): its
 # RunAsNode and EnableNodeCliInspectArguments fuses read back off, git's
 # askpass and sequence editor run through it, and the askpass and interactive
-# rebase E2E run on an inspectable copy of it. A platform whose smoke fails
-# uploads nothing to the Release.
+# rebase E2E run on an inspectable copy of it. The `ging` command (#710) is
+# checked the same way: on the PATH where the installer puts it, opening a
+# repository through it, and off the PATH again once uninstalled. A platform
+# whose smoke fails uploads nothing to the Release.
 on:
   workflow_call:
     inputs:
@@ -52,6 +54,9 @@ on:
       - apps/desktop/e2e/unauthorizedRemote.ts
       - apps/desktop/e2e/tabPages.ts
       - apps/desktop/e2e/slowGit.ts
+      # The `ging` command's launch, and its E2E (#710).
+      - apps/desktop/src/cliShim.ts
+      - apps/desktop/e2e/cliShim.spec.ts
 
 permissions:
   contents: write
@@ -202,6 +207,79 @@ jobs:
             GING_E2E_APP="$GING_INSPECTABLE_EXE" \
               pnpm --filter @ging/desktop exec playwright test "${tests[@]}"
           fi
+      # The `ging` command (#710): where each platform's installer put it.
+      # GING_CLI is that command, for the steps after this one.
+      - name: Find the installed ging command (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cli=$(command -v ging)
+          target=$(readlink -f "$cli")
+          echo "ging: $cli -> $target"
+          test "$target" = /opt/GING/resources/bin/ging
+          echo "GING_CLI=$cli" >> "$GITHUB_ENV"
+      - name: Find the installed ging command (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = Join-Path (Split-Path $env:GING_EXE) 'resources\bin'
+          $userPath = (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          Write-Output "User PATH: $userPath"
+          $entries = $userPath -split ';' | ForEach-Object { $_.TrimEnd('\') }
+          if ($entries -notcontains $bin.TrimEnd('\')) { throw "The user PATH has no $bin" }
+          $cli = Join-Path $bin 'ging.cmd'
+          if (-not (Test-Path $cli)) { throw "No $cli" }
+          "GING_CLI=$cli" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # macOS's link in /usr/local/bin is the app menu's to make (vitest,
+      # cliInstall.test.ts); the command it links is the app's own.
+      - name: Find the installed ging command (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cli="$(dirname "$GING_EXE")/../Resources/bin/ging"
+          test -x "$cli"
+          echo "GING_CLI=$cli" >> "$GITHUB_ENV"
+      # The command opens the fixture repository in the app it starts, and in
+      # the app already running: the inspectable copy, Playwright's.
+      - name: Run the ging command's E2E through the installed command
+        shell: bash
+        run: |
+          echo "GING_E2E_CLI=$GING_CLI GING_E2E_APP=$GING_INSPECTABLE_EXE"
+          if [ "$RUNNER_OS" = Linux ]; then
+            GING_E2E_CLI="$GING_CLI" GING_E2E_APP="$GING_INSPECTABLE_EXE" xvfb-run -a \
+              pnpm --filter @ging/desktop exec playwright test e2e/cliShim.spec.ts
+          else
+            GING_E2E_CLI="$GING_CLI" GING_E2E_APP="$GING_INSPECTABLE_EXE" \
+              pnpm --filter @ging/desktop exec playwright test e2e/cliShim.spec.ts
+          fi
+      # And the command goes with the app: last, as nothing after it runs the
+      # installed app.
+      - name: Uninstall, and the ging command is gone (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get remove -y ging
+          hash -r
+          if command -v ging; then echo "ging is still on the PATH"; exit 1; fi
+          test ! -e /usr/bin/ging
+      # The NSIS uninstaller may run on from a copy of itself after the one
+      # started has exited: the user PATH is read until the folder has gone.
+      - name: Uninstall, and the ging command is gone (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Split-Path $env:GING_EXE
+          $bin = (Join-Path $dir 'resources\bin').TrimEnd('\')
+          $p = Start-Process -FilePath (Join-Path $dir 'Uninstall GING.exe') -ArgumentList '/S', '/currentuser' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The uninstaller exited $($p.ExitCode)" }
+          $deadline = (Get-Date).AddSeconds(60)
+          do {
+            $userPath = (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+            $entries = $userPath -split ';' | ForEach-Object { $_.TrimEnd('\') }
+            if ($entries -notcontains $bin) { Write-Output "User PATH: $userPath"; exit 0 }
+            Start-Sleep -Seconds 2
+          } while ((Get-Date) -lt $deadline)
+          throw "The user PATH still has $bin after uninstalling: $userPath"
       # A start of the installed app that crashed on Windows says nothing on
       # stderr; Windows Error Reporting records the exception and the module
       # it was raised in.
