@@ -20,6 +20,7 @@ import type {
   BranchCheckedOutElsewhere,
   BranchSearchEntry,
   BranchRedundancy,
+  ChildRebaseProgress,
   CommitOrdering,
   GitCommandStatus,
   GitCommitDetails,
@@ -50,6 +51,7 @@ import type { LocalizedStrings } from "@ging/webview/webviewL10n";
 import { BatchRun, type BatchRunCommand, type BatchRunOptions } from "./batchRun";
 import { defaultCheckedRefs, groupToggleState, mergeCheckedRefs } from "./branchCleanup";
 import { attachBranchDrag, type BranchDrop } from "./branchDrag";
+import { childRebaseProgressText } from "./childRebaseProgress";
 import {
   applySelectionGesture,
   effectiveGesture,
@@ -2161,8 +2163,14 @@ class GitGraphView {
   }
   /** Render (or clear) the conflict-resolution banner for an in-progress
    *  operation. Handlers close over `conflictedFiles`, so a `data-index`
-   *  (never the path) is all that goes into the markup. */
-  public showConflictBanner(operation: GitOperation | null, conflictedFiles: string[]) {
+   *  (never the path) is all that goes into the markup. A rebase moving child
+   *  branches along also says which one it is on and how many are left
+   *  (#702). */
+  public showConflictBanner(
+    operation: GitOperation | null,
+    conflictedFiles: string[],
+    childRebase?: ChildRebaseProgress
+  ) {
     const banner = document.getElementById("conflictBanner");
     if (banner === null) return;
     if (operation === null) {
@@ -2188,6 +2196,17 @@ class GitGraphView {
       '</div><div id="conflictAbort" class="roundedBtn">' +
       escapeHtml(l10n.conflictAbort) +
       "</div></span></div>";
+    if (childRebase !== undefined) {
+      html +=
+        '<div class="conflictBannerProgress">' +
+        escapeHtml(
+          childRebaseProgressText(childRebase, {
+            progress: l10n.conflictChildRebaseProgress,
+            remaining: l10n.conflictChildRebaseRemaining
+          })
+        ) +
+        "</div>";
+    }
     if (hasConflicts) {
       html +=
         '<ul class="conflictBannerList">' +
@@ -10279,7 +10298,7 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
       );
       break;
     case "operationState":
-      gitGraph.showConflictBanner(msg.operation, msg.conflictedFiles);
+      gitGraph.showConflictBanner(msg.operation, msg.conflictedFiles, msg.childRebase);
       break;
     // The merge editor's (#703), which reads and reports them itself: the
     // graph sent neither and raised no dialog for them. A save changed the

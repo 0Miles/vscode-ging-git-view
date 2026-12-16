@@ -14,6 +14,7 @@ import type {
   WorkingTreeFile,
   WorkingTreeStatus
 } from "@ging/shared/backend/types";
+import { childRebaseProgressText } from "@ging/webview/childRebaseProgress";
 import { postToHost } from "@ging/webview/desktop/postToHost";
 import { escapeHtml } from "@ging/webview/utils/html";
 import { svgIcons } from "@ging/webview/utils/icons";
@@ -115,7 +116,10 @@ body.workingTreeOpen #findWidget { right: ${WORKING_TREE_WIDTH + 14}px; }
 #workingTree .wtLetter.conflicted { color: var(--vscode-errorForeground); }
 #workingTree .wtClean { padding: 4px 12px; color: var(--vscode-descriptionForeground); }
 #workingTree .wtOperation { display: flex; align-items: center; gap: 6px; padding: 0 12px 8px; flex: 0 0 auto; }
-#workingTree .wtOperationTitle { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+#workingTree .wtOperationText { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+#workingTree .wtOperationTitle, #workingTree .wtOperationDetail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#workingTree .wtOperationTitle { font-weight: 600; }
+#workingTree .wtOperationDetail { color: var(--vscode-descriptionForeground); }
 #workingTree .wtTextButton {
   flex: 0 0 auto; padding: 2px 8px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 2px;
   color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); cursor: pointer; font: inherit;
@@ -405,8 +409,16 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
     const operation = status?.operation;
     if (operation === undefined) return "";
     const title = s.inProgress.replace("{0}", s.operations[operation]);
+    const childRebase = status?.childRebase;
+    // How far a rebase moving child branches along has got (#702).
+    const detail =
+      childRebase === undefined ? "" : childRebaseProgressText(childRebase, s.childRebase);
     const conflicts = status?.conflicted.length ?? 0;
-    return `<div class="wtOperation" role="status"><span class="wtOperationTitle" title="${escapeHtml(title)}">${escapeHtml(title)}</span>${textButton(
+    return `<div class="wtOperation" role="status"><span class="wtOperationText"><span class="wtOperationTitle" title="${escapeHtml(title)}">${escapeHtml(title)}</span>${
+      detail === ""
+        ? ""
+        : `<span class="wtOperationDetail" title="${escapeHtml(detail)}">${escapeHtml(detail)}</span>`
+    }</span>${textButton(
       "continue",
       s.continue,
       busy || conflicts > 0

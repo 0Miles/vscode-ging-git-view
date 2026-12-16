@@ -5,13 +5,16 @@ import * as path from "node:path";
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { continueOperation } from "@ging/core/backend/actions/operation";
 import {
   ChildrenRefusedError,
   rebaseInteractive,
   rebaseWithChildren,
   type RebaseTodoStager
 } from "@ging/core/backend/actions/rebase";
+import { resetUncommittedChanges } from "@ging/core/backend/actions/workingTree";
 import { gitClientFactory } from "@ging/core/backend/gitClient";
+import { operationState } from "@ging/core/backend/queries/operationState";
 import { rebaseChildren } from "@ging/core/backend/queries/rebaseChildren";
 import { shellCommandPath } from "@ging/core/backend/utils/shellPath";
 import type { ActionPayload } from "@ging/shared/backend/types";
@@ -390,6 +393,101 @@ describe("rebaseWithChildren", () => {
     expect(sh("rev-parse", "feat-c")).toBe(tip0["feat-c"]);
     expect(sh("rev-parse", "feat-c~1")).toBe(tip0["feat-b"]);
     expect(sh("symbolic-ref", "--short", "HEAD")).toBe("topic");
+  });
+
+  // #702: the children a rebase GING started moved are named by whichever of
+  // GING's actions finishes it, and a stop says which branch it is on.
+  it("names the children it moved when it finishes without stopping", async () => {
+    expect(await move("quiet", ["feat-b", "feat-c", "feat-d"])).toEqual([
+      "feat-b",
+      "feat-c",
+      "feat-d"
+    ]);
+  });
+
+  it("names the children it moved through the Continue that finishes it", async () => {
+    await expect(move("main", ["feat-b", "feat-d"])).rejects.toThrow();
+    // Stopped on the parent's a2, with both children's update-refs still to run.
+    expect(await operationState(client())).toEqual({
+      operation: "rebase",
+      conflictedFiles: ["shared.txt"],
+      childRebase: { branch: "topic", remaining: 2 }
+    });
+    fs.writeFileSync(path.join(repo, "shared.txt"), "resolved\n");
+    git(["add", "shared.txt"], repo);
+
+    expect(await continueOperation(client())).toEqual(["feat-b", "feat-d"]);
+    expect(rebaseInProgress()).toBe(false);
+  });
+
+  // Review F2: a second move git refuses while one is paused leaves the
+  // paused one's record alone, so its Continue still names its children.
+  it("still names the paused move's children after git refused a second one", async () => {
+    await expect(move("main", ["feat-b", "feat-d"])).rejects.toThrow();
+    await expect(move("quiet", ["feat-d"])).rejects.toThrow();
+    fs.writeFileSync(path.join(repo, "shared.txt"), "resolved\n");
+    git(["add", "shared.txt"], repo);
+
+    expect(await continueOperation(client())).toEqual(["feat-b", "feat-d"]);
+  });
+
+  // Review F3: GING's Reset Uncommitted Changes during the pause rewrites
+  // ORIG_HEAD; the Continue still names the children.
+  it("names the children after Reset Uncommitted Changes during the pause", async () => {
+    await expect(move("main", ["feat-b", "feat-d"])).rejects.toThrow();
+    await resetUncommittedChanges(client());
+    fs.writeFileSync(path.join(repo, "shared.txt"), "resolved\n");
+    git(["add", "shared.txt"], repo);
+
+    expect(await continueOperation(client())).toEqual(["feat-b", "feat-d"]);
+  });
+
+  // Review F4: a merge resolved to ours but not yet concluded leaves
+  // MERGE_HEAD behind, which does not stop git from rebasing; the move is
+  // recorded all the same, and its children named.
+  function mergeResolvedToOurs() {
+    git(["checkout", "-q", "-b", "clash", base], repo);
+    commit("clash", "shared.txt", "from clash");
+    git(["checkout", "-q", "topic"], repo);
+    expect(cp.spawnSync("git", ["merge", "clash"], { cwd: repo, stdio: "pipe" }).status).not.toBe(
+      0
+    );
+    git(["checkout", "--ours", "shared.txt"], repo);
+    git(["add", "shared.txt"], repo);
+    expect(fs.existsSync(path.join(repo, ".git", "MERGE_HEAD"))).toBe(true);
+  }
+
+  it("names the children it moved with a resolved merge still unconcluded", async () => {
+    mergeResolvedToOurs();
+
+    expect(await move("quiet", ["feat-b", "feat-d"])).toEqual(["feat-b", "feat-d"]);
+  });
+
+  it("names them through the Continue too, with a resolved merge still unconcluded", async () => {
+    mergeResolvedToOurs();
+    await expect(move("main", ["feat-b", "feat-d"])).rejects.toThrow();
+    fs.writeFileSync(path.join(repo, "shared.txt"), "resolved\n");
+    git(["add", "shared.txt"], repo);
+
+    expect(await continueOperation(client())).toEqual(["feat-b", "feat-d"]);
+  });
+
+  it("says which child it stopped in, and how many branches are left, on a child's conflict", async () => {
+    // b2 adds quiet.txt, which `quiet` adds too: onto it, only feat-b's own
+    // section conflicts.
+    git(["checkout", "-q", "feat-b"], repo);
+    commit("b2", "quiet.txt", "from b2");
+    git(["checkout", "-q", "topic"], repo);
+
+    await expect(
+      move("quiet", ["feat-b"], { ...tip0, "feat-b": sh("rev-parse", "feat-b") })
+    ).rejects.toThrow();
+
+    expect(await operationState(client())).toEqual({
+      operation: "rebase",
+      conflictedFiles: ["quiet.txt"],
+      childRebase: { branch: "feat-b", remaining: 1 }
+    });
   });
 
   it("refuses, changing no ref, when a chosen child moved after the dialog opened", async () => {

@@ -58,6 +58,7 @@ const STRINGS: WorkingTreeStrings = {
   markResolved: "Mark Resolved",
   inProgress: "{0} in progress",
   operations: { merge: "Merge", rebase: "Rebase", cherrypick: "Cherry-pick", revert: "Revert" },
+  childRebase: { progress: "Moving {0}, {1} left", remaining: "{0} left" },
   continue: "Continue",
   abort: "Abort"
 };
@@ -450,6 +451,36 @@ describe("the working tree panel", () => {
       { command: "workingTreeMergeTool", path: "both.txt" },
       { command: "workingTreeResolve", paths: ["both.txt"] }
     ]);
+  });
+
+  // #702: a rebase moving child branches along says, under its name, which
+  // branch it is on and how many are left; any other says nothing more.
+  it("says which branch a rebase moving child branches is on, and how many are left", async () => {
+    await load(true);
+    const detail = () => panel().querySelector(".wtOperation .wtOperationDetail");
+
+    hear(
+      answer("workingTreeLoad", {
+        ...STATUS,
+        operation: "rebase",
+        childRebase: { branch: "<feature-b>", remaining: 2 }
+      })
+    );
+    expect(panel().querySelector(".wtOperationTitle")!.textContent).toBe("Rebase in progress");
+    expect(detail()?.textContent).toBe("Moving <feature-b>, 2 left");
+
+    hear(
+      answer("workingTreeLoad", {
+        ...STATUS,
+        operation: "rebase",
+        childRebase: { branch: null, remaining: 1 }
+      })
+    );
+    expect(detail()?.textContent).toBe("1 left");
+
+    hear(answer("workingTreeLoad", { ...STATUS, operation: "rebase" }));
+    expect(panel().querySelector(".wtOperationTitle")!.textContent).toBe("Rebase in progress");
+    expect(detail()).toBeNull();
   });
 
   it("names the operation in progress, continued only once no conflict is left, or aborted", async () => {

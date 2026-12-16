@@ -80,6 +80,7 @@ import { resolveCleanupCandidates } from "@ging/core/extension/branchCleanup";
 import { type BranchCleanup } from "@ging/core/extension/branchCleanupService";
 import { type BranchFacts } from "@ging/core/extension/branchFacts";
 import { type BranchFilterStore } from "@ging/core/extension/branchFilterStore";
+import { reportMovedChildBranches } from "@ging/core/extension/childRebaseReport";
 import { type FetchService } from "@ging/core/extension/fetchService";
 import { resolveRepoScope, resolveShowRemoteBranches } from "@ging/core/extension/repoSettings";
 import { type WebviewBridge } from "@ging/core/extension/webviewBridge";
@@ -320,12 +321,16 @@ export function registerMessageHandlers(
       stager: deps.sequenceEditor
     })
   );
-  registerAction("rebaseWithChildren", (msg) =>
-    rebaseWithChildren(gitClient.getInstance(), msg, {
-      signCommits: config.signCommits(),
-      stager: deps.sequenceEditor,
-      findChildren: rebaseChildren
-    })
+  registerAction("rebaseWithChildren", async (msg) =>
+    reportMovedChildBranches(
+      prompts,
+      l10n,
+      await rebaseWithChildren(gitClient.getInstance(), msg, {
+        signCommits: config.signCommits(),
+        stager: deps.sequenceEditor,
+        findChildren: rebaseChildren
+      })
+    )
   );
   registerAction("applyStash", (msg) => applyStash(gitClient.getInstance(), msg), stashApplyFacts);
   registerAction("popStash", (msg) => popStash(gitClient.getInstance(), msg), stashApplyFacts);
@@ -338,7 +343,9 @@ export function registerMessageHandlers(
   registerAction("fastForwardBranch", (msg) => fastForwardBranch(gitClient.getInstance(), msg));
   registerAction("resetUncommittedChanges", () => resetUncommittedChanges(gitClient.getInstance()));
   registerAction("cleanUntrackedFiles", () => cleanUntrackedFiles(gitClient.getInstance()));
-  registerAction("continueOperation", () => continueOperation(gitClient.getInstance()));
+  registerAction("continueOperation", async () =>
+    reportMovedChildBranches(prompts, l10n, await continueOperation(gitClient.getInstance()))
+  );
   registerAction("abortOperation", () => abortOperation(gitClient.getInstance()));
   registerAction("markResolved", (msg) => markResolved(gitClient.getInstance(), msg));
   registerAction(

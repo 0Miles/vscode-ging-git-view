@@ -1,4 +1,4 @@
-import type { GitOperation } from "./git.types";
+import type { ChildRebaseProgress, GitOperation } from "./git.types";
 
 /** How a file differs, on one side of the index: between HEAD and the index
  *  (staged), or between the index and the working tree (unstaged). `untracked`
@@ -41,6 +41,9 @@ export type WorkingTreeStatus = {
    *  aborted (#410); absent with none. A stash applied with conflicts leaves
    *  none: its conflicts are listed all the same. */
   operation?: GitOperation;
+  /** How far a rebase moving child branches along has got (#702); absent for
+   *  any other operation, and for a rebase with no `update-ref` in its todo. */
+  childRebase?: ChildRebaseProgress;
 };
 
 /** The two sides of the working tree a file's diff, and its hunks, are read

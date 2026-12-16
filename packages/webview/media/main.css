@@ -125,6 +125,12 @@ code {
   opacity: 0.5;
   pointer-events: none;
 }
+.conflictBannerProgress {
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .conflictBannerList {
   margin: 6px 0 0 0;
   padding-left: 0;
