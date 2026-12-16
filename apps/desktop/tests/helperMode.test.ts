@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
@@ -146,16 +147,12 @@ describe("desktopHelperLaunch", () => {
   });
 });
 
-/** Electron's `app` as `startMainProcess` uses it, noting each call; ready
- *  at once, or once `ready()` is called when `holdReady`. */
-function fakeApp({ holdReady = false } = {}) {
+/** Electron's `app` as `startMainProcess` uses it, noting each call. */
+function fakeApp() {
   const calls: string[] = [];
   let lock = true;
   let exited: (code: number) => void;
   const exit = new Promise<number>((resolve) => (exited = resolve));
-  let ready!: () => void;
-  const isReady = new Promise<void>((resolve) => (ready = resolve));
-  if (!holdReady) ready();
   const app: MainProcessApp = {
     requestSingleInstanceLock: (data) => {
       calls.push(`requestSingleInstanceLock ${JSON.stringify(data)}`);
@@ -163,7 +160,6 @@ function fakeApp({ holdReady = false } = {}) {
     },
     disableHardwareAcceleration: () => calls.push("disableHardwareAcceleration"),
     dock: { hide: () => calls.push("dock.hide") },
-    whenReady: () => isReady,
     exit: (code) => {
       calls.push(`exit ${code}`);
       exited(code);
@@ -173,7 +169,6 @@ function fakeApp({ holdReady = false } = {}) {
     app,
     calls,
     exit,
-    ready,
     setLock: (held: boolean) => {
       lock = held;
     }
@@ -204,36 +199,9 @@ describe("startMainProcess", () => {
     // Not `first`: main.ts makes its windows, its log and its recent list
     // there alone.
     expect(started()).toBe("helper");
+    expect(ran).toEqual([{ helper: "askpass", args: [PROMPT] }]);
     expect(await exit).toBe(0);
-    expect(ran).toEqual([{ helper: "askpass", args: [PROMPT] }]);
     expect(calls).toEqual(["dock.hide", "disableHardwareAcceleration", "exit 0"]);
-  });
-
-  // Before ready, Electron's main loop is not running: work the helper left
-  // in flight then (the askpass's request) is part of Chromium's start-up,
-  // and an exit then is the C runtime's exit() under Chromium's threads,
-  // which crashed the installed app on Windows (0x80000003, ADR-0039).
-  it("runs git's helper only once the app is ready, and exits after that", async () => {
-    const fake = fakeApp({ holdReady: true });
-    const ran: HelperCall[] = [];
-    const started = startMainProcess({
-      app: fake.app,
-      commandLine: packaged(ASKPASS, PROMPT),
-      runtime: PACKAGED,
-      helperDir: OUT,
-      run: async (call) => {
-        ran.push(call);
-        return 0;
-      },
-      flushOutput: async () => {}
-    });
-    expect(started).toBe("helper");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(ran).toEqual([]);
-    expect(fake.calls).toEqual(["dock.hide", "disableHardwareAcceleration"]);
-    fake.ready();
-    expect(await fake.exit).toBe(0);
-    expect(ran).toEqual([{ helper: "askpass", args: [PROMPT] }]);
   });
 
   // On Windows a pipe's writes are asynchronous: exiting at once loses the
@@ -291,6 +259,12 @@ describe("startMainProcess", () => {
   });
 });
 
+/** What `helper` settles to before the event loop next turns, or "loop"
+ *  when it is still waiting on it. */
+function beforeTheLoop(helper: Promise<number>): Promise<number | "loop"> {
+  return Promise.race([helper, new Promise<"loop">((r) => setImmediate(() => r("loop")))]);
+}
+
 describe("runHelper", () => {
   it("runs the sequence editor in process: the staged todo replaces git's", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ging-helper-mode-"));
@@ -319,5 +293,69 @@ describe("runHelper", () => {
     } finally {
       stderr.mockRestore();
     }
+  });
+
+  // On Windows the app has to exit while its main script runs, before
+  // Chromium starts up (ADR-0039): the askpass there leaves nothing for an
+  // event loop. A Unix socket cannot be opened as a file, so this server
+  // stands for GING only where the askpass asks asynchronously.
+  describe.skipIf(process.platform === "win32")("the askpass's transport", () => {
+    /** GING's askpass server on a Unix socket, answering "alice". */
+    async function server() {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ging-helper-ask-"));
+      const handle = path.join(dir, "s.sock");
+      const asked: string[] = [];
+      const srv = http.createServer((req, res) => {
+        let body = "";
+        req.on("data", (d) => (body += d));
+        req.on("end", () => {
+          asked.push((JSON.parse(body) as { request: string }).request);
+          res.writeHead(200);
+          res.end(JSON.stringify("alice"));
+        });
+      });
+      await new Promise<void>((resolve) => srv.listen(handle, resolve));
+      const env = {
+        NEO_GIT_GRAPH_ASKPASS_HANDLE: handle,
+        NEO_GIT_GRAPH_ASKPASS_PIPE: path.join(dir, "answer")
+      };
+      const close = () => {
+        srv.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      };
+      return { asked, env, close };
+    }
+
+    it("asks GING asynchronously off Windows, and gets its answer", async () => {
+      const { asked, env, close } = await server();
+      try {
+        const helper = runHelper({ helper: "askpass", args: [PROMPT] }, env, "linux");
+        expect(await beforeTheLoop(helper)).toBe("loop");
+        expect(await helper).toBe(0);
+        expect(asked).toEqual([PROMPT]);
+        expect(fs.readFileSync(env.NEO_GIT_GRAPH_ASKPASS_PIPE, "utf8")).toBe("alice\n");
+      } finally {
+        close();
+      }
+    });
+
+    it("on Windows settles before the event loop turns, through the named pipe alone", async () => {
+      const { asked, env, close } = await server();
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        const helper = runHelper({ helper: "askpass", args: [PROMPT] }, env, "win32");
+        // Nothing serves a pipe at a socket's path: the blocking exchange
+        // fails at once, and the async client, which would have reached
+        // this server, was never used.
+        expect(await beforeTheLoop(helper)).toBe(1);
+        expect(asked).toEqual([]);
+        expect(stderr.mock.calls).toEqual([
+          [expect.stringMatching(/^GING askpass: no answer, GING is not running \(/)]
+        ]);
+      } finally {
+        stderr.mockRestore();
+        close();
+      }
+    });
   });
 });

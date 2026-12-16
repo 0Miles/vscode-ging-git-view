@@ -8,7 +8,7 @@
 
 import path from "node:path";
 
-import { runAskpass } from "@ging/core/extension/askpass/askpassHelper";
+import { runAskpass, runAskpassSync } from "@ging/core/extension/askpass/askpassHelper";
 import type { HelperLaunch } from "@ging/core/extension/helperLaunch";
 import { runSequenceEditor } from "@ging/core/extension/sequenceEditor/sequenceEditorHelper";
 
@@ -84,11 +84,28 @@ export function desktopHelperLaunch(
   };
 }
 
-/** Run `call` in this process: its exit code. */
-export function runHelper({ helper, args }: HelperCall, env: NodeJS.ProcessEnv): Promise<number> {
-  return helper === "askpass"
-    ? runAskpass(args, env)
-    : Promise.resolve().then(() => runSequenceEditor(args, env));
+/**
+ * Run `call` in this process: its exit code.
+ *
+ * On Windows the helper does all its work before it returns — the sequence
+ * editor always does, the askpass there talks to GING over its named pipe
+ * with blocking reads — so the app exits while Electron is still running
+ * its main script, before Chromium's browser start-up. A helper start that
+ * outlived the main script crashed the installed app on Windows
+ * (0x80000003, no output), whether it went on to ask GING or waited for
+ * ready; one that ended within it exited 0 (ADR-0039). A Unix socket cannot
+ * be opened as a file, so elsewhere the askpass asks GING asynchronously,
+ * as VS Code's does.
+ */
+export function runHelper(
+  { helper, args }: HelperCall,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform
+): Promise<number> {
+  if (helper === "sequenceEditor")
+    return Promise.resolve().then(() => runSequenceEditor(args, env));
+  if (platform === "win32") return Promise.resolve().then(() => runAskpassSync(args, env));
+  return runAskpass(args, env);
 }
 
 /** What of Electron's `app` the start goes through. */
@@ -96,7 +113,6 @@ export type MainProcessApp = {
   requestSingleInstanceLock(additionalData: LaunchCommandLine): boolean;
   disableHardwareAcceleration(): void;
   readonly dock?: { hide(): void } | undefined;
-  whenReady(): Promise<void>;
   exit(code: number): void;
 };
 
@@ -109,13 +125,6 @@ export type MainProcessApp = {
  * A helper start takes no lock (it is not the app, and must not be handed to
  * the running one as a launch), shows no Dock icon on macOS and starts no GPU
  * process: it draws nothing.
- *
- * The helper runs once the app is ready, as everything else of the app's
- * does. Before that Electron's main loop is not running: what the helper
- * left in flight (the askpass's request to GING) would wait on Chromium's
- * start-up, and an exit then is the C runtime's exit() under Chromium's
- * threads, not Electron's shutdown. The installed app on Windows died that
- * way, 0x80000003 with nothing written (ADR-0039).
  */
 export function startMainProcess(options: {
   app: MainProcessApp;
@@ -136,9 +145,7 @@ export function startMainProcess(options: {
   app.disableHardwareAcceleration();
   // Exits once its output is out, so the askpass's line on stderr saying
   // why it gave up (#529) is not lost to an exit ahead of a pipe's write.
-  void app
-    .whenReady()
-    .then(() => run(call))
+  void run(call)
     .catch(() => 1)
     .then((code) => flushOutput().then(() => app.exit(code)));
   return "helper";

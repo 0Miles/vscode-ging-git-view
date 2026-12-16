@@ -503,7 +503,20 @@ async function timeHelperStarts(exe, helperDir, scratch, env) {
       env
     });
     const took = Date.now() - started;
-    if (res.code !== 0) fail(`helper start exited ${res.code ?? res.signal}:\n${res.output}`);
+    if (res.code !== 0) {
+      // Chromium's own log, on stderr: where its start-up got to.
+      // eslint-disable-next-line no-await-in-loop
+      const logged = await tryRun(
+        exe,
+        ["--enable-logging=stderr", "--v=1", path.join(helperDir, "sequenceEditorMain.js"), todo],
+        { cwd: scratch, env }
+      );
+      log(
+        `helper start with Chromium's logging: exit ${logged.code ?? logged.signal}, ` +
+          `last lines:\n${tail(logged.output, 60)}`
+      );
+      fail(`helper start exited ${res.code ?? res.signal}:\n${res.output}`);
+    }
     times.push(took);
   }
   log(`helper start-up (ms, ${process.platform} ${process.arch}): ${times.join(", ")}`);
@@ -513,6 +526,75 @@ async function timeHelperStarts(exe, helperDir, scratch, env) {
     // trampoline. Not a failure of the installer itself.
     log(
       `::warning title=Helper start-up::${slowest} ms on ${process.platform} is over ADR-0039's ${HELPER_START_LIMIT_MS} ms`
+    );
+  }
+}
+
+/** How long a probe's start of the app as itself is watched. */
+const APP_START_WATCH_MS = 10_000;
+
+/** Ends `child` and everything it started: on Windows Chromium's own
+ *  processes outlive a killed browser process for a while. */
+function killTree(child) {
+  if (process.platform === "win32") {
+    childProcess.spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+      stdio: "ignore"
+    });
+  } else {
+    child.kill();
+  }
+}
+
+/**
+ * The installed app started as itself, the way a user starts it, with
+ * Chromium's logging on stderr, once plain and once with each of `variants`
+ * of Chromium's switches: whether it is still running after
+ * APP_START_WATCH_MS, or how it ended, with its log's warning, error and
+ * fatal lines. Windows only, where a start of the installed app that got
+ * past its main script died 0x80000003 with nothing written (ADR-0039):
+ * whether that is any start or a helper start only, and which of Chromium's
+ * parts it is. Never fails the smoke.
+ */
+async function probeAppStarts(exe, scratch, env) {
+  const variants = [[], ["--disable-gpu-sandbox"], ["--no-sandbox"], ["--disable-gpu"]];
+  for (const switches of variants) {
+    const args = ["--enable-logging=stderr", "--v=0", ...switches];
+    // One after another: a second start would hand itself to the first.
+    // eslint-disable-next-line no-await-in-loop
+    const outcome = await new Promise((resolve) => {
+      let output = "";
+      let child;
+      try {
+        child = childProcess.spawn(exe, args, {
+          cwd: scratch,
+          env,
+          stdio: ["ignore", "pipe", "pipe"]
+        });
+      } catch (e) {
+        resolve({ ended: `not started (${e.message})`, output });
+        return;
+      }
+      child.stdout.on("data", (d) => (output += d));
+      child.stderr.on("data", (d) => (output += d));
+      const timer = setTimeout(() => {
+        killTree(child);
+        resolve({ ended: `still running after ${APP_START_WATCH_MS} ms`, output });
+      }, APP_START_WATCH_MS);
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        resolve({ ended: `not started (${e.code ?? e.message})`, output });
+      });
+      child.on("exit", (code, signal) => {
+        clearTimeout(timer);
+        resolve({ ended: `exited ${code ?? signal}`, output });
+      });
+    });
+    const notable = outcome.output
+      .split(/\r?\n/)
+      .filter((line) => /:(?:WARNING|ERROR|FATAL):|Check failed|isn't usable/.test(line));
+    log(
+      `app start probe [${switches.join(" ") || "plain"}]: ${outcome.ended}; ` +
+        `${notable.length} warning/error lines${notable.length > 0 ? ":\n" + tail(notable.join("\n"), 40) : ""}`
     );
   }
 }
@@ -534,6 +616,7 @@ async function helpersCommand(exe, options) {
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ging-smoke-")));
   try {
     const env = isolatedEnv(scratch);
+    if (process.platform === "win32") await probeAppStarts(exe, scratch, env);
     await timeHelperStarts(exe, dir, scratch, env);
     await askpassClone(exe, dir, scratch, env);
     await sequenceEditorRebase(exe, dir, scratch, env);
