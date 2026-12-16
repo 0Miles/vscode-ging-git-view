@@ -149,6 +149,30 @@ jobs:
       - name: Read the installed app's fuses
         shell: bash
         run: node apps/desktop/smoke/installedApp.js fuses "$GING_EXE"
+      # A diagnosis, not a check (ADR-0039): on windows-latest every start of
+      # the installed app that went past its main script died 0x80000003.
+      # The files electron-builder put in win-unpacked that the install lacks,
+      # then the installed app, the unpacked one and a stock Electron running
+      # the app folder, each started as a user would: packaging or runtime.
+      - name: Probe how GING starts (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: bash
+        run: |
+          installed=$(dirname "$(cygpath -u "$GING_EXE")")
+          (cd apps/desktop/dist/win-unpacked && find . -type f | sort) > "$RUNNER_TEMP/unpacked.txt"
+          (cd "$installed" && find . -type f | sort) > "$RUNNER_TEMP/installed.txt"
+          echo "In win-unpacked, not installed:"
+          comm -23 "$RUNNER_TEMP/unpacked.txt" "$RUNNER_TEMP/installed.txt" | head -50
+          echo "Files changed by the install:"
+          comm -12 "$RUNNER_TEMP/unpacked.txt" "$RUNNER_TEMP/installed.txt" | while read -r f; do
+            cmp -s "apps/desktop/dist/win-unpacked/$f" "$installed/$f" || echo "$f"
+          done | head -50
+          node apps/desktop/smoke/installedApp.js starts "$GING_EXE"
+          node apps/desktop/smoke/installedApp.js starts apps/desktop/dist/win-unpacked/GING.exe
+          pnpm --filter @ging/desktop exec install-electron
+          electron=$(cd apps/desktop && node -p "require('electron')")
+          node apps/desktop/smoke/installedApp.js starts "$electron" "$PWD/apps/desktop"
       # The app draws nothing as a helper, but Electron on Linux needs a
       # display to start at all; git, run by the app, would have the app's.
       - name: Run git's helpers through the installed app
