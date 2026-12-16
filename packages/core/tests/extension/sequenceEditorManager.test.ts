@@ -22,6 +22,29 @@ describe("SequenceEditorManager", () => {
     expect(env.GIT_SEQUENCE_EDITOR).toMatch(/sequenceEditor\.sh/);
   });
 
+  // VS Code's way, unchanged by the desktop app's (ADR-0039).
+  it("has the helper run this executable as Node when told nothing of how", () => {
+    manager = new SequenceEditorManager(os.tmpdir());
+    const env = manager.getEnv();
+    expect(env.GING_SEQUENCE_EDITOR_NODE).toBe(process.execPath);
+    expect(env.ELECTRON_RUN_AS_NODE).toBe("1");
+    expect(env).not.toHaveProperty("GING_HELPER_SWITCHES");
+    expect(env).not.toHaveProperty("GING_HELPER_APP");
+  });
+
+  it("has the helper start the app itself when told so", () => {
+    manager = new SequenceEditorManager(os.tmpdir(), {
+      kind: "app",
+      switches: ["--no-sandbox"],
+      appPath: "/repo/apps/desktop"
+    });
+    const env = manager.getEnv();
+    expect(env).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
+    expect(env.GING_SEQUENCE_EDITOR_NODE).toBe(process.execPath);
+    expect(env.GING_HELPER_SWITCHES).toBe("--no-sandbox");
+    expect(env.GING_HELPER_APP).toBe("/repo/apps/desktop");
+  });
+
   it("reports a staged todo as applied only once the helper has consumed it", () => {
     manager = new SequenceEditorManager(os.tmpdir());
     const todoPath = manager.getEnv().GING_REBASE_TODO!;
