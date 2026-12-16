@@ -80,6 +80,13 @@ import { getWebviewLocalizedStrings } from "@ging/webview/webviewL10n";
 import { type AppCommands, createAppCommands } from "./appCommands";
 import { type AppMenuCommands, appMenuTemplate, menuFocus, tabSwitchStep } from "./appMenu";
 import { CHANNELS } from "./channels";
+import {
+  CLI_NAME,
+  CLI_TARGET_DIR,
+  cliInstallMessage,
+  installCliCommand,
+  osascriptElevate
+} from "./cliInstall";
 import { cliLaunchArgs, startDetached } from "./cliShim";
 import { createGraphInstance, type GraphInstance, type InstanceCommands } from "./graphInstance";
 import { desktopHelperLaunch, runHelper, startMainProcess } from "./helperMode";
@@ -527,6 +534,27 @@ if (cliArgs !== null) {
         syncMenu();
       },
       hideApp: () => app.hide(),
+      // #710's, macOS only: the shim in the app's resources linked in
+      // /usr/local/bin, said in a system dialog.
+      installCliCommand: () => {
+        if (shared === null) return;
+        const { l10n } = shared;
+        void installCliCommand({
+          shim: path.join(process.resourcesPath, "bin", CLI_NAME),
+          targetDir: CLI_TARGET_DIR,
+          elevate: osascriptElevate((file, args, callback) =>
+            childProcess.execFile(file, args, callback)
+          )
+        }).then((result) => {
+          logger.log(`cli: install ${JSON.stringify(result)}`);
+          const message = cliInstallMessage(result, l10n);
+          const owner = liveWindow();
+          if (message === null) return;
+          void (owner === null
+            ? dialog.showMessageBox(message)
+            : dialog.showMessageBox(owner, message));
+        });
+      },
       // In a system dialog, so it needs no page: the window's will do behind
       // a notice.
       versionInfo: () => {
