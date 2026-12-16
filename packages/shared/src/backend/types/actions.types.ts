@@ -1,4 +1,5 @@
 import type { GitFileChangeOrigin, GitResetMode } from "./git.types";
+import type { ConflictStages, SaveMergeFailure } from "./mergeEditor.types";
 
 export type GitCommandStatus = string | null;
 
@@ -65,6 +66,11 @@ type ActionPayloads = {
   continueOperation: Record<never, never>;
   abortOperation: Record<never, never>;
   markResolved: { filePath: string };
+  /** The merge editor's save (#703): write `text` as the unmerged `filePath`,
+   *  repository-relative, and mark it resolved — unless it is no longer
+   *  unmerged, or a stage is no longer the blob in `expectedStages`, the ones
+   *  the editor read (`conflictSides`). Then nothing is written. */
+  saveMergeResult: { filePath: string; text: string; expectedStages: ConflictStages };
   deleteBranch: { branchName: string; forceDelete: boolean; deleteOnRemotes: boolean };
   deleteRemoteBranch: { branchName: string; remote: string };
   deleteTag: { tagName: string; deleteOnRemote: string | null };
@@ -190,6 +196,12 @@ type ActionResponseExtras = {
   checkoutBranch: BranchCheckedOutElsewhereFacts;
   checkoutAndPullBranch: BranchCheckedOutElsewhereFacts;
   moveBranch: BranchCheckedOutElsewhereFacts;
+  saveMergeResult: {
+    /** Why the save did not go through, judged by the unmerged paths before
+     *  and after it (ADR-0030), or null when it did — or failed in a way that
+     *  judgement could not read, which `status` then says. */
+    saveMergeFailure: SaveMergeFailure | null;
+  };
   deleteBranch: BranchCheckedOutElsewhereFacts & {
     /** git refused the delete only because the branch is not fully merged, so
      *  the webview can offer a force delete. See `isNotFullyMergedError`. */

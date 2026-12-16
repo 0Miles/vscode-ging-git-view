@@ -1,6 +1,6 @@
 import * as cp from "node:child_process";
 
-import { decode, encodingExists } from "iconv-lite";
+import { decode, encode, encodingExists } from "iconv-lite";
 
 import { readsAsOption } from "@ging/core/backend/utils/string";
 
@@ -8,6 +8,12 @@ import { readsAsOption } from "@ging/core/backend/utils/string";
  *  when it knows no encoding of that name. */
 export function decodeFileBytes(bytes: Buffer, encoding: string): string {
   return decode(bytes, encodingExists(encoding) ? encoding : "utf8");
+}
+
+/** `text` as a file's bytes in `encoding`, or in utf8 when iconv-lite knows
+ *  no encoding of that name: what `decodeFileBytes` reads back as `text`. */
+export function encodeFileText(text: string, encoding: string): Buffer {
+  return encode(text, encodingExists(encoding) ? encoding : "utf8");
 }
 
 /** What `getCommitFileBytes` answers for a file larger than it was asked to
