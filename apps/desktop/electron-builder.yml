@@ -1,6 +1,6 @@
 # The desktop app's installers, built by .github/workflows/desktop-release.yml
 # and attached to the GitHub Release: an NSIS installer for Windows, a DMG per
-# architecture for macOS and a .deb for Linux.
+# architecture for macOS, and a .deb and an AppImage for Linux.
 #
 # The version is the release's, passed in as -c.extraMetadata.version; the
 # package itself stays at 0.0.0 (release-please does not version it).
@@ -32,6 +32,20 @@ asar: false
 electronFuses:
   runAsNode: false
   enableNodeCliInspectArguments: false
+
+# ADR-0040: where the app looks for a new version (src/updates.ts, through
+# electron-updater): this repository's GitHub Releases, read without a token.
+# electron-builder writes it into the app (resources/app-update.yml) and
+# writes the update feed beside the installers — latest.yml for Windows,
+# latest-linux.yml for the AppImage — whether or not it publishes, which it
+# never does here: desktop-release.yml uploads them with `gh`. No
+# publisherName: the installer is unsigned, so the updater checks no
+# signature; the feed's sha512 of each file, read over HTTPS, is what a
+# download is checked against.
+publish:
+  provider: github
+  owner: 0Miles
+  repo: vscode-ging-git-view
 
 extraMetadata:
   # The package's scoped name is not a valid executable or Debian package
@@ -90,8 +104,13 @@ linux:
   category: Development
   maintainer: Miles <inbox@miles.tw>
   synopsis: Git graph and branch manager
+  # The AppImage is the Linux copy that updates itself (ADR-0040): it
+  # replaces its own file. The .deb would need root to install an update, so
+  # it is left to the user, from the Release.
   target:
     - target: deb
+      arch: [x64]
+    - target: AppImage
       arch: [x64]
   extraResources:
     - from: build-resources/cli/ging

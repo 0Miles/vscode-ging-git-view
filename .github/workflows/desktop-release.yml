@@ -2,7 +2,11 @@ name: Desktop Release
 
 # Builds the desktop app's installers (apps/desktop/electron-builder.yml) and
 # attaches them to a GitHub Release: a Windows NSIS installer, macOS DMGs for
-# arm64 and x64, and a Linux .deb. release.yml calls it once release-please
+# arm64 and x64, and a Linux .deb and AppImage, with the update feed the
+# Windows installer and the AppImage update themselves from (ADR-0040):
+# latest.yml with the installer's .blockmap, and latest-linux.yml. Each feed
+# is checked against the files it names before anything is uploaded.
+# release.yml calls it once release-please
 # has made the release; run it by hand to rebuild a release's installers, for
 # a tag whose tree has apps/desktop/electron-builder.yml. A pull request that
 # changes the packaging, or the helpers git runs through the app, builds them
@@ -57,6 +61,8 @@ on:
       # The `ging` command's launch, and its E2E (#710).
       - apps/desktop/src/cliShim.ts
       - apps/desktop/e2e/cliShim.spec.ts
+      # The app updating itself from the feed built here (#711).
+      - apps/desktop/src/updates.ts
 
 permissions:
   contents: write
@@ -70,17 +76,31 @@ jobs:
         # A target named here builds only the arches named with it, or the
         # runner's own: electron-builder.yml's arch lists apply only when the
         # command line names no target.
+        # `files`: what goes to the Release and into a dry run's artifact, one
+        # pattern a line. `feed`: the update feed electron-updater reads
+        # (ADR-0040), none for macOS, which does not update itself.
         include:
           - os: windows-latest
             target: --win nsis --x64
-            files: apps/desktop/dist/GING-Setup-*.exe
+            files: |
+              apps/desktop/dist/GING-Setup-*.exe
+              apps/desktop/dist/GING-Setup-*.exe.blockmap
+              apps/desktop/dist/latest.yml
+            feed: latest.yml --blockmap
           # Apple silicon runner; it builds the x64 DMG as well.
           - os: macos-latest
             target: --mac dmg --arm64 --x64
             files: apps/desktop/dist/GING-*.dmg
+            feed: ""
+          # The .deb as before; the AppImage is the Linux copy that updates
+          # itself, its blockmap inside it.
           - os: ubuntu-latest
-            target: --linux deb --x64
-            files: apps/desktop/dist/ging_*.deb
+            target: --linux deb AppImage --x64
+            files: |
+              apps/desktop/dist/ging_*.deb
+              apps/desktop/dist/*.AppImage
+              apps/desktop/dist/latest-linux.yml
+            feed: latest-linux.yml
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -107,6 +127,20 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # The feed is the build's own: its version, and every file it names
+      # there, of the size and sha512 it says. A download that is not is
+      # refused by electron-updater; a feed that is not, refused here.
+      - name: Check the update feed
+        if: matrix.feed != ''
+        shell: bash
+        run: |
+          version="${TAG#v}"
+          read -r feed flags <<< "$FEED"
+          # shellcheck disable=SC2086 # flags: none, or --blockmap
+          node apps/desktop/smoke/updateFeed.js "apps/desktop/dist/$feed" "${version:-0.0.0}" $flags
+        env:
+          TAG: ${{ inputs.tag }}
+          FEED: ${{ matrix.feed }}
       # Installed as a user would: the NSIS installer silently, into a folder
       # of the run's; the .deb through apt; the runner's own architecture's
       # DMG mounted and GING.app copied out of it. GING_EXE is the installed
@@ -300,12 +334,18 @@ jobs:
           if-no-files-found: ignore
       # Only once every smoke step above has passed: a platform whose
       # installed app failed one uploads nothing.
+      # FILES is split into its patterns, each expanded; the update feed
+      # check above has made sure the feed's own files are among them.
       - name: Upload to the GitHub Release
         if: success() && inputs.tag != ''
         shell: bash
-        run: gh release upload "$TAG" ${{ matrix.files }} --clobber
+        run: |
+          # shellcheck disable=SC2206 # split into patterns and expanded, on purpose
+          files=($FILES)
+          gh release upload "$TAG" "${files[@]}" --clobber
         env:
           TAG: ${{ inputs.tag }}
+          FILES: ${{ matrix.files }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
       # Kept whenever they were built, the smoke red or green: a failed
