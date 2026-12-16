@@ -758,7 +758,9 @@ export function createGraphInstance(
       configurePullRequestProvider: (host) => void appCommands.managePullRequestProviders(host),
       // The host's own source control view is the working tree panel beside
       // the graph, in the same page (#403).
-      openScmView: () => postPastType({ command: "workingTreeShow" })
+      openScmView: () => postPastType({ command: "workingTreeShow" }),
+      // One setting for every repository here (`RESOURCE_SETTINGS_AS_GLOBAL`).
+      fileEncoding: () => config.fileEncoding()
     }
   );
 

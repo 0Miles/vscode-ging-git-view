@@ -61,6 +61,7 @@ const EVERY_COMMAND: Record<Exclude<Command, "reportError">, true> = {
   continueOperation: true,
   abortOperation: true,
   markResolved: true,
+  saveMergeResult: true,
   deleteBranch: true,
   deleteRemoteBranch: true,
   deleteTag: true,
@@ -82,6 +83,7 @@ const EVERY_COMMAND: Record<Exclude<Command, "reportError">, true> = {
   fastForwardBranches: true,
   commitDetails: true,
   operationState: true,
+  conflictSides: true,
   compareCommits: true,
   predictConflicts: true,
   branchRedundancy: true,
@@ -544,6 +546,34 @@ test("every message the dispatch handles finishes, and the webview reports no fa
       answer: answered("operationState"),
       check: (answer) => expect(answer).toMatchObject({ operation: null, conflictedFiles: [] })
     }),
+    // The merge editor's read and save (#703), of a file in no conflict:
+    // answered as such, and the save refused with nothing written.
+    step("conflictSides", () => ({ repo, filePath: "file.txt" }), {
+      answer: answered("conflictSides"),
+      check: (answer) =>
+        expect(answer).toMatchObject({
+          filePath: "file.txt",
+          result: { mergeable: false, reason: "notConflicted" }
+        })
+    }),
+    step(
+      "saveMergeResult",
+      () => ({
+        repo,
+        filePath: "file.txt",
+        text: "not written\n",
+        expectedStages: { base: null, ours: null, theirs: null }
+      }),
+      {
+        answer: answered("saveMergeResult"),
+        check: (answer) => {
+          expect(answer).toMatchObject({ saveMergeFailure: "notConflicted" });
+          expect(readFileSync(path.join(fixture.path, "file.txt"), "utf8")).not.toBe(
+            "not written\n"
+          );
+        }
+      }
+    ),
     step("branchSearch", () => ({ repo, branchNames: [""], token: -1 }), {
       answer: answered("branchSearch", (msg) => "token" in msg && msg.token === -1),
       check: (answer) => expect(answer).toMatchObject({ status: null })

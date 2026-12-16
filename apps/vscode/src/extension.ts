@@ -556,7 +556,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           vscode.commands.executeCommand("ging-git-view.branches.showAll", repo),
         configurePullRequestProvider: (host) =>
           void vscode.commands.executeCommand("ging-git-view.managePullRequestProviders", host),
-        openScmView: () => void vscode.commands.executeCommand("workbench.view.scm")
+        openScmView: () => void vscode.commands.executeCommand("workbench.view.scm"),
+        // At the repo's Workspace Folder scope, as its diffs are read.
+        fileEncoding: (repo) => config.fileEncoding(vscode.Uri.file(repo))
       }
     );
     currentPanel = createWebviewPanel({
