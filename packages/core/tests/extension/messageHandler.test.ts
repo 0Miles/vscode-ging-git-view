@@ -2,8 +2,10 @@ import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { beginChildRebase } from "@ging/core/backend/childRebaseRecord";
 import { gitClientFactory } from "@ging/core/backend/gitClient";
 import { fileCodec } from "@ging/core/backend/queries/commitFileContent";
 import type { BranchFilterChange } from "@ging/core/extension/branchFilter";
@@ -20,11 +22,14 @@ import {
   fakePorts,
   fakeWebview,
   git,
+  makeChildRebaseRepo,
   makeMergeConflict,
   makeRepo,
   pushTwoStashes,
+  resolveAndContinue,
   rev,
   rmrf,
+  startChildRebase,
   toRepoPath
 } from "@ging/core/tests/helpers";
 
@@ -397,6 +402,63 @@ describe("actions", () => {
     expect(h.posted).toEqual([
       { command: "popStash", status: null, movedSelector: null, applyFailure: null }
     ]);
+  });
+});
+
+// #702: the graph's Continue that finishes a rebase GING started moving child
+// branches along names the ones it moved; with no record of that start —
+// after a reload, or for a rebase begun elsewhere — it says nothing.
+describe("continueOperation of a rebase moving child branches", () => {
+  /** The rebase of `makeChildRebaseRepo` stopped on B2 with its conflict
+   *  resolved, and started by GING — so recorded — when `recorded`. */
+  async function childRebaseReadyToFinish(recorded: boolean) {
+    const made = makeChildRebaseRepo();
+    const childRepo = toRepoPath(made.repo);
+    if (recorded) {
+      await beginChildRebase(simpleGit(childRepo), {
+        tip: "feature-a",
+        children: [{ name: "feature-b", expectedTip: made.tips.featureB }]
+      });
+    }
+    startChildRebase(childRepo, made.todo);
+    resolveAndContinue(childRepo); // past A2, on to B2
+    fs.writeFileSync(path.join(childRepo, "f"), "resolved");
+    git(["add", "f"], childRepo);
+    return childRepo;
+  }
+
+  async function continueIn(childRepo: string) {
+    const h = harness();
+    await h.send({ command: "selectRepo", repo: childRepo });
+    h.calls.length = 0;
+    await h.send({ command: "continueOperation", repo: childRepo } as RequestMessage);
+    return h;
+  }
+
+  it("names the child branches a rebase GING started moved", async () => {
+    const childRepo = await childRebaseReadyToFinish(true);
+    try {
+      const h = await continueIn(childRepo);
+
+      expect(h.posted).toEqual([{ command: "continueOperation", status: null }]);
+      expect(h.calls.filter(([call]) => call === "showInformation")).toEqual([
+        ["showInformation", "rebase.children.moved|feature-b"]
+      ]);
+    } finally {
+      rmrf(childRepo);
+    }
+  });
+
+  it("says nothing for a rebase GING has no record of", async () => {
+    const childRepo = await childRebaseReadyToFinish(false);
+    try {
+      const h = await continueIn(childRepo);
+
+      expect(h.posted).toEqual([{ command: "continueOperation", status: null }]);
+      expect(h.calls.filter(([call]) => call === "showInformation")).toEqual([]);
+    } finally {
+      rmrf(childRepo);
+    }
   });
 });
 

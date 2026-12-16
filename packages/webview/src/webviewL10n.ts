@@ -179,6 +179,8 @@ export function getWebviewLocalizedStrings(t: Translate) {
     conflictMarkResolved: t("conflict.markResolved"),
     conflictAllResolved: t("conflict.allResolved"),
     conflictOpenInMergeEditor: t("conflict.openInMergeEditor"),
+    conflictChildRebaseProgress: t("conflict.childRebase.progress"),
+    conflictChildRebaseRemaining: t("conflict.childRebase.remaining"),
     unableToContinueOperation: t("error.unableToContinueOperation"),
     unableToAbortOperation: t("error.unableToAbortOperation"),
     unableToMarkResolved: t("error.unableToMarkResolved"),

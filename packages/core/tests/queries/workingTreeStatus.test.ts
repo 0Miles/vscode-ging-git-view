@@ -9,7 +9,14 @@ import {
   workingTreeStatus
 } from "@ging/core/backend/queries/workingTreeStatus";
 
-import { git, makeMergeConflict, makeRepo, rmrf } from "@ging/core/tests/helpers";
+import {
+  git,
+  makeChildRebaseRepo,
+  makeMergeConflict,
+  makeRepo,
+  rmrf,
+  startChildRebase
+} from "@ging/core/tests/helpers";
 
 let repo: string;
 
@@ -95,6 +102,24 @@ describe("workingTreeStatus", () => {
 
     expect((await workingTreeStatus(simpleGit(linked))).operation).toBe("merge");
     expect((await workingTreeStatus(simpleGit(repo))).operation).toBeUndefined();
+  });
+
+  // The desktop operation bar's half of #702: the same progress the graph's
+  // conflict banner is given.
+  it("says how far a rebase moving child branches along has got", async () => {
+    const made = makeChildRebaseRepo();
+    repo = made.repo;
+    startChildRebase(repo, made.todo);
+
+    const status = await workingTreeStatus(simpleGit(repo));
+    expect(status.operation).toBe("rebase");
+    expect(status.childRebase).toEqual({ branch: "feature-a", remaining: 1 });
+  });
+
+  it("says nothing of child branches for a merge", async () => {
+    repo = makeMergeConflict(["f"]);
+
+    expect("childRebase" in (await workingTreeStatus(simpleGit(repo)))).toBe(false);
   });
 
   it("says no branch with HEAD detached", async () => {

@@ -5,6 +5,8 @@ import type { AddressInfo, Socket } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { shellCommandPath } from "@ging/core/backend/utils/shellPath";
+
 export {
   fakeGit,
   fakePorts,
@@ -313,3 +315,113 @@ export function copyRepo(seed: string): string {
  *  `makeRepo()`, which has run to 2.4s on a loaded machine against Mocha's
  *  default 2000ms (#283). Paid once per suite rather than once per test. */
 export const SEED_TIMEOUT_MS = 10_000;
+
+/**
+ * Run `git rebase --interactive <args>` in `repo` with `todo` as the todo
+ * list, as GING's sequence editor hands git one, and carry on whether or not
+ * it stops on a conflict. The editor is a node script copying the todo in:
+ * `cp` is not a program git's shell finds on every platform.
+ */
+export function rebaseWithTodo(repo: string, todo: string, args: string[]): void {
+  const dir = makeTempDir("ngg-todo-");
+  try {
+    const todoFile = path.join(dir, "todo");
+    const editor = path.join(dir, "editor.js");
+    fs.writeFileSync(todoFile, todo);
+    fs.writeFileSync(
+      editor,
+      `require("fs").copyFileSync(${JSON.stringify(todoFile)}, process.argv[2]);\n`
+    );
+    try {
+      cp.execFileSync("git", ["rebase", "--interactive", ...args], {
+        cwd: repo,
+        stdio: "pipe",
+        env: {
+          ...process.env,
+          GIT_SEQUENCE_EDITOR: `${shellCommandPath(process.execPath)} ${shellCommandPath(editor)}`
+        }
+      });
+    } catch {
+      /* stopped on a conflict, which is what the caller may want */
+    }
+  } finally {
+    rmrf(dir);
+  }
+}
+
+/** `git rebase --continue` in `repo`, with no editor for the message, carrying
+ *  on whether or not it stops on the next conflict. */
+export function continueRebase(repo: string): void {
+  try {
+    cp.execFileSync("git", ["rebase", "--continue"], {
+      cwd: repo,
+      stdio: "pipe",
+      env: { ...process.env, GIT_EDITOR: "true" }
+    });
+  } catch {
+    /* stopped on the next conflict */
+  }
+}
+
+/**
+ * A repository set up to rebase `feature-a` onto `main` and move its child
+ * `feature-b` along (#194): `feature-a` is A1 then A2 on `init`, `feature-b`
+ * branches off at A1 with B1 then B2, and `main` has M. A2, B2 and M each
+ * rewrite `f`, so the rebase the returned `todo` spells stops twice: on
+ * A2 (the parent's), then on B2 (the child's). `side` is `init` and a commit
+ * touching nothing else, so onto it the same rebase goes through at once.
+ * `feature-a` is checked out.
+ */
+export function makeChildRebaseRepo(): {
+  repo: string;
+  todo: string;
+  tips: { featureA: string; featureB: string };
+} {
+  const repo = makeRepo();
+  const commit = (file: string, content: string, message: string) => {
+    fs.writeFileSync(path.join(repo, file), content);
+    git(["add", "."], repo);
+    git(["commit", "-m", message], repo);
+  };
+  git(["checkout", "-b", "feature-a"], repo);
+  commit("a.txt", "a1", "A1");
+  commit("f", "a2", "A2");
+  git(["checkout", "-b", "feature-b", "feature-a~1"], repo);
+  commit("b.txt", "b1", "B1");
+  commit("f", "b2", "B2");
+  git(["checkout", "-b", "side", "main"], repo);
+  commit("s.txt", "s", "S");
+  git(["checkout", "main"], repo);
+  commit("f", "m", "M");
+  git(["checkout", "feature-a"], repo);
+  const todo = [
+    `pick ${rev(repo, "feature-a~1")} A1`,
+    "label fork",
+    `pick ${rev(repo, "feature-a")} A2`,
+    "label tip",
+    "reset fork",
+    `pick ${rev(repo, "feature-b~1")} B1`,
+    `pick ${rev(repo, "feature-b")} B2`,
+    "update-ref refs/heads/feature-b",
+    "reset tip",
+    ""
+  ].join("\n");
+  return {
+    repo,
+    todo,
+    tips: { featureA: rev(repo, "feature-a"), featureB: rev(repo, "feature-b") }
+  };
+}
+
+/** Start {@link makeChildRebaseRepo}'s rebase onto `main`, which stops on
+ *  A2 — or onto `side`, which does not stop. */
+export function startChildRebase(repo: string, todo: string, onto = "main"): void {
+  rebaseWithTodo(repo, todo, ["--onto", onto, "main", "feature-a"]);
+}
+
+/** Resolve the conflict on `f` and go on with the rebase. */
+export function resolveAndContinue(repo: string): void {
+  fs.writeFileSync(path.join(repo, "f"), "resolved");
+  git(["add", "f"], repo);
+  continueRebase(repo);
+}

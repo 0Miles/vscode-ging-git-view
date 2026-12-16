@@ -1,6 +1,12 @@
 import type { SimpleGit } from "simple-git";
 
 import { resolveFiles } from "@ging/core/backend/actions/workingTree";
+import {
+  type ChildRebaseRecords,
+  childRebaseRecords,
+  forgetChildRebase,
+  settleChildRebase
+} from "@ging/core/backend/childRebaseRecord";
 import { detectOperation, operationState } from "@ging/core/backend/queries/operationState";
 import type { ActionPayload, GitOperation } from "@ging/shared/backend/types";
 
@@ -12,22 +18,35 @@ function operationCommand(operation: GitOperation): string {
 /** Continue the in-progress operation. No-op if nothing is in progress; fails
  *  early with a clear message if conflicts remain (rather than letting git emit
  *  its lower-level "you have unmerged files" error). The commit-message editor
- *  is a no-op for every git child (see gitClient), so this never blocks. */
-export async function continueOperation(git: SimpleGit): Promise<void> {
+ *  is a no-op for every git child (see gitClient), so this never blocks.
+ *
+ *  Resolves to the child branches moved along by a rebase GING started and
+ *  this finished (#702): none for any other operation, for a rebase it only
+ *  took to its next conflict, and for one GING has no record of. */
+export async function continueOperation(
+  git: SimpleGit,
+  records: ChildRebaseRecords = childRebaseRecords
+): Promise<string[]> {
   const { operation, conflictedFiles } = await operationState(git);
-  if (operation === null) return;
+  if (operation === null) return [];
   if (conflictedFiles.length > 0) {
     throw new Error(`Resolve the remaining conflicts first: ${conflictedFiles.join(", ")}`);
   }
   await git.raw([operationCommand(operation), "--continue"]);
+  return operation === "rebase" ? settleChildRebase(git, records) : [];
 }
 
 /** Abort the in-progress operation, restoring the pre-operation state. No-op if
- *  nothing is in progress. */
-export async function abortOperation(git: SimpleGit): Promise<void> {
+ *  nothing is in progress. An aborted rebase moved no child branch, so GING's
+ *  record of the ones it was moving goes with it. */
+export async function abortOperation(
+  git: SimpleGit,
+  records: ChildRebaseRecords = childRebaseRecords
+): Promise<void> {
   const operation = await detectOperation(git);
   if (operation === null) return;
   await git.raw([operationCommand(operation), "--abort"]);
+  if (operation === "rebase") await forgetChildRebase(git, records);
 }
 
 /** Mark a conflicted file resolved from the graph's conflict banner, through
