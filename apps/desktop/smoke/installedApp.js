@@ -102,14 +102,10 @@ async function fuses(exe) {
   log("both fuses are off");
 }
 
-/** git with no configuration of the machine's or the user's: no credential
- *  helper answers in the askpass's place, and nothing of GING's own helper
- *  start leaks in from the environment this runs in. */
-function isolatedEnv(scratch) {
-  const home = path.join(scratch, "home");
-  fs.mkdirSync(home, { recursive: true });
-  const globalConfig = path.join(home, ".gitconfig");
-  fs.writeFileSync(globalConfig, "");
+/** The runner's own environment, as a user's start would have it, less
+ *  what would make the app something else: git's and GING's own variables,
+ *  ELECTRON_RUN_AS_NODE and an askpass of ssh's. HOME and USERPROFILE stay. */
+function runnerEnv() {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (
@@ -120,8 +116,19 @@ function isolatedEnv(scratch) {
       delete env[key];
     }
   }
+  return env;
+}
+
+/** git with no configuration of the machine's or the user's: no credential
+ *  helper answers in the askpass's place, and nothing of GING's own helper
+ *  start leaks in from the environment this runs in. */
+function isolatedEnv(scratch) {
+  const home = path.join(scratch, "home");
+  fs.mkdirSync(home, { recursive: true });
+  const globalConfig = path.join(home, ".gitconfig");
+  fs.writeFileSync(globalConfig, "");
   return {
-    ...env,
+    ...runnerEnv(),
     HOME: home,
     USERPROFILE: home,
     XDG_CONFIG_HOME: path.join(home, ".config"),
@@ -608,16 +615,17 @@ const CDB_PATHS = [
 ];
 
 /** Starts `exe` with `args`, watched for APP_START_WATCH_MS: how it ended,
- *  and all it wrote. */
-function watchStart(exe, args, scratch, env) {
+ *  and all it wrote. `stdin` is the child's standard input: "ignore" (none)
+ *  or "pipe" (an open pipe, as Playwright gives it). */
+function watchStart(exe, args, cwd, env, stdin = "ignore") {
   return new Promise((resolve) => {
     let output = "";
     let child;
     try {
       child = childProcess.spawn(exe, args, {
-        cwd: scratch,
+        cwd,
         env,
-        stdio: ["ignore", "pipe", "pipe"]
+        stdio: [stdin, "pipe", "pipe"]
       });
     } catch (e) {
       resolve({ ended: `not started (${e.message})`, output, crashed: false });
@@ -668,6 +676,39 @@ async function startsCommand(exe, leading) {
       if (switches.length === 0) plainCrashed = outcome.crashed;
       log(
         `app start probe [${switches.join(" ") || "plain"}] ${label}: ${outcome.ended}; ` +
+          `${outcome.output.length} bytes written, the last lines:\n${tail(outcome.output.trim(), 30)}`
+      );
+    }
+    // The starts above differ from Playwright's, which start the same build
+    // fine on the same runner, in the environment (HOME and USERPROFILE moved
+    // to the scratch folder), the standard input (none) and the folder they
+    // start in. Each of those undone in turn: which one the crash follows.
+    const runner = runnerEnv();
+    const settings = [
+      { name: "runner env", env: runner, stdin: "ignore", cwd: scratch, extra: [] },
+      { name: "stdin pipe", env, stdin: "pipe", cwd: scratch, extra: [] },
+      { name: "runner env, stdin pipe", env: runner, stdin: "pipe", cwd: scratch, extra: [] },
+      {
+        name: "runner env, stdin pipe, repo folder",
+        env: runner,
+        stdin: "pipe",
+        cwd: process.cwd(),
+        extra: []
+      },
+      {
+        name: "runner env, stdin pipe, --remote-debugging-port=0",
+        env: runner,
+        stdin: "pipe",
+        cwd: process.cwd(),
+        extra: ["--remote-debugging-port=0"]
+      }
+    ];
+    for (const setting of settings) {
+      const args = [...leading, "--enable-logging=stderr", "--v=1", ...setting.extra];
+      // eslint-disable-next-line no-await-in-loop
+      const outcome = await watchStart(exe, args, setting.cwd, setting.env, setting.stdin);
+      log(
+        `app start probe [${setting.name}] ${label}: ${outcome.ended}; ` +
           `${outcome.output.length} bytes written, the last lines:\n${tail(outcome.output.trim(), 30)}`
       );
     }
