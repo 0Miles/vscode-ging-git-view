@@ -135,7 +135,10 @@ describe("the side views as the Tab's last page left them", () => {
         { command: "sideViewStashFiles", id: "bbb222" }
       ]);
       const rows = document.querySelectorAll<HTMLElement>("#stashView .sideViewRow.stash");
-      expect([...rows].map((r) => r.getAttribute("aria-expanded"))).toEqual(["false", "true"]);
+      expect(Array.from(rows).map((r) => r.getAttribute("aria-expanded"))).toEqual([
+        "false",
+        "true"
+      ]);
     });
 
     it("keeps the Worktrees view closed by the user, though the listing would open it", () => {
