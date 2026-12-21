@@ -168,7 +168,9 @@ describe("view/title rows stay consistent with the side views' title-action decl
   });
 
   it("every view/title row belongs to a declared view, and a desktop-only view is not one VS Code has", () => {
-    const declaredViews = VIEW_NAMES.map((name) => SIDE_VIEW_TITLE_ACTIONS[name].vscodeView);
+    const declaredViews = VIEW_NAMES.map(
+      (name): string | null => SIDE_VIEW_TITLE_ACTIONS[name].vscodeView
+    );
     const vscodeViews = declaredViews.filter((id): id is string => id !== null);
     for (const row of titleRows) {
       expect(vscodeViews, `${row.command}: its view is declared`).toContain(parseRow(row).view);
