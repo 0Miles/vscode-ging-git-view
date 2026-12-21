@@ -1,0 +1,220 @@
+/**
+ * Assembles the worktree cleanup dialog's payload (#757): the candidate rules
+ * of `worktreeCleanup.ts` applied to the shared branch facts and the
+ * repository's worktrees, plus what the rules cannot know by themselves — the
+ * detached HEADs' ancestry and dates, each listed worktree's changes, and how
+ * current the basis is.
+ *
+ * The counterpart of `branchCleanupService.ts`, and built in the host for the
+ * same reason (ADR-0017): the caller can learn there is nothing to clean
+ * (`nothingToClean`) before it opens any UI to say so.
+ *
+ * Kept free of any `vscode` import, like its neighbours.
+ */
+
+import type { SimpleGit } from "simple-git";
+
+import { basisDate } from "@ging/core/backend/queries/branchRedundancy";
+import { scanBranchRedundancy } from "@ging/core/backend/queries/scanBranchRedundancy";
+import type { DateType, WorktreeEntry } from "@ging/shared/backend/types";
+import type { WorktreeChanges, WorktreeCleanupPayload } from "@ging/shared/types";
+
+import type { BranchFacts, BranchFactsResult } from "./branchFacts";
+import { loadWorktrees } from "./repoWorktrees";
+import {
+  detachedHeadsToJudge,
+  resolveWorktreeCleanupCandidates,
+  type WorktreeCleanupCandidates,
+  type WorktreeCleanupInput
+} from "./worktreeCleanup";
+
+export type WorktreeCleanupDeps = {
+  branchFacts: BranchFacts;
+  gitClientFor: (repo: string) => SimpleGit;
+  resolveExemptPatterns: () => string[];
+  /** The inactivity cutoff in days the branch facts were classified by; a
+   *  detached HEAD is measured on it too. */
+  resolveInactiveThresholdDays: () => number;
+  nowMs: () => number;
+  dateType: () => DateType;
+};
+
+export type WorktreeCleanup = ReturnType<typeof createWorktreeCleanup>;
+
+/** The wire payload plus what its `scannable` count stands for — the branches
+ *  and detached HEADs the deep check asks git about. */
+export type WorktreeCleanupPayloadWithScannable = {
+  payload: WorktreeCleanupPayload;
+  scannable: string[];
+};
+
+/** Whether the dialog would have nothing to offer: no candidate, and no
+ *  worktree a deep check could add one from. */
+export function nothingToClean(payload: WorktreeCleanupPayload): boolean {
+  return payload.candidates.length === 0 && payload.scannable === 0;
+}
+
+/** Run a git command, reporting failure as null rather than throwing. */
+async function tryRaw(git: SimpleGit, args: string[]): Promise<string | null> {
+  try {
+    return await git.raw(args);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `head` is an ancestor of `basis`. `merge-base` rather than
+ *  `merge-base --is-ancestor`: that one answers by exit code alone, which
+ *  simple-git does not report for a run that printed nothing to stderr. A
+ *  HEAD is an ancestor exactly when it is its own merge base with the basis;
+ *  unrelated histories, and any failure, read as not. */
+async function isAncestor(git: SimpleGit, head: string, basis: string): Promise<boolean> {
+  const base = await tryRaw(git, ["merge-base", head, basis]);
+  return base !== null && base.trim() === head;
+}
+
+/** What `resolveWorktreeCleanupCandidates` needs of the detached HEADs:
+ *  their ancestry against the basis, and their commit dates — committer
+ *  dates, the ones a branch's inactivity is measured by. */
+async function readDetached(
+  git: SimpleGit,
+  heads: readonly string[],
+  defaultBranch: string | null
+): Promise<WorktreeCleanupInput["detached"]> {
+  const merged = new Set<string>();
+  const dates: Record<string, number> = {};
+  await Promise.all(
+    heads.map(async (head) => {
+      const [ancestor, date] = await Promise.all([
+        defaultBranch === null ? false : isAncestor(git, head, defaultBranch),
+        tryRaw(git, ["log", "-1", "--format=%ct", head])
+      ]);
+      if (ancestor) merged.add(head);
+      const sec = Number(date?.trim() ?? "");
+      // `Number("") === 0`: an unreadable date is no date, not 1970.
+      if (Number.isFinite(sec) && sec > 0) dates[head] = sec;
+    })
+  );
+  return { merged, dates };
+}
+
+/** The worktree's changes as `git status --porcelain` lists them, untracked
+ *  files included whatever `status.showUntrackedFiles` says: a forced removal
+ *  loses those as well. A failed read is `unknown`, never clean. */
+async function readChanges(git: SimpleGit, worktree: string): Promise<WorktreeChanges> {
+  const status = await tryRaw(git, [
+    "-C",
+    worktree,
+    "status",
+    "--porcelain",
+    "--untracked-files=normal"
+  ]);
+  if (status === null) return "unknown";
+  return status.trim() === "" ? "clean" : "dirty";
+}
+
+export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
+  /** One read of everything the rules measure, served to both of a scan's
+   *  payloads. */
+  type Gathered = {
+    facts: BranchFactsResult;
+    worktrees: WorktreeEntry[];
+    detached: WorktreeCleanupInput["detached"];
+  };
+
+  async function gather(repo: string, hard?: boolean): Promise<Gathered> {
+    const git = deps.gitClientFor(repo);
+    const [facts, worktrees] = await Promise.all([
+      deps.branchFacts.facts(repo, { hard }),
+      loadWorktrees(git)
+    ]);
+    const detached = await readDetached(git, detachedHeadsToJudge(worktrees), facts.defaultBranch);
+    return { facts, worktrees, detached };
+  }
+
+  function resolve(gathered: Gathered, redundant?: ReadonlySet<string>): WorktreeCleanupCandidates {
+    const { facts } = gathered;
+    return resolveWorktreeCleanupCandidates({
+      worktrees: gathered.worktrees,
+      defaultBranch: facts.defaultBranch,
+      merged: facts.merged,
+      inactive: facts.inactive,
+      dates: facts.dates,
+      detached: gathered.detached,
+      nowSec: Math.floor(deps.nowMs() / 1000),
+      inactiveThresholdDays: deps.resolveInactiveThresholdDays(),
+      redundant,
+      patterns: deps.resolveExemptPatterns()
+    });
+  }
+
+  /** The payload of `resolved`, each listed worktree's changes read. `basis`
+   *  is the default branch's date when the caller already has it. */
+  async function finish(
+    repo: string,
+    resolved: WorktreeCleanupCandidates,
+    basis?: number
+  ): Promise<WorktreeCleanupPayloadWithScannable> {
+    const git = deps.gitClientFor(repo);
+    const [candidates, defaultBranchDate] = await Promise.all([
+      Promise.all(
+        resolved.candidates.map(async (row) => ({
+          ...row,
+          changes: await readChanges(git, row.path)
+        }))
+      ),
+      resolved.defaultBranch === null
+        ? 0
+        : (basis ?? basisDate(git, resolved.defaultBranch, deps.dateType()))
+    ]);
+    return {
+      payload: {
+        candidates,
+        defaultBranch: resolved.defaultBranch,
+        defaultBranchDate,
+        scannable: resolved.scannable.length
+      },
+      scannable: resolved.scannable
+    };
+  }
+
+  return {
+    /** The payload as the facts stand, with a scan's verdicts if given.
+     *  Throws when git cannot list the worktrees. */
+    async build(
+      repo: string,
+      opts?: { hard?: boolean; redundant?: ReadonlySet<string> }
+    ): Promise<WorktreeCleanupPayloadWithScannable> {
+      const gathered = await gather(repo, opts?.hard);
+      return finish(repo, resolve(gathered, opts?.redundant));
+    },
+
+    /**
+     * Judge every scannable branch and detached HEAD for redundancy, then
+     * build the payload with the verdicts folded in — whole, as the branch
+     * cleanup's scan does, since the scan can add rows.
+     */
+    async scan(
+      repo: string,
+      hooks: { isCancelled: () => boolean; onProgress: (done: number, total: number) => void }
+    ): Promise<{ payload: WorktreeCleanupPayload; cancelled: boolean }> {
+      const gathered = await gather(repo);
+      const before = resolve(gathered);
+      // A detached HEAD is handed to the scan as its full hash: `merge-tree`
+      // takes any commit, as a branch name is only one way to name one.
+      const scanned = await scanBranchRedundancy(deps.gitClientFor(repo), {
+        branches: before.scannable,
+        isCancelled: hooks.isCancelled,
+        onProgress: hooks.onProgress
+      });
+      const after = await finish(repo, resolve(gathered, new Set(scanned.redundant)));
+      // As in the branch cleanup: a basis the scan could not resolve is said,
+      // not left to read as "the scan found nothing".
+      const payload =
+        scanned.defaultBranch === null
+          ? { ...after.payload, defaultBranch: null, scannable: 0 }
+          : after.payload;
+      return { payload, cancelled: scanned.cancelled };
+    }
+  };
+}
