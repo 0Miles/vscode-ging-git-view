@@ -137,8 +137,18 @@ export const HOST_PROMPT_STYLES = `
   justify-content: flex-end;
   gap: 8px;
 }
+/* The base .roundedBtn carries no padding of its own (each place that uses it
+   sizes it); these match the in-page dialog's buttons (#dialog .roundedBtn). */
+#hostPrompt .hostPromptButtons .roundedBtn {
+  display: inline-block;
+  line-height: 18px;
+  padding: 3px 14px;
+}
 #hostPrompt .hostPromptButtons .primary {
   background-color: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
+}
+#hostPrompt .hostPromptButtons .primary:hover {
+  background-color: var(--vscode-button-hoverBackground);
 }
 `;
