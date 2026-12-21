@@ -78,7 +78,8 @@ jobs:
         # command line names no target.
         # `files`: what goes to the Release and into a dry run's artifact, one
         # pattern a line. `feed`: the update feed electron-updater reads
-        # (ADR-0040), none for macOS, which does not update itself.
+        # (ADR-0040), none for macOS, which does not update itself: it reads
+        # the latest release's tag and looks for its DMG (src/macRelease.ts).
         include:
           - os: windows-latest
             target: --win nsis --x64

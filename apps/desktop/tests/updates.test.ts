@@ -1,6 +1,7 @@
 import type { MessageBoxOptions } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { LatestRelease } from "@ging/desktop/macRelease";
 import {
   CHECK_INTERVAL_MS,
   createUpdateController,
@@ -59,6 +60,12 @@ const available =
       updateInfo: { version: "1.3.0" },
       downloadPromise: download as Promise<string[]>
     });
+
+/** The mac app's look at the latest release: one with no DMG for this Mac
+ *  yet, and one that fails. */
+const noDmg = (): Promise<LatestRelease> =>
+  Promise.resolve({ version: "1.3.0", downloadUrl: null });
+const failing = () => Promise.reject(new Error("net::ERR_NAME_NOT_RESOLVED"));
 
 /** A controller over `updater` for `kind`, with its message box answering
  *  `response` and a log kept line by line. */
@@ -133,7 +140,8 @@ describe("which copies of GING update themselves", () => {
       IN_OWN_MOUNT,
       null
     ],
-    ["darwin", true, {}, "/Applications/GING.app/Contents/MacOS/GING", null],
+    // Ad-hoc signed, so it cannot replace itself: it tells of a new version.
+    ["darwin", true, {}, "/Applications/GING.app/Contents/MacOS/GING", "notify"],
     ["win32", false, {}, "C:\\dev\\electron.exe", null],
     ["linux", false, OWN_MOUNT, IN_OWN_MOUNT, null],
     ["darwin", false, {}, "/dev/Electron", null]
@@ -381,5 +389,194 @@ describe("the main log", () => {
     const { updates, logged } = controller(fakeUpdater(upToDate), { kind: null });
     updates.start();
     expect(logged).toEqual(["update: this copy does not update itself"]);
+  });
+});
+
+describe("the mac app, which tells of a new version", () => {
+  const RELEASE = "https://github.com/0Miles/vscode-ging-git-view/releases";
+  const DMG = `${RELEASE}/download/v1.3.0/GING-1.3.0-arm64.dmg`;
+  const newer = (): Promise<LatestRelease> =>
+    Promise.resolve({ version: "1.3.0", downloadUrl: DMG });
+  const same = (): Promise<LatestRelease> =>
+    Promise.resolve({ version: "1.2.0", downloadUrl: `${RELEASE}/download/v1.2.0/x.dmg` });
+  const offer = {
+    type: "info",
+    message: "<desktop.update.available:1.3.0>",
+    detail: "<desktop.update.availableDetail>",
+    buttons: [
+      "<desktop.update.download>",
+      "<desktop.update.skipVersion>",
+      "<desktop.update.later>"
+    ],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true
+  };
+
+  /** A `notify` controller whose looks at the latest release answer with the
+   *  next of `answers`, or the last one again; its message box answers
+   *  `response`, and what was skipped is kept as `skippedVersion` starts. */
+  function notifier(
+    answers: (() => Promise<LatestRelease>)[],
+    { response = 2, skippedVersion = null as string | null } = {}
+  ) {
+    const boxes: MessageBoxOptions[] = [];
+    const logged: string[] = [];
+    const errors: string[] = [];
+    const kept = { version: skippedVersion };
+    const latestRelease = vi.fn(() => (answers.length > 1 ? answers.shift()! : answers[0]!)());
+    const openDownload = vi.fn();
+    const createUpdater = vi.fn(async () => fakeUpdater(upToDate) as Updater);
+    const updates = createUpdateController({
+      kind: "notify",
+      createUpdater,
+      latestRelease,
+      openDownload,
+      skipped: {
+        get: () => kept.version,
+        set: async (version) => {
+          kept.version = version;
+        }
+      },
+      currentVersion: "1.2.0",
+      dialogs: () => ({
+        showMessageBox: async (options: MessageBoxOptions) => {
+          boxes.push(options);
+          return { response };
+        }
+      }),
+      l10n,
+      logger: {
+        log: (line: string) => logged.push(line),
+        logError: (line: string) => errors.push(line)
+      }
+    });
+    return { updates, boxes, logged, errors, kept, latestRelease, openDownload, createUpdater };
+  }
+
+  it("looks a minute after it starts, then once a day, and never makes an updater", async () => {
+    const { updates, latestRelease, createUpdater, boxes } = notifier([same]);
+    updates.start();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS - 1);
+    expect(latestRelease).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(latestRelease).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2 * DAY_MS);
+    expect(latestRelease).toHaveBeenCalledTimes(3);
+    expect(createUpdater).not.toHaveBeenCalled();
+    expect(boxes).toEqual([]);
+  });
+
+  it("Download opens the DMG for this Mac in the browser", async () => {
+    const { updates, boxes, logged, openDownload } = notifier([newer], { response: 0 });
+    updates.start();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS);
+    expect(boxes).toEqual([offer]);
+    expect(openDownload).toHaveBeenCalledWith(DMG);
+    expect(logged.filter((line) => line.startsWith("update: "))).toEqual([
+      "update: checking for a version newer than 1.2.0",
+      `update: 1.3.0 found, at ${DMG}`,
+      "update: opening the download of 1.3.0"
+    ]);
+  });
+
+  it("Later is told of again at the next launch, not again in this one", async () => {
+    const first = notifier([newer]);
+    first.updates.start();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS + 2 * DAY_MS);
+    expect(first.latestRelease).toHaveBeenCalledTimes(3);
+    expect(first.boxes).toEqual([offer]);
+    expect(first.openDownload).not.toHaveBeenCalled();
+    expect(first.kept.version).toBeNull();
+    expect(first.logged).toContain("update: 1.3.0 left for later");
+    first.updates.dispose();
+
+    const next = notifier([newer]);
+    next.updates.start();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS);
+    expect(next.boxes).toEqual([offer]);
+  });
+
+  it("Skip This Version is kept: GING's own checks do not tell of it again, the menu's does", async () => {
+    const first = notifier([newer], { response: 1 });
+    first.updates.start();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS);
+    expect(first.kept.version).toBe("1.3.0");
+    expect(first.logged).toContain("update: 1.3.0 skipped, not told of again");
+
+    const next = notifier([newer], { skippedVersion: "1.3.0" });
+    next.updates.start();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS + DAY_MS);
+    expect(next.boxes).toEqual([]);
+    await next.updates.checkNow();
+    expect(next.boxes).toEqual([offer]);
+  });
+
+  it("tells of a version later than the one skipped", async () => {
+    const later = (): Promise<LatestRelease> =>
+      Promise.resolve({ version: "1.4.0", downloadUrl: `${RELEASE}/download/v1.4.0/x.dmg` });
+    const { updates, boxes } = notifier([later], { skippedVersion: "1.3.0" });
+    updates.start();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS);
+    expect(boxes.map((box) => box.message)).toEqual(["<desktop.update.available:1.4.0>"]);
+  });
+
+  it("does not tell of a release with no DMG for this Mac yet", async () => {
+    const { updates, boxes, logged } = notifier([noDmg]);
+    updates.start();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS);
+    expect(boxes).toEqual([]);
+    expect(logged).toContain("update: 1.3.0 is out, with no DMG for this Mac yet");
+    await updates.checkNow();
+    expect(boxes).toEqual([{ type: "info", message: "<desktop.update.upToDate:1.2.0>" }]);
+  });
+
+  it("says from the menu that it is up to date", async () => {
+    const { updates, boxes, logged } = notifier([same]);
+    await updates.checkNow();
+    expect(boxes).toEqual([{ type: "info", message: "<desktop.update.upToDate:1.2.0>" }]);
+    expect(logged).toContain("update: 1.2.0 is up to date (latest 1.2.0)");
+  });
+
+  it("tells once when the menu asks while GING's own check is running", async () => {
+    const pending = deferred<LatestRelease>();
+    const { updates, boxes, latestRelease } = notifier([() => pending.promise, newer]);
+    updates.start();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS);
+    const asked = updates.checkNow();
+    await settle();
+    expect(latestRelease).toHaveBeenCalledTimes(1);
+    pending.resolve({ version: "1.3.0", downloadUrl: DMG });
+    await asked;
+    await settle();
+    expect(boxes).toEqual([offer]);
+  });
+
+  it("a menu check joining GING's own tells of a version skipped", async () => {
+    const pending = deferred<LatestRelease>();
+    const { updates, boxes } = notifier([() => pending.promise], { skippedVersion: "1.3.0" });
+    updates.start();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS);
+    const asked = updates.checkNow();
+    await settle();
+    pending.resolve({ version: "1.3.0", downloadUrl: DMG });
+    await asked;
+    await settle();
+    expect(boxes).toEqual([offer]);
+  });
+
+  it("a look that fails is logged, and said in a box when the menu asked", async () => {
+    const { updates, boxes, errors } = notifier([failing]);
+    updates.start();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS);
+    expect(boxes).toEqual([]);
+    await updates.checkNow();
+    expect(boxes).toEqual([
+      { type: "error", message: "<desktop.update.failed>", detail: "net::ERR_NAME_NOT_RESOLVED" }
+    ]);
+    expect(errors).toEqual([
+      "update: the check failed: net::ERR_NAME_NOT_RESOLVED",
+      "update: the check failed: net::ERR_NAME_NOT_RESOLVED"
+    ]);
   });
 });

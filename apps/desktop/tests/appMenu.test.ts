@@ -475,6 +475,7 @@ describe("the application menu", () => {
 
     expect(shape(appMenu)).toEqual([
       "about",
+      MENU_IDS.checkForUpdates,
       "separator",
       MENU_IDS.settings,
       MENU_IDS.installCli,
@@ -516,8 +517,9 @@ describe("the application menu", () => {
     }
   });
 
-  // #711's: the app updates itself on Windows and Linux alone (ADR-0040).
-  it("offers Check for Updates... in the Help menu on Windows and Linux, not on macOS", () => {
+  // #711's: the app updates itself on Windows and Linux, and tells of a new
+  // version on macOS (ADR-0040).
+  it("offers Check for Updates... in the Help menu on Windows and Linux, in the app menu on macOS", () => {
     for (const platform of ["win32", "linux"] as const) {
       for (const focus of FOCUSES) {
         const commands = mockCommands();
@@ -537,11 +539,21 @@ describe("the application menu", () => {
         expect(commands.checkForUpdates).toHaveBeenCalledWith();
       }
     }
-    const mac = template(mockCommands(), { focus: "graph" }, "darwin");
-    expect(entry(mac, MENU_IDS.checkForUpdates)).toBeUndefined();
-    expect(shape(entry(mac, MENU_IDS.helpMenu)?.submenu as MenuItemConstructorOptions[])).toEqual([
-      MENU_IDS.versionInfo
-    ]);
+    for (const focus of FOCUSES) {
+      const commands = mockCommands();
+      const mac = template(commands, { focus }, "darwin");
+      expect(shape(entry(mac, MENU_IDS.helpMenu)?.submenu as MenuItemConstructorOptions[])).toEqual(
+        [MENU_IDS.versionInfo]
+      );
+      const appMenu = entry(mac, MENU_IDS.appMenu)?.submenu as MenuItemConstructorOptions[];
+      expect(shape(appMenu).slice(0, 2)).toEqual(["about", MENU_IDS.checkForUpdates]);
+      const check = entry(mac, MENU_IDS.checkForUpdates);
+      expect(check?.label).toBe("<desktop.menu.checkForUpdates>");
+      expect(check?.enabled).toBeUndefined();
+      expect(check?.accelerator).toBeUndefined();
+      click(check);
+      expect(commands.checkForUpdates).toHaveBeenCalledWith();
+    }
   });
 
   it("spells the View menu out without Reload, which would take the graph's refresh", () => {
