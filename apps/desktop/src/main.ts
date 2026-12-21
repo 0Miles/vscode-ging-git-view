@@ -108,7 +108,7 @@ import {
 } from "./recentRepos";
 import { createRepoCloning, type RepoCloning } from "./repoCloning";
 import { type AskedRepoOpen, createRepoOpening, type RepoOpening } from "./repoOpening";
-import { type RepoToOpen, repoToOpen } from "./repoToOpen";
+import { reposInSubfolders, type RepoToOpen, repoToOpen } from "./repoToOpen";
 import { DESKTOP_SETTINGS_SCHEMA } from "./settings/schema";
 import {
   buildSettingsPageState,
@@ -119,6 +119,7 @@ import { createSettingsWindow, type SettingsWindow } from "./settingsWindow";
 import { tellOfSettingWrites } from "./settingWrites";
 import { createSharedServices, desktopGitPath, type SharedServices } from "./sharedServices";
 import { createStatisticsWindow, type StatisticsWindow } from "./statisticsWindow";
+import { tabMenuTemplate } from "./tabMenu";
 import { createTabsShowing } from "./tabsShowing";
 import {
   type AskedOpen,
@@ -823,6 +824,33 @@ if (cliArgs !== null) {
     );
   };
 
+  /** Close Tab `id` as the user asked: a busy one once the user says so, as
+   *  a switch asks (#589). The last one closed, a new tab takes its place
+   *  (tabs.ts). */
+  const closeTab = (id: number) => {
+    tabWindow
+      ?.close(id)
+      .catch((e: unknown) => logger.logError(`tabs: closing a Tab failed: ${String(e)}`));
+  };
+
+  /** Tab `id`'s context menu, over the window: Close, Close Others, Close to
+   *  the Right, Close All — each Tab closed as its x closes it. */
+  const showTabMenu = (id: number) => {
+    const owner = liveWindow();
+    const window = tabWindow;
+    if (owner === null || window === null || shared === null) return;
+    if (!window.tabs.list().some((tab) => tab.id === id)) return;
+    const template = tabMenuTemplate(shared.l10n, window.tabs.list(), id, {
+      close: () => closeTab(id),
+      closeMany: (which) => {
+        window
+          .closeMany(id, which)
+          .catch((e: unknown) => logger.logError(`tabs: closing Tabs failed: ${String(e)}`));
+      }
+    });
+    Menu.buildFromTemplate(template).popup({ window: owner });
+  };
+
   /** What the window's own page posted: the strip's requests. */
   const fromWindowPage = (message: unknown) => {
     if (!isWindowRequest(message)) {
@@ -838,11 +866,13 @@ if (cliArgs !== null) {
         tabWindow?.tabs.focus(message.id);
         break;
       case "closeTab":
-        // A busy one once the user says so, as a switch asks (#589). The
-        // last one closed, a new tab takes its place (tabs.ts).
-        tabWindow
-          ?.close(message.id)
-          .catch((e: unknown) => logger.logError(`tabs: closing a Tab failed: ${String(e)}`));
+        closeTab(message.id);
+        break;
+      case "tabMenu":
+        showTabMenu(message.id);
+        break;
+      case "moveTab":
+        tabWindow?.tabs.move(message.id, message.index);
         break;
       case "newTab":
         openNewTab();
@@ -1130,6 +1160,12 @@ if (cliArgs !== null) {
         l10n: host.l10n,
         logger,
         check: (folder) => repoToOpen(folder, desktopGitPath()),
+        subRepos: (folder) => reposInSubfolders(folder, desktopGitPath()),
+        openBehind: (repo) => {
+          const window = tabWindow;
+          if (window === null || window.tabs.disposed()) return;
+          void openAsked(window, window.ask(undefined, { background: true }), repo);
+        },
         initRepo: (folder) => repoInit.initRepo(folder),
         ask,
         resolve: (repo) => tabWindow?.resolve(repo) ?? repo

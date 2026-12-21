@@ -45,6 +45,13 @@ export type WindowRequest =
   | { command: "windowReady" }
   | { command: "focusTab"; id: number }
   | { command: "closeTab"; id: number }
+  /** A right click on Tab `id`'s entry, or the context menu key with it
+   *  focused: the host shows the Tab's menu (Close, Close Others, Close to
+   *  the Right, Close All) natively — the strip is too short to hold one. */
+  | { command: "tabMenu"; id: number }
+  /** Tab `id` dragged to `index` along the strip, counted among the Tabs as
+   *  they stand with it taken out. */
+  | { command: "moveTab"; id: number; index: number }
   /** The strip's + button (#502): a new tab, focused — the menu's New Tab. */
   | { command: "newTab" };
 
@@ -75,7 +82,10 @@ export function isWindowRequest(data: unknown): data is WindowRequest {
       return true;
     case "focusTab":
     case "closeTab":
+    case "tabMenu":
       return typeof data.id === "number";
+    case "moveTab":
+      return typeof data.id === "number" && typeof data.index === "number";
     default:
       return false;
   }

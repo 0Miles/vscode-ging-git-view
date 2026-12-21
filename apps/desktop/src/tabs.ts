@@ -46,6 +46,11 @@ export type Tabs<C> = {
    *  — the next (1) or the previous (-1), a new tab as any other — round
    *  from one end to the other (#626). With one Tab or none, nothing. */
   focusBeside(step: 1 | -1): void;
+  /** Move Tab `id` to `index` along the strip — the user dragged it there —
+   *  the others keeping their order; an index past either end is that end.
+   *  The focus stays where it was. An id no Tab has, or a Tab already
+   *  there, changes nothing. */
+  move(id: number, index: number): void;
   /** Close Tab `id` and dispose of what it showed. Closing the focused Tab
    *  focuses the one to its right, or else to its left; closing the last
    *  one opens a new tab in its place, focused (`ensureOne`). */
@@ -149,6 +154,15 @@ export function createTabs<C>({
       const index = tabs.findIndex((tab) => tab.id === focusedId);
       if (index === -1) return;
       focus(tabs[(index + step + tabs.length) % tabs.length].id);
+    },
+    move(id, index) {
+      const from = tabs.findIndex((tab) => tab.id === id);
+      if (from === -1 || !Number.isFinite(index)) return;
+      const to = Math.max(0, Math.min(tabs.length - 1, Math.trunc(index)));
+      if (to === from) return;
+      const rest = tabs.filter((tab) => tab.id !== id);
+      tabs = [...rest.slice(0, to), tabs[from], ...rest.slice(to)];
+      onChange();
     },
     close(id) {
       const index = tabs.findIndex((tab) => tab.id === id);

@@ -47,6 +47,9 @@ const STATE: WindowStateMessage = {
 };
 
 const strip = () => document.getElementById("tabStrip")!;
+/** A pointer's `type` event on `target`, `clientX` along the strip. */
+const pointer = (target: Element, type: string, clientX: number) =>
+  target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX, button: 0 }));
 const tabs = () => Array.from(strip().querySelectorAll<HTMLElement>(".tab"));
 const tabList = () => strip().querySelector<HTMLElement>("[role=tablist]")!;
 const newTabButton = () => strip().querySelector<HTMLElement>(".newTabButton")!;
@@ -205,6 +208,114 @@ describe("the desktop entry on the window's page", () => {
 
     expect(mock.sentMessages).toEqual([{ command: "newTab" }]);
     expect(tabs()).toHaveLength(2);
+  });
+
+  it("asks the host for a Tab's menu on a right click, and for none off the Tabs", async () => {
+    const mock = await load();
+    hear(STATE);
+    mock.sentMessages.length = 0;
+
+    const onTab = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    tabs()[1].querySelector<HTMLElement>(".tabTitle")!.dispatchEvent(onTab);
+    newTabButton().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+
+    expect(onTab.defaultPrevented).toBe(true);
+    expect(mock.sentMessages).toEqual([{ command: "tabMenu", id: 7 }]);
+  });
+
+  describe("dragging a Tab along the strip", () => {
+    /** Three Tabs, each 100 pixels wide side by side from the left. */
+    const three = async () => {
+      const mock = await load();
+      hear({
+        ...STATE,
+        tabs: [
+          ...STATE.tabs,
+          { ...STATE.tabs[0], id: 9, title: "gamma", tooltip: "/repos/gamma", asking: false }
+        ]
+      });
+      tabs().forEach((tab) => {
+        tab.getBoundingClientRect = () => {
+          // Where it stands now: the drag moves it among the others.
+          const at = tabs().indexOf(tab);
+          return { left: at * 100, width: 100, right: at * 100 + 100 } as DOMRect;
+        };
+      });
+      tabList().getBoundingClientRect = () => ({ left: 0, right: 1000 }) as DOMRect;
+      mock.sentMessages.length = 0;
+      return mock;
+    };
+    const ids = () => tabs().map((tab) => Number(tab.dataset.tabId));
+
+    it("moves the Tab among the others as it is dragged, and asks the host to move it on release", async () => {
+      const mock = await three();
+      const first = tabs()[0];
+
+      pointer(first, "pointerdown", 50);
+      pointer(first, "pointermove", 160);
+      expect(ids()).toEqual([7, 3, 9]);
+      expect(first.classList.contains("dragging")).toBe(true);
+      pointer(first, "pointermove", 260);
+      expect(ids()).toEqual([7, 9, 3]);
+      pointer(first, "pointerup", 260);
+      // The click a release makes is the drag's, not a click on the Tab.
+      first.click();
+
+      expect(first.classList.contains("dragging")).toBe(false);
+      expect(mock.sentMessages).toEqual([{ command: "moveTab", id: 3, index: 2 }]);
+    });
+
+    it("is a click, not a drag, while the pointer moves only a little", async () => {
+      const mock = await three();
+      const second = tabs()[1];
+
+      pointer(second, "pointerdown", 150);
+      pointer(second, "pointermove", 153);
+      pointer(second, "pointerup", 153);
+      second.click();
+
+      expect(ids()).toEqual([3, 7, 9]);
+      expect(mock.sentMessages).toEqual([{ command: "focusTab", id: 7 }]);
+    });
+
+    it("never starts from a Tab's close button", async () => {
+      const mock = await three();
+      const close = tabs()[0].querySelector<HTMLElement>(".tabClose")!;
+
+      pointer(close, "pointerdown", 90);
+      pointer(close, "pointermove", 290);
+      pointer(close, "pointerup", 290);
+
+      expect(ids()).toEqual([3, 7, 9]);
+      expect(mock.sentMessages).toEqual([]);
+    });
+
+    it("puts the Tab back, asking nothing, when the drag is called off", async () => {
+      const mock = await three();
+      const first = tabs()[0];
+
+      pointer(first, "pointerdown", 50);
+      pointer(first, "pointermove", 260);
+      pointer(first, "pointercancel", 260);
+
+      expect(ids()).toEqual([3, 7, 9]);
+      expect(mock.sentMessages).toEqual([]);
+    });
+
+    it("holds the host's state back while a drag is under way, and draws it if nothing moved", async () => {
+      await three();
+      const first = tabs()[0];
+
+      pointer(first, "pointerdown", 50);
+      pointer(first, "pointermove", 160);
+      hear({ ...STATE, tabs: [STATE.tabs[0]] });
+      expect(tabs()).toHaveLength(3);
+      // Dragged back where it was: the state held back is drawn.
+      pointer(first, "pointermove", 40);
+      pointer(first, "pointerup", 40);
+
+      expect(ids()).toEqual([3]);
+    });
   });
 
   it("hides the strip while there is no Tab", async () => {

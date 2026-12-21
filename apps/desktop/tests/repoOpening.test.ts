@@ -11,8 +11,12 @@ import type { RepoToOpen } from "@ging/desktop/repoToOpen";
 type Answers = {
   /** The folder the dialog answers; `null` cancels it. */
   folder?: string | null;
+  /** The folders the dialog answers, several chosen at once; over `folder`. */
+  folders?: string[];
   /** The message box's button clicked. */
   button?: number;
+  /** The repositories in each folder's subfolders; none by default. */
+  subRepos?: Record<string, string[]>;
   /** What each folder names; a folder in none by default. */
   repos?: Record<string, RepoToOpen>;
   /** What init answers for a folder; `undefined` for a failure it has said. */
@@ -26,6 +30,8 @@ type Answers = {
 function make(answers: Answers = {}) {
   const asked: (["open", OpenDialogOptions] | ["box", MessageBoxOptions] | ["init", string])[] = [];
   const opened: string[] = [];
+  /** Opened behind the one in front: the second and later of several. */
+  const behind: string[] = [];
   const logged: string[] = [];
   /** The open asked for (#502), the check, and what came of the open, in order. */
   const steps: string[] = [];
@@ -33,10 +39,10 @@ function make(answers: Answers = {}) {
     dialogs: {
       showOpenDialog: async (options) => {
         asked.push(["open", options]);
-        const folder = answers.folder ?? null;
-        return folder === null
+        const folders = answers.folders ?? (answers.folder ? [answers.folder] : []);
+        return folders.length === 0
           ? { canceled: true, filePaths: [] }
-          : { canceled: false, filePaths: [folder] };
+          : { canceled: false, filePaths: folders };
       },
       showMessageBox: async (options) => {
         asked.push(["box", options]);
@@ -49,6 +55,14 @@ function make(answers: Answers = {}) {
       steps.push(`check ${folder}`);
       await answers.checkHeld;
       return answers.repos?.[folder] ?? { unusable: folder, why: "notRepository" };
+    },
+    subRepos: async (folder) => {
+      steps.push(`subRepos ${folder}`);
+      return answers.subRepos?.[folder] ?? [];
+    },
+    openBehind: (repo) => {
+      steps.push(`open behind ${repo}`);
+      behind.push(repo);
     },
     initRepo: async (folder) => {
       asked.push(["init", folder]);
@@ -66,12 +80,21 @@ function make(answers: Answers = {}) {
     },
     resolve: (repo) => answers.spellings?.[repo] ?? repo
   });
-  return { opening, asked, opened, logged, steps };
+  return { opening, asked, opened, behind, logged, steps };
 }
 
 const FOLDER_DIALOG = (button: string): ["open", OpenDialogOptions] => [
   "open",
   { properties: ["openDirectory", "createDirectory"], buttonLabel: button }
+];
+
+/** Open Folder's dialog: several folders may be chosen at once. */
+const FOLDERS_DIALOG: ["open", OpenDialogOptions] = [
+  "open",
+  {
+    properties: ["openDirectory", "createDirectory", "multiSelections"],
+    buttonLabel: "desktop.folderDialog.open"
+  }
 ];
 
 /** The error box saying why `path` opens nothing, in `key`'s words. */
@@ -88,7 +111,7 @@ describe("Open Folder", () => {
     });
     await h.opening.openFolder();
 
-    expect(h.asked).toEqual([FOLDER_DIALOG("desktop.folderDialog.open")]);
+    expect(h.asked).toEqual([FOLDERS_DIALOG]);
     expect(h.opened).toEqual(["C:/work/app"]);
     expect(h.logged).toEqual(["open folder: opening C:/work/app"]);
   });
@@ -97,7 +120,7 @@ describe("Open Folder", () => {
     const h = make({ folder: null });
     await h.opening.openFolder();
 
-    expect(h.asked).toEqual([FOLDER_DIALOG("desktop.folderDialog.open")]);
+    expect(h.asked).toEqual([FOLDERS_DIALOG]);
     expect(h.opened).toEqual([]);
   });
 
@@ -106,7 +129,7 @@ describe("Open Folder", () => {
     await h.opening.openFolder();
 
     expect(h.asked).toEqual([
-      FOLDER_DIALOG("desktop.folderDialog.open"),
+      FOLDERS_DIALOG,
       [
         "box",
         {
@@ -130,6 +153,100 @@ describe("Open Folder", () => {
     expect(h.opened).toEqual([]);
   });
 
+  it("opens every folder chosen at once, the first in front and the rest behind it", async () => {
+    const h = make({
+      folders: ["/a", "/b/src", "/c", "/a"],
+      repos: { "/a": { repo: "/a" }, "/b/src": { repo: "/b" }, "/c": { repo: "/c" } }
+    });
+    await h.opening.openFolder();
+
+    expect(h.asked).toEqual([FOLDERS_DIALOG]);
+    expect(h.opened).toEqual(["/a"]);
+    // Each once, in the order chosen.
+    expect(h.behind).toEqual(["/b", "/c"]);
+    expect(h.steps).toEqual([
+      "ask",
+      "check /a",
+      "check /b/src",
+      "check /c",
+      "check /a",
+      "open /a",
+      "open behind /b",
+      "open behind /c",
+      "drop"
+    ]);
+  });
+
+  it("offers the repositories in a plain folder's subfolders, and opens them all", async () => {
+    const h = make({ folder: "/work", subRepos: { "/work": ["/work/api", "/work/web"] } });
+    await h.opening.openFolder();
+
+    expect(h.asked).toEqual([
+      FOLDERS_DIALOG,
+      [
+        "box",
+        {
+          type: "question",
+          message: "desktop.openSubRepos.message|/work|2",
+          detail: "• api\n• web",
+          buttons: ["desktop.openSubRepos.open", "dialog.cancel"],
+          defaultId: 0,
+          cancelId: 1
+        }
+      ]
+    ]);
+    expect(h.opened).toEqual(["/work/api"]);
+    expect(h.behind).toEqual(["/work/web"]);
+  });
+
+  it("lists only so many subfolders' repositories, and says how many more", async () => {
+    const many = Array.from({ length: 18 }, (_, i) => `/work/r${i + 1}`);
+    const h = make({ folder: "/work", subRepos: { "/work": many } });
+    await h.opening.openFolder();
+
+    const box = h.asked[1][1] as MessageBoxOptions;
+    const lines = box.detail!.split("\n");
+    expect(lines).toHaveLength(16);
+    expect(lines[14]).toBe("• r15");
+    expect(lines[15]).toBe("desktop.openSubRepos.more|3");
+    expect([...h.opened, ...h.behind]).toEqual(many);
+  });
+
+  it("opens none of the subfolders' repositories when the offer is declined, nor offers Initialize", async () => {
+    const h = make({ folder: "/work", button: 1, subRepos: { "/work": ["/work/api"] } });
+    await h.opening.openFolder();
+
+    expect(h.asked.map(([what]) => what)).toEqual(["open", "box"]);
+    expect(h.opened).toEqual([]);
+    expect(h.behind).toEqual([]);
+    expect(h.steps).toEqual(["ask", "check /work", "subRepos /work", "drop"]);
+  });
+
+  it("asks of each plain folder chosen in turn, and opens what each gave together", async () => {
+    const h = make({
+      folders: ["/repo", "/work", "/empty"],
+      repos: { "/repo": { repo: "/repo" } },
+      subRepos: { "/work": ["/work/api"] }
+    });
+    await h.opening.openFolder();
+
+    // The subfolders' offer, then Initialize for the folder with none.
+    expect(h.asked.map(([what]) => what)).toEqual(["open", "box", "box", "init"]);
+    expect(h.opened).toEqual(["/repo"]);
+    expect(h.behind).toEqual(["/work/api", "/empty!"]);
+  });
+
+  it("looks in no subfolders of a bare repository or a .git folder", async () => {
+    const h = make({
+      folder: "/srv/app.git",
+      repos: { "/srv/app.git": { unusable: "/srv/app.git", why: "noWorkTree" } },
+      subRepos: { "/srv/app.git": ["/srv/app.git/x"] }
+    });
+    await h.opening.openFolder();
+
+    expect(h.steps).toEqual(["ask", "check /srv/app.git", "drop"]);
+  });
+
   it("offers no Initialize for a bare repository or a .git folder, and says why", async () => {
     const h = make({
       folder: "/srv/app.git",
@@ -137,10 +254,7 @@ describe("Open Folder", () => {
     });
     await h.opening.openFolder();
 
-    expect(h.asked).toEqual([
-      FOLDER_DIALOG("desktop.folderDialog.open"),
-      CANNOT_OPEN("desktop.noWorkTree", "/srv/app.git")
-    ]);
+    expect(h.asked).toEqual([FOLDERS_DIALOG, CANNOT_OPEN("desktop.noWorkTree", "/srv/app.git")]);
     expect(h.opened).toEqual([]);
   });
 });

@@ -275,3 +275,51 @@ describe("the desktop host's Tabs", () => {
     expect(tabs.find("/a-common")).toBe(a);
   });
 });
+
+describe("moving a Tab along the strip", () => {
+  it("puts it where it was dragged, the others keeping their order and the focus staying", () => {
+    const { tabs, open, repos, changes } = setUp();
+    const a = open("/a").tab;
+    open("/b");
+    const c = open("/c").tab;
+    const before = changes();
+
+    tabs.move(a.id, 2);
+    expect(repos()).toEqual(["/b", "/c", "/a"]);
+    tabs.move(a.id, 0);
+    expect(repos()).toEqual(["/a", "/b", "/c"]);
+    tabs.move(c.id, 1);
+    expect(repos()).toEqual(["/a", "/c", "/b"]);
+
+    expect(tabs.focused()).toBe(c);
+    expect(changes()).toBe(before + 3);
+  });
+
+  it("takes an index past either end as that end", () => {
+    const { tabs, open, repos } = setUp();
+    const a = open("/a").tab;
+    const b = open("/b").tab;
+    open("/c");
+
+    tabs.move(a.id, 99);
+    expect(repos()).toEqual(["/b", "/c", "/a"]);
+    tabs.move(b.id, -4);
+    expect(repos()).toEqual(["/b", "/c", "/a"]);
+    tabs.move(a.id, -1);
+    expect(repos()).toEqual(["/a", "/b", "/c"]);
+  });
+
+  it("changes nothing, and tells nothing, for a Tab already there or none at all", () => {
+    const { tabs, open, repos, changes } = setUp();
+    const a = open("/a").tab;
+    open("/b");
+    const before = changes();
+
+    tabs.move(a.id, 0);
+    tabs.move(12345, 0);
+    tabs.move(a.id, Number.NaN);
+
+    expect(repos()).toEqual(["/a", "/b"]);
+    expect(changes()).toBe(before);
+  });
+});

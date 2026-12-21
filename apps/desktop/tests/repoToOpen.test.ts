@@ -3,7 +3,7 @@ import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { repoToOpen } from "@ging/desktop/repoToOpen";
+import { reposInSubfolders, repoToOpen } from "@ging/desktop/repoToOpen";
 
 import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
@@ -56,5 +56,34 @@ describe("the repository a launch opens", () => {
 
     expect(await repoToOpen(bare, "git")).toEqual({ unusable: bare, why: "noWorkTree" });
     expect(await repoToOpen(gitDir, "git")).toEqual({ unusable: gitDir, why: "noWorkTree" });
+  });
+});
+
+describe("the repositories in a folder's subfolders", () => {
+  it("are those one level down, by their folders' names, spelled as git spells them", async () => {
+    const parent = temp(() => makeTempDir("ging-subrepos-"));
+    for (const name of ["web", "api", "docs"]) fs.mkdirSync(path.join(parent, name));
+    git(["init", "--template=", "web"], parent);
+    git(["init", "--template=", "api"], parent);
+
+    expect(await reposInSubfolders(parent, "git")).toEqual([
+      toRepoPath(path.join(parent, "api")),
+      toRepoPath(path.join(parent, "web"))
+    ]);
+  });
+
+  it("look no deeper than one level, and pass over a bare repository or a file", async () => {
+    const parent = temp(() => makeTempDir("ging-subrepos-"));
+    fs.mkdirSync(path.join(parent, "group", "deep"), { recursive: true });
+    git(["init", "--template=", path.join("group", "deep")], parent);
+    git(["init", "--bare", "--template=", "bare.git"], parent);
+    fs.writeFileSync(path.join(parent, "file.txt"), "x");
+
+    expect(await reposInSubfolders(parent, "git")).toEqual([]);
+  });
+
+  it("are none for a folder that is not there", async () => {
+    const parent = temp(() => makeTempDir("ging-subrepos-"));
+    expect(await reposInSubfolders(path.join(parent, "missing"), "git")).toEqual([]);
   });
 });
