@@ -802,6 +802,7 @@
   "desktop.worktree.cannotRemove.mainElsewhere": "The main worktree is open in another Tab: close that Tab to go back to it here",
   "desktop.worktree.cannotRemove.openedMeanwhile": "{0} was opened in another Tab while you were asked: nothing was removed",
   "desktop.worktree.cannotRemove.noMain": "This Tab has no main worktree to go back to",
+  "desktop.worktree.cannotRemove.kept": "A Tab showing it stayed on it: nothing was removed",
   "worktree.remove.confirm": "Remove the worktree {0}?",
   "worktree.remove.confirmDetail": "Its folder is deleted with everything in it, including the files Git ignores.",
   "worktree.remove.switchBack": "This Tab goes back to the main worktree first.",

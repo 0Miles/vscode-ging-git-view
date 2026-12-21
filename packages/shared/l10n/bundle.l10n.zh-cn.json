@@ -802,6 +802,7 @@
   "desktop.worktree.cannotRemove.mainElsewhere": "主 worktree 在其他标签页中打开：先关闭那个标签页，才能在这里切回去",
   "desktop.worktree.cannotRemove.openedMeanwhile": "询问期间 {0} 在其他标签页中打开了：没有移除任何内容",
   "desktop.worktree.cannotRemove.noMain": "这个标签页没有主 worktree 可以切回",
+  "desktop.worktree.cannotRemove.kept": "显示它的标签页留在它上面：没有移除任何内容",
   "worktree.remove.confirm": "要移除 worktree {0} 吗？",
   "worktree.remove.confirmDetail": "它的文件夹及其中的所有内容都会被删除，包括 Git 忽略的文件。",
   "worktree.remove.switchBack": "这个标签页会先切回主 worktree。",

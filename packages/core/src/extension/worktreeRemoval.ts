@@ -11,6 +11,11 @@
  * Whether it went through is read off the repository and the disk afterwards
  * (ADR-0030), not off git's output: whether git still lists the worktree,
  * and whether its folder is still there.
+ *
+ * A batch (`removeMany`, #758) takes the rows the user asked for at once,
+ * each told whether what it would lose goes too: one at a time, each
+ * scanned, let go of and judged as above, nothing asked or said — what came
+ * of each row is returned, for the caller to say at once.
  */
 
 import * as fs from "node:fs";
@@ -229,6 +234,39 @@ export type WorktreeRemovalRequest = {
  *  started, another one running. */
 export type WorktreeRemovalOutcome = "removed" | "folderLeft" | "failed" | "cancelled" | "busy";
 
+/** One worktree of a batch (`removeMany`), the user having asked for it
+ *  already, with what it would lose or not. */
+export type WorktreeBatchItem = Pick<
+  WorktreeRemovalRequest,
+  "repo" | "worktree" | "reopen" | "refresh"
+> & {
+  /** What it would lose — changes not committed, files git does not track —
+   *  goes too (`--force`): the user ticked it so. Not: the row fails if git
+   *  refuses it for them, nothing asked. */
+  force: boolean;
+  /** Let go of the worktree, right before it is removed (as
+   *  `WorktreeRemovalRequest.release`): null once it is; else why it cannot
+   *  be now, which skips the row, nothing removed. */
+  release(): Promise<string | null>;
+};
+
+/** What came of one row of a batch: removed; removed but its folder left;
+ *  still there; not started, it could not be let go of; or not run, the
+ *  batch stopped before it. Each with what to say of it. */
+export type WorktreeBatchOutcome =
+  | { kind: "removed" }
+  | { kind: "folderLeft"; reason: string }
+  | { kind: "failed"; reason: string }
+  | { kind: "skipped"; reason: string }
+  | { kind: "notRun" };
+
+/** The worktree being removed, as git runs and its result is judged. */
+type RemovalTarget = Pick<WorktreeRemovalRequest, "repo" | "worktree" | "reopen" | "refresh">;
+
+/** What git's run came to, read off the repository and the disk, and what to
+ *  say of it. */
+type Judged = Extract<WorktreeBatchOutcome, { kind: "removed" | "folderLeft" | "failed" }>;
+
 export type WorktreeRemoval = ReturnType<typeof createWorktreeRemoval>;
 
 /** `file`, under `root`, as git spells it from there. */
@@ -342,32 +380,28 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     return failed;
   };
 
-  /** Say what came of git's run, read off the repository and the disk. */
+  /** Read what came of git's run off the repository and the disk, and put
+   *  things back as they were when the worktree stayed; what to say of it
+   *  is returned, not said. */
   const judge = async (
-    request: WorktreeRemovalRequest,
+    target: RemovalTarget,
     failure: unknown,
     unlinked: readonly WorktreeLink[],
     /** Clean but for its links before they were taken out, and changed
      *  past them after: why git, run without `--force`, refuses. */
     changedOnceUnlinked = false
-  ): Promise<WorktreeRemovalOutcome> => {
-    const { repo, worktree, prompts } = request;
-    request.refresh();
+  ): Promise<Judged> => {
+    const { repo, worktree } = target;
+    target.refresh();
     const listed = await registered(repo, worktree);
     const there = await disk.exists(worktree);
     // Git cannot list them: what the command itself said (ADR-0030).
     const stays = listed ?? failure !== null;
-    if (!stays && !there) return "removed";
+    if (!stays && !there) return { kind: "removed" };
     if (!stays) {
       // Git let go of it, but not of its folder: something holds it open.
       // Its links stay out: they would stand in a folder no worktree has.
-      const reveal = l10n.t("worktree.remove.reveal");
-      const answer = await prompts.showError(
-        l10n.t("worktree.remove.folderLeft", worktree),
-        reveal
-      );
-      if (answer === reveal) request.reveal(worktree);
-      return "folderLeft";
+      return { kind: "folderLeft", reason: l10n.t("worktree.remove.folderLeft", worktree) };
     }
     const gitLine = failure === null ? "" : formatGitError(failure);
     const said =
@@ -385,18 +419,20 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
             ...notBack.map((l) => linkLine(worktree, l))
           ].join("\n");
       }
-      request.reopen();
+      target.reopen();
     }
-    void prompts.showError(why);
-    return "failed";
+    return { kind: "failed", reason: why };
   };
 
-  /** From `release` on: the worktree let go of, git run. */
+  /** From `release` on: the worktree let go of, git run. `mayForce` says
+   *  whether what `worktree` would lose may go — asked, or told up front; not
+   *  let go, nothing is removed and the worktree is let go of no more. */
   const removeReleased = async (
-    request: WorktreeRemovalRequest,
-    links: readonly WorktreeLink[]
-  ): Promise<WorktreeRemovalOutcome> => {
-    const { repo, worktree, prompts } = request;
+    target: RemovalTarget,
+    links: readonly WorktreeLink[],
+    mayForce: () => Promise<boolean>
+  ): Promise<Judged | { kind: "declined" }> => {
+    const { repo, worktree } = target;
     if (links.length === 0) {
       let failure = await runRemove(repo, worktree, false);
       // Refused: with something to lose, asked whether to lose it.
@@ -406,13 +442,13 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         (await disk.exists(worktree)) &&
         (await dirty(worktree)) === true
       ) {
-        if (!(await askForce(prompts, worktree))) {
-          request.reopen();
-          return "cancelled";
+        if (!(await mayForce())) {
+          target.reopen();
+          return { kind: "declined" };
         }
         failure = await runRemove(repo, worktree, true);
       }
-      return judge(request, failure, []);
+      return judge(target, failure, []);
     }
     // Judged as it is before any link is taken out (#617): a link is no loss
     // — what it points to stays — so what lists only links is clean.
@@ -425,9 +461,9 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     // Asked before any link is taken out: dismissed, the worktree is as it was.
     let force = false;
     if (before !== null && !onlyLinks(before)) {
-      if (!(await askForce(prompts, worktree))) {
-        request.reopen();
-        return "cancelled";
+      if (!(await mayForce())) {
+        target.reopen();
+        return { kind: "declined" };
       }
       force = true;
     }
@@ -439,7 +475,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         unlinked.push(link);
       } catch (e: unknown) {
         // Git is not run with a link still in: it may follow it.
-        return judge(request, e, unlinked);
+        return judge(target, e, unlinked);
       }
     }
     // Clean before: a tracked link taken out is a deletion git will not
@@ -454,7 +490,39 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         else changedOnceUnlinked = true;
       }
     }
-    return judge(request, await runRemove(repo, worktree, force), unlinked, changedOnceUnlinked);
+    return judge(target, await runRemove(repo, worktree, force), unlinked, changedOnceUnlinked);
+  };
+
+  /** One row of a batch, already asked for: scanned, let go of, git run,
+   *  nothing asked or said. */
+  const removeConfirmed = async (
+    item: WorktreeBatchItem,
+    signal: AbortSignal
+  ): Promise<WorktreeBatchOutcome> => {
+    let links: WorktreeLink[];
+    try {
+      links = await disk.findLinks(item.worktree, signal);
+    } catch (e: unknown) {
+      if (signal.aborted) return { kind: "notRun" };
+      return {
+        kind: "failed",
+        reason: l10n.t("worktree.remove.failed", item.worktree) + ": " + String(e)
+      };
+    }
+    // Stopped while it scanned: nothing done to it yet.
+    if (signal.aborted) return { kind: "notRun" };
+    const kept = await item.release();
+    if (kept !== null) return { kind: "skipped", reason: kept };
+    const judged = await removeReleased(item, links, async () => item.force);
+    if (judged.kind !== "declined") return judged;
+    // Not ticked to lose what it has: refused as git refuses it.
+    return {
+      kind: "failed",
+      reason:
+        l10n.t("worktree.remove.failed", item.worktree) +
+        ": " +
+        l10n.t("worktree.remove.forcePrompt", item.worktree)
+    };
   };
 
   return {
@@ -487,7 +555,70 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         }
         if (request.signal.aborted || !(await askRemove(request, links))) return "cancelled";
         if (request.signal.aborted || !(await request.release())) return "cancelled";
-        return await removeReleased(request, links);
+        const judged = await removeReleased(request, links, () =>
+          askForce(request.prompts, request.worktree)
+        );
+        switch (judged.kind) {
+          case "declined":
+            return "cancelled";
+          case "removed":
+            return "removed";
+          case "folderLeft": {
+            const reveal = l10n.t("worktree.remove.reveal");
+            const answer = await request.prompts.showError(judged.reason, reveal);
+            if (answer === reveal) request.reveal(request.worktree);
+            return "folderLeft";
+          }
+          case "failed":
+            void request.prompts.showError(judged.reason);
+            return "failed";
+        }
+      } finally {
+        running = false;
+      }
+    },
+
+    /**
+     * Remove each of `items` in turn, each already asked for — nothing is
+     * asked, nor said: what came of each row is returned, for the caller to
+     * say at once. A row is scanned, let go of and judged as `remove` does
+     * it (ADR-0030), one at a time, as git's list of worktrees is changed
+     * one entry at a time. Once `signal` aborts, the rows not yet started
+     * are not run; the ones done stay done. `onProgress` is told as each
+     * row starts and as it ends. While another removal runs, nothing is
+     * started: "busy".
+     */
+    async removeMany(
+      items: readonly WorktreeBatchItem[],
+      options: {
+        signal: AbortSignal;
+        onProgress?: (index: number, state: WorktreeBatchOutcome | { kind: "running" }) => void;
+      }
+    ): Promise<WorktreeBatchOutcome[] | "busy"> {
+      if (running) return "busy";
+      running = true;
+      try {
+        const outcomes: WorktreeBatchOutcome[] = [];
+        for (const [index, item] of items.entries()) {
+          let outcome: WorktreeBatchOutcome;
+          if (options.signal.aborted) outcome = { kind: "notRun" };
+          else {
+            options.onProgress?.(index, { kind: "running" });
+            try {
+              // eslint-disable-next-line no-await-in-loop -- one at a time: git's list changes one entry at a time
+              outcome = await removeConfirmed(item, options.signal);
+            } catch (e: unknown) {
+              deps.logger?.log(`worktree.remove: ${item.worktree} failed: ${String(e)}`);
+              outcome = {
+                kind: "failed",
+                reason: l10n.t("worktree.remove.failed", item.worktree) + ": " + String(e)
+              };
+            }
+          }
+          outcomes.push(outcome);
+          options.onProgress?.(index, outcome);
+        }
+        return outcomes;
       } finally {
         running = false;
       }
