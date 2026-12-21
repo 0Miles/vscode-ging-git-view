@@ -34,6 +34,10 @@ import {
   type HostRefAction,
   isHostAction
 } from "@ging/shared/backend/utils/refActionCatalogue";
+import {
+  type PlainTitleAction,
+  type SideViewName
+} from "@ging/shared/backend/utils/sideViewTitleActions";
 import type { BatchAction } from "@ging/shared/types";
 import { postToHost } from "@ging/webview/desktop/postToHost";
 import type { GraphInPage } from "@ging/webview/gitGraphView";
@@ -59,10 +63,12 @@ import {
   type SideViewLayout,
   type SideViewRemoteAction,
   type SideViewRequest,
-  type SideViewStateMessage
+  type SideViewStateMessage,
+  type SideViewToggleField
 } from "./protocol";
 import { createStashView } from "./stashView";
 import { SIDE_VIEW_ROW_HEIGHT, SIDE_VIEW_STYLES } from "./styles";
+import { titleButton, titleButtonsHtml, titleMenu } from "./titleActions";
 import {
   isMenuKey,
   keyboardMenuEvent,
@@ -177,6 +183,13 @@ export function startSideViews(
     post,
     showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
   });
+  /** Each view, by the name its title actions are declared under. */
+  const TITLE_VIEWS: readonly (readonly [HTMLElement, SideViewName])[] = [
+    [branchesView, "branches"],
+    [remotesView, "remotes"],
+    [stashView, "stashes"],
+    [worktreesView, "worktrees"]
+  ];
 
   let state: SideViewStateMessage | null = null;
   /** The highlighted branches: the filter the host last said, or the one a
@@ -504,17 +517,25 @@ export function startSideViews(
 
   const renderHeaders = () => {
     const strings = state?.strings;
-    // The remote-branches toggle's icon and words follow its state, so a
-    // change of it redraws the headers as a change of words does.
-    const showingRemote = state?.branches?.toggles.showRemoteBranches ?? false;
-    const words = JSON.stringify([strings, showingRemote]);
-    if (strings === undefined || words === headerWords) return;
+    if (strings === undefined) return;
+    // A toggle button's icon and words follow its state, so a change of it
+    // redraws the headings as a change of words does.
+    const toggles = state?.branches?.toggles;
+    const bars = TITLE_VIEWS.map(
+      ([view, name]) => [view, titleButtonsHtml(name, strings, toggles)] as const
+    );
+    const words = JSON.stringify([strings, bars.map(([, html]) => html)]);
+    if (words === headerWords) return;
     headerWords = words;
     setTitle(branchesView, strings.branches);
     setTitle(remotesView, strings.remotes);
     setTitle(stashView, strings.stashes);
     setTitle(worktreesView, strings.worktrees);
-    const actions = (view: HTMLElement, buttons: [string, string, string][]) => {
+    resizer.setAttribute("aria-label", strings.resize);
+    // Each view's title actions, as declared for both hosts
+    // (SIDE_VIEW_TITLE_ACTIONS): what VS Code puts under `navigation` is a
+    // button here, the rest is More Actions'.
+    for (const [view, html] of bars) {
       const bar = view.querySelector<HTMLElement>(".sideViewActions")!;
       // A button redrawn under the keyboard (the remote-branches toggle,
       // pressed) keeps it: the same action's button takes it back.
@@ -522,43 +543,11 @@ export function startSideViews(
         document.activeElement instanceof HTMLElement && bar.contains(document.activeElement)
           ? document.activeElement.dataset.action
           : undefined;
-      bar.innerHTML = buttons
-        .map(
-          ([action, icon, label]) =>
-            `<button type="button" data-action="${action}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${icon}</button>`
-        )
-        .join("");
+      bar.innerHTML = html;
       if (focused !== undefined) {
         bar.querySelector<HTMLElement>(`button[data-action="${focused}"]`)?.focus();
       }
-    };
-    resizer.setAttribute("aria-label", strings.resize);
-    // VS Code's view titles, in their order (apps/vscode/package.json's
-    // `view/title`): what VS Code puts under `navigation` is a button here,
-    // the rest is More Actions'. The remote-branches toggle shows, as VS
-    // Code's does, the cloud while remote branches show and the slashed
-    // cloud while they are hidden, and is named for what a click does.
-    actions(branchesView, [
-      ["showAll", svgIcons.checklist, strings.showAll],
-      ["refresh", svgIcons.refresh, strings.refresh],
-      showingRemote
-        ? ["toggleRemoteBranches", svgIcons.cloud, strings.hideRemoteBranches]
-        : ["toggleRemoteBranches", svgIcons.cloudSlash, strings.showRemoteBranches],
-      ["collapseAll", svgIcons.collapseAll, strings.collapseAll],
-      ["search", svgIcons.search, strings.search],
-      ["more", svgIcons.ellipsis, strings.more]
-    ]);
-    actions(remotesView, [
-      ["addRemote", svgIcons.add, strings.addRemote],
-      ["refresh", svgIcons.refresh, strings.refresh],
-      ["more", svgIcons.ellipsis, strings.more]
-    ]);
-    actions(stashView, [["refresh", svgIcons.refresh, strings.refresh]]);
-    actions(worktreesView, [
-      ["addWorktree", svgIcons.add, strings.addWorktree],
-      ["pruneWorktrees", svgIcons.trash, strings.pruneWorktrees],
-      ["refresh", svgIcons.refresh, strings.refresh]
-    ]);
+    }
   };
 
   const render = () => {
@@ -708,43 +697,30 @@ export function startSideViews(
     renderBranches();
   };
 
-  const moreMenu = (view: "branches" | "remotes"): ContextMenuElement[] => {
-    const strings = state!.strings;
-    if (view === "remotes") {
-      return [
-        {
-          title: escapeHtml(strings.managePullRequestProviders),
-          icon: "gitPullRequest",
-          onClick: () => post({ command: "sideViewManagePullRequestProviders" })
-        }
-      ];
-    }
-    const toggles = state!.branches?.toggles;
-    const toggle = (title: string, field: keyof NonNullable<typeof toggles>) => ({
-      title: escapeHtml(title),
-      checked: toggles?.[field] ?? false,
-      onClick: () => post({ command: "sideViewToggle", field })
-    });
-    // VS Code's `1_visibility` group, then its `2_tools`, in its order.
-    return [
-      toggle(strings.showInactive, "showInactiveBranches"),
-      toggle(strings.showMerged, "showMergedBranches"),
-      null,
-      {
-        title: escapeHtml(strings.cleanup),
-        icon: "trash",
-        onClick: () => {
-          if (state !== null) graph.openCleanup(state.repo);
-        }
-      },
-      // Here it is the application menu's, run on this Tab's repository.
-      {
-        title: escapeHtml(strings.viewReflog),
-        icon: "history",
-        onClick: () => post({ command: "sideViewViewReflog" })
-      }
-    ];
+  /** What each title action does — a button's or a "…" menu item's, in any
+   *  view (titleActions.ts draws them). A declared action with no handler
+   *  here fails to compile. Toggles have none: they flip their field. */
+  const titleHandlers: Record<PlainTitleAction, () => void> = {
+    search: () => {
+      // A click's filter still waiting is written first: the search starts
+      // from what the user last chose.
+      if (pendingWrite !== null) writeFilter();
+      post({ command: "sideViewSearch" });
+    },
+    showAll: () => showAll(),
+    refresh: () => post({ command: "sideViewRefresh" }),
+    collapseAll: () => collapseAll(),
+    addRemote: () => post({ command: "sideViewAddRemote" }),
+    addWorktree: () => post({ command: "sideViewAddWorktree", branch: null }),
+    pruneWorktrees: () => post({ command: "sideViewPruneWorktrees" }),
+    cleanup: () => {
+      if (state !== null) graph.openCleanup(state.repo);
+    },
+    // Here it is the application menu's, run on this Tab's repository.
+    viewReflog: () => post({ command: "sideViewViewReflog" }),
+    managePullRequestProviders: () => post({ command: "sideViewManagePullRequestProviders" })
   };
+  const flipToggle = (field: SideViewToggleField) => post({ command: "sideViewToggle", field });
 
   // --- Gestures ------------------------------------------------------------
 
@@ -868,12 +844,7 @@ export function startSideViews(
     if (at !== -1) focusBranchRow(at);
   };
 
-  for (const [view, name] of [
-    [branchesView, "branches"],
-    [remotesView, "remotes"],
-    [stashView, "stashes"],
-    [worktreesView, "worktrees"]
-  ] as const) {
+  for (const [view, name] of TITLE_VIEWS) {
     view.querySelector(".sideViewTitle")!.addEventListener("click", () => {
       const open = view.classList.toggle("open");
       view.querySelector(".sideViewTitle")!.setAttribute("aria-expanded", String(open));
@@ -884,41 +855,22 @@ export function startSideViews(
       if (button === null || state === null) return;
       e.stopPropagation();
       if (button.disabled) return;
-      switch (button.dataset.action) {
-        case "search":
-          // A click's filter still waiting is written first: the search
-          // starts from what the user last chose.
-          if (pendingWrite !== null) writeFilter();
-          post({ command: "sideViewSearch" });
-          break;
-        case "showAll":
-          showAll();
-          break;
-        case "refresh":
-          post({ command: "sideViewRefresh" });
-          break;
-        case "toggleRemoteBranches":
-          post({ command: "sideViewToggle", field: "showRemoteBranches" });
-          break;
-        case "collapseAll":
-          collapseAll();
-          break;
-        case "addRemote":
-          post({ command: "sideViewAddRemote" });
-          break;
-        case "addWorktree":
-          post({ command: "sideViewAddWorktree", branch: null });
-          break;
-        case "pruneWorktrees":
-          post({ command: "sideViewPruneWorktrees" });
-          break;
-        case "more":
-          // Only Branches and Remotes have More Actions, as in VS Code.
-          if (name === "branches" || name === "remotes") {
-            graph.showContextMenu(e, moreMenu(name), button);
-          }
-          break;
+      const action = button.dataset.action!;
+      if (action === "more") {
+        graph.showContextMenu(
+          e,
+          titleMenu(name, state.strings, state.branches?.toggles, {
+            run: (plain) => titleHandlers[plain](),
+            flip: flipToggle
+          }),
+          button
+        );
+        return;
       }
+      const declared = titleButton(name, action);
+      if (declared === undefined) return;
+      if ("field" in declared) flipToggle(declared.field);
+      else titleHandlers[declared.action]();
     });
   }
 

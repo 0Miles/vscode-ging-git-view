@@ -91,12 +91,14 @@
       {
         "category": "GING",
         "command": "ging-git-view.managePullRequestProviders",
-        "title": "%command.managePullRequestProviders%"
+        "title": "%command.managePullRequestProviders%",
+        "icon": "$(git-pull-request)"
       },
       {
         "category": "GING",
         "command": "ging-git-view.viewReflog",
-        "title": "%command.viewReflog%"
+        "title": "%command.viewReflog%",
+        "icon": "$(history)"
       },
       {
         "category": "GING",
