@@ -97,6 +97,14 @@ describe("the side views served the user's last word on each view", () => {
     expect(expanded("changesView")).toBe("false");
   });
 
+  it("titles the Changes view closed from the start, which has read nothing yet", async () => {
+    await load({ changes: false });
+    hear(listing());
+    expect(document.querySelector("#changesView .sideViewTitleText")!.textContent).toBe(
+      "<changes>"
+    );
+  });
+
   it("keeps the Worktrees view as it was left, whatever the listing", async () => {
     await load({ worktrees: false });
     hear(listing());

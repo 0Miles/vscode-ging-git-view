@@ -198,6 +198,7 @@ export function startSideViews(
   document.body.insertBefore(resizer, document.body.firstChild);
   document.body.insertBefore(aside, resizer);
 
+  const changesView = aside.querySelector<HTMLElement>("#changesView")!;
   const branchesView = aside.querySelector<HTMLElement>("#branchesView")!;
   const remotesView = aside.querySelector<HTMLElement>("#remotesView")!;
   const branchesBody = branchesView.querySelector<HTMLElement>(".sideViewBody")!;
@@ -626,6 +627,7 @@ export function startSideViews(
     const words = JSON.stringify([strings, bars.map(([, html]) => html)]);
     if (words === headerWords) return;
     headerWords = words;
+    setTitle(changesView, strings.changes);
     setTitle(branchesView, strings.branches);
     setTitle(remotesView, strings.remotes);
     setTitle(stashView, strings.stashes);
@@ -1043,7 +1045,7 @@ export function startSideViews(
     restoreScroll();
   });
   post({ command: "sideViewReady" });
-  return { changesView: aside.querySelector<HTMLElement>("#changesView")! };
+  return { changesView };
 }
 
 /** The id of the Branches tree's row at `at` of its rows (#535). */

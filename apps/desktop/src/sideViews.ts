@@ -316,6 +316,8 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   const strings: SideViewStrings = (() => {
     const t = (key: string) => l10n.t(key);
     return {
+      // The working tree panel's own title (workingTree.ts).
+      changes: t("desktop.workingTree.title"),
       branches: t("desktop.sideView.branches"),
       remotes: t("desktop.sideView.remotes"),
       groupRemote: t("branchView.group.remote"),
