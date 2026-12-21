@@ -26,7 +26,9 @@ async function load(order: unknown) {
   (globalThis as { sideViewOrder?: unknown }).sideViewOrder = order;
   await startDesktop();
   // jsdom lays nothing out: each section 100px tall, stacked as it sits now.
-  for (const section of document.querySelectorAll<HTMLElement>("#sideViews > section")) {
+  for (const section of Array.from(
+    document.querySelectorAll<HTMLElement>("#sideViews > section")
+  )) {
     section.getBoundingClientRect = () => {
       const at = Array.from(section.parentElement!.children).indexOf(section);
       return { top: at * 100, height: 100, bottom: at * 100 + 100 } as DOMRect;
