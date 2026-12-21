@@ -98,6 +98,7 @@ import {
   parseForwardedLaunch,
   parseLaunchArgs
 } from "./launchArgs";
+import { latestMacRelease, type ReleaseProbe } from "./macRelease";
 import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./page";
 import { keepPageInPlace } from "./pageGuard";
 import {
@@ -261,6 +262,30 @@ const systemOs: OsShell = {
       (command, args, options) => childProcess.spawn(command, args, options),
       terminalLaunches(process.platform, process.env, cwd, title)
     )
+};
+
+/** The version the user said Skip This Version to (ADR-0040), in the global
+ *  tier of `HostStorage`: the desktop host's own key, beside core's. */
+const SKIPPED_UPDATE_KEY = "desktopSkippedUpdate";
+
+/** The network the mac app's look at the latest release goes on
+ *  (macRelease.ts): Electron's `net`, through the system's proxy. `net.fetch`
+ *  neither says where a redirect went nor stops at one, so the redirect is
+ *  read off a `net.request` that does not follow it. */
+const releaseProbe: ReleaseProbe = {
+  redirectOf: (url) =>
+    new Promise((resolve, reject) => {
+      const request = net.request({ url, method: "HEAD", redirect: "manual" });
+      request.on("redirect", (_status, _method, location) => {
+        resolve(location);
+        request.abort();
+      });
+      // HEAD: no body to read.
+      request.on("response", () => resolve(null));
+      request.on("error", reject);
+      request.end();
+    }),
+  exists: async (url) => (await net.fetch(url, { method: "HEAD" })).ok
 };
 
 /** Serve the app: `pageFor` builds the page a URL of it asks for — a page of
@@ -559,7 +584,8 @@ if (cliArgs !== null) {
             : dialog.showMessageBox(owner, message));
         });
       },
-      // #711's, Windows and Linux only: said in system dialogs.
+      // #711's: said in system dialogs. On macOS it only tells of a new
+      // version (ADR-0040).
       checkForUpdates: () => void updates?.checkNow(),
       // In a system dialog, so it needs no page: the window's will do behind
       // a notice.
@@ -998,6 +1024,17 @@ if (cliArgs !== null) {
       createUpdater: async (kind) => {
         const { AppImageUpdater, NsisUpdater } = await import("electron-updater");
         return kind === "nsis" ? new NsisUpdater() : new AppImageUpdater();
+      },
+      // The packaged mac app's: it reads the latest release through `net`,
+      // the system's proxy as electron-updater's, and tells of it.
+      latestRelease: () => latestMacRelease(releaseProbe, process.arch),
+      openDownload: (url) => openWebUrl(host.os, logger, url),
+      skipped: {
+        get: () => {
+          const kept = host.storage.global.get<unknown>(SKIPPED_UPDATE_KEY, null);
+          return typeof kept === "string" ? kept : null;
+        },
+        set: (version) => host.storage.global.update(SKIPPED_UPDATE_KEY, version)
       },
       currentVersion: app.getVersion(),
       // Looked up when shown, as `dialogsFor`'s are (ADR-0032): over the

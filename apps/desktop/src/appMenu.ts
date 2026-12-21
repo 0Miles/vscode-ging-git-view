@@ -16,7 +16,7 @@ import type { KeybindingConfig } from "@ging/shared/types";
  *  has one; Electron's role menus and the separators have none. */
 export const MENU_IDS = {
   /** macOS only: the app menu, Settings…, Install 'ging' Command in PATH
-   *  (#710) and Hide in it. */
+   *  (#710) and Hide in it. Check for Updates... is in it too on macOS. */
   appMenu: "ging.appMenu",
   installCli: "ging.installCli",
   hide: "ging.hide",
@@ -53,7 +53,8 @@ export const MENU_IDS = {
   previousTab: "ging.previousTab",
   helpMenu: "ging.helpMenu",
   versionInfo: "ging.versionInfo",
-  /** #711's, on Windows and Linux only: the app updates itself there
+  /** #711's: in the Help menu on Windows and Linux, where the app updates
+   *  itself, and in the app menu on macOS, where it tells of a new version
    *  (ADR-0040). */
   checkForUpdates: "ging.checkForUpdates"
 } as const;
@@ -104,8 +105,8 @@ export type AppMenuCommands = {
   /** macOS: put the `ging` command on the PATH (#710), saying how it went.
    *  The installers do it on the other platforms. */
   installCliCommand(): void;
-  /** Windows and Linux: look for a new version now, saying what was found
-   *  (#711, updates.ts). */
+  /** Look for a new version now, saying what was found (#711, updates.ts):
+   *  on macOS, telling of one to download. */
   checkForUpdates(): void;
   // #394's: each entry is in the menu once its handler is given here.
   openFolder?(): void;
@@ -198,9 +199,10 @@ export function tabSwitchStep(
  * Settings… is in the app menu on macOS, as the platform has it, and in the
  * File menu elsewhere. So is Install 'ging' Command in PATH (#710), on macOS
  * only: elsewhere the installer puts the command there. Check for Updates...
- * (#711) is in the Help menu on Windows and Linux only, where the app updates
- * itself (ADR-0040); always offered there, whether this copy updates itself or
- * not, which the command says.
+ * (#711, ADR-0040) is in the Help menu on Windows and Linux, and in the app
+ * menu on macOS under About, as the platform has it; always offered, whether
+ * this copy updates itself, tells of a new version or neither, which the
+ * command says.
  */
 export function appMenuTemplate(
   l10n: L10n,
@@ -231,6 +233,11 @@ export function appMenuTemplate(
   const settings = item(MENU_IDS.settings, "desktop.menu.settings", commands.openSettings, {
     accelerator: "CmdOrCtrl+,"
   });
+  const checkForUpdates = item(
+    MENU_IDS.checkForUpdates,
+    "desktop.menu.checkForUpdates",
+    commands.checkForUpdates
+  );
 
   const { openFolder, openRecent, initRepository, cloneRepository } = commands;
   const opening: MenuItemConstructorOptions[] = [
@@ -290,6 +297,7 @@ export function appMenuTemplate(
             label: "GING",
             submenu: [
               { role: "about" },
+              checkForUpdates,
               separator,
               settings,
               item(MENU_IDS.installCli, "desktop.menu.installCli", commands.installCliCommand),
@@ -402,16 +410,7 @@ export function appMenuTemplate(
       ...(mac && { role: "help" as const }),
       submenu: [
         item(MENU_IDS.versionInfo, "desktop.menu.versionInfo", commands.versionInfo),
-        ...(mac
-          ? []
-          : [
-              separator,
-              item(
-                MENU_IDS.checkForUpdates,
-                "desktop.menu.checkForUpdates",
-                commands.checkForUpdates
-              )
-            ])
+        ...(mac ? [] : [separator, checkForUpdates])
       ]
     }
   ];
