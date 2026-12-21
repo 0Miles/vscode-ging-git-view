@@ -52,6 +52,8 @@ import {
   isSideViewStateMessage,
   isSideViewUi,
   type SideViewLayout,
+  type SideViewOrder,
+  sideViewOrderOf,
   type SideViewSectionsOpen,
   type SideViewUi,
   sideViewSectionsOpenOf
@@ -150,6 +152,13 @@ function servedSideViewSections(): SideViewSectionsOpen {
   return sideViewSectionsOpenOf((globalThis as { sideViewSections?: unknown }).sideViewSections);
 }
 
+/** The side views top to bottom as the host served the page with them: the
+ *  `sideViewOrder` global, so they sit as the user last dragged them; the
+ *  default order without one. */
+function servedSideViewOrder(): SideViewOrder {
+  return sideViewOrderOf((globalThis as { sideViewOrder?: unknown }).sideViewOrder);
+}
+
 /** What of the side views the user expanded and how far each was scrolled on
  *  the Tab's last page, as the host served the page with it: the `sideViewUi`
  *  global, so a Tab switched to another worktree keeps its trees as they were
@@ -204,7 +213,8 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
           graph,
           servedSideViewLayout(),
           servedSideViewSections(),
-          servedSideViewUi()
+          servedSideViewUi(),
+          servedSideViewOrder()
         );
         // A graph page is one with a host instance behind it, and the instance
         // is what asks (#390). The settings page has none, so asks nothing.

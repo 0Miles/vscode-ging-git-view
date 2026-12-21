@@ -53,6 +53,12 @@ body.sideViewResizing { cursor: col-resize; user-select: none; }
 #stashView.open { flex: 1 1 0; }
 /* As tall as its few rows, up to a share of the column (#506). */
 #worktreesView.open { flex: 0 1 auto; max-height: 30%; }
+/* A view dragged by its heading to another place in the column: the line
+   says where it lands. */
+.sideView.sideViewDragged { opacity: 0.5; }
+.sideView.sideViewDropBefore { box-shadow: inset 0 2px 0 var(--vscode-focusBorder); }
+.sideView.sideViewDropAfter { box-shadow: inset 0 -2px 0 var(--vscode-focusBorder); }
+body.sideViewReordering, body.sideViewReordering * { cursor: grabbing !important; }
 /* None in a standalone worktree Tab (#516). */
 .sideView[hidden] { display: none; }
 .sideViewHeader { display: flex; align-items: center; height: 24px; padding: 0 4px 0 2px; flex: 0 0 auto; }

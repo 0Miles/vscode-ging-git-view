@@ -1,10 +1,11 @@
 /* The desktop host's Branches and Remotes side views (#399): VS Code's two
  * TreeViews, drawn in the Tab's own page beside its graph, with the Stash
- * view under them (stashView.ts, #400) and the Worktrees view under that
- * (worktreesView.ts, #506). Above them all sits the Changes view, as VS
- * Code's heads its Source Control side bar: its section is made here, and
- * the working tree panel fills it and answers for it (workingTreePanel.ts,
- * #403, ADR-0042). What is listed, and
+ * view (stashView.ts, #400) and the Worktrees view (worktreesView.ts, #506)
+ * between them. Above them all sits the Changes view, as VS Code's heads its
+ * Source Control side bar: its section is made here, and the working tree
+ * panel fills it and answers for it (workingTreePanel.ts, #403, ADR-0042).
+ * That is their order until the user drags them into another
+ * (sectionOrder.ts), as VS Code's views are dragged. What is listed, and
  * how each branch is marked, the host reads through core (`branchSideView`),
  * as VS Code's side view does; this module only draws it and answers the
  * user's gestures.
@@ -59,12 +60,16 @@ import {
   clampSideViewWidth,
   DEFAULT_SIDE_VIEW_LAYOUT,
   isSideViewLayoutMessage,
+  isSideViewOrderMessage,
   isSideViewStashFilesMessage,
   isSideViewStateMessage,
   SIDE_VIEW_MAX_WIDTH,
   SIDE_VIEW_MIN_WIDTH,
+  SIDE_VIEW_OPENABLE_SECTIONS,
   SIDE_VIEW_SECTIONS,
   type SideViewLayout,
+  type SideViewOpenableSection,
+  type SideViewOrder,
   type SideViewSection,
   type SideViewRemoteAction,
   type SideViewRequest,
@@ -74,6 +79,7 @@ import {
   type SideViewUi,
   type SideViewUiReport
 } from "./protocol";
+import { startSectionOrder } from "./sectionOrder";
 import { createStashView } from "./stashView";
 import { SIDE_VIEW_ROW_HEIGHT, SIDE_VIEW_STYLES } from "./styles";
 import { titleButton, titleButtonsHtml, titleMenu } from "./titleActions";
@@ -147,6 +153,15 @@ function setTitle(view: HTMLElement, text: string) {
  *  not, as in VS Code's side view. */
 const expandedByDefault = (node: BranchTreeNode) => node.type === "group";
 
+/** Each view's section of the column, by the name it is kept under. */
+const SECTION_IDS: Record<SideViewOpenableSection, string> = {
+  changes: "changesView",
+  branches: "branchesView",
+  stashes: "stashView",
+  worktrees: "worktreesView",
+  remotes: "remotesView"
+};
+
 /** What the column hands the page's other screens. */
 export type SideViewsColumn = {
   /** The Changes view's section, empty: the working tree panel's to fill
@@ -156,7 +171,8 @@ export type SideViewsColumn = {
 
 /** Start the side views in this page, beside `graph`, laid out as `layout`
  *  says — the app's, which the host served the page with (#459) — its views
- *  open or closed as `sections` says, the user's last word on each, and
+ *  in `order` top to bottom and open or closed as `sections` says, the user's
+ *  last word on each, and
  *  what of them is expanded and scrolled as the user left it on the Tab's
  *  last page, `ui`, when the host served that: a Tab switched to another
  *  worktree keeps its trees as they were (ADR-0034). Once per page. */
@@ -164,7 +180,8 @@ export function startSideViews(
   graph: GraphInPage,
   initialLayout: SideViewLayout = DEFAULT_SIDE_VIEW_LAYOUT,
   sections: SideViewSectionsOpen = {},
-  ui: SideViewUi | null = null
+  ui: SideViewUi | null = null,
+  order: SideViewOrder = SIDE_VIEW_OPENABLE_SECTIONS
 ): SideViewsColumn {
   let layout = initialLayout;
   const style = document.createElement("style");
@@ -173,16 +190,20 @@ export function startSideViews(
 
   const aside = document.createElement("aside");
   aside.id = "sideViews";
-  aside.innerHTML =
+  const openByDefault: Record<SideViewOpenableSection, boolean> = {
     // Open, as VS Code's Changes view is, unless the user closed it; the
     // working tree panel's chevron says so (workingTreePanel.ts).
-    sectionHtml("changesView", sections.changes ?? true) +
-    sectionHtml("branchesView", sections.branches ?? true) +
-    sectionHtml("remotesView", sections.remotes ?? false /* VS Code's too */) +
-    sectionHtml("stashView", sections.stashes ?? true) +
+    changes: true,
+    branches: true,
+    stashes: true,
     // Closed until the listing says whether there is a linked worktree to go
     // to (worktreesView.ts), unless the user said otherwise.
-    sectionHtml("worktreesView", sections.worktrees ?? false);
+    worktrees: false,
+    remotes: false /* VS Code's too */
+  };
+  aside.innerHTML = order
+    .map((name) => sectionHtml(SECTION_IDS[name], sections[name] ?? openByDefault[name], name))
+    .join("");
   // The column's edge, dragged or moved by the arrows to resize it (#459):
   // beside the column rather than in it, which clips what overflows it.
   const resizer = document.createElement("div");
@@ -196,6 +217,10 @@ export function startSideViews(
   // edge after it.
   document.body.insertBefore(resizer, document.body.firstChild);
   document.body.insertBefore(aside, resizer);
+  // Dragged into another order, the app's from now on: every Tab follows.
+  const sectionOrder = startSectionOrder(aside, (moved) =>
+    post({ command: "sideViewSectionOrder", order: moved })
+  );
 
   const branchesView = aside.querySelector<HTMLElement>("#branchesView")!;
   const remotesView = aside.querySelector<HTMLElement>("#remotesView")!;
@@ -983,6 +1008,10 @@ export function startSideViews(
       stashes.receiveFiles(event.data);
       return;
     }
+    if (isSideViewOrderMessage(event.data)) {
+      sectionOrder.apply(event.data.order);
+      return;
+    }
     if (isSideViewLayoutMessage(event.data)) {
       const { shown } = event.data.layout;
       // Sent before the host heard this page's latest width — the echo of an
@@ -1032,9 +1061,12 @@ export function startSideViews(
 const branchRowId = (at: number) => `sideViewBranchRow${at}`;
 
 /** A view's section of the column, `open` or collapsed: its heading's
- *  chevron and title, its buttons, and its body. */
-export function sectionHtml(id: string, open: boolean): string {
-  return `<section class="sideView${open ? " open" : ""}" id="${id}"><div class="sideViewHeader"><button type="button" class="sideViewTitle" aria-expanded="${open}">${svgIcons.chevronDown}<span class="sideViewTitleText"></span></button><span class="sideViewActions"></span></div><div class="sideViewBody" role="tree"${
+ *  chevron and title, its buttons, and its body. Named `section` among the
+ *  column's views, which it is dragged among by that name. */
+export function sectionHtml(id: string, open: boolean, section?: SideViewOpenableSection): string {
+  return `<section class="sideView${open ? " open" : ""}" id="${id}"${
+    section === undefined ? "" : ` data-section="${section}"`
+  }><div class="sideViewHeader"><button type="button" class="sideViewTitle" aria-expanded="${open}">${svgIcons.chevronDown}<span class="sideViewTitleText"></span></button><span class="sideViewActions"></span></div><div class="sideViewBody" role="tree"${
     id === "branchesView" ? ' aria-multiselectable="true"' : ""
   }></div></section>`;
 }

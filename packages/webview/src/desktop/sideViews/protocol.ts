@@ -59,15 +59,23 @@ export type SideViewLayout = { width: number; shown: boolean };
 
 export const DEFAULT_SIDE_VIEW_LAYOUT: SideViewLayout = { width: SIDE_VIEW_WIDTH, shown: true };
 
-/** The column's own views, top to bottom: the ones it draws, under the
- *  Changes view the working tree panel draws (ADR-0042). */
-export const SIDE_VIEW_SECTIONS = ["branches", "remotes", "stashes", "worktrees"] as const;
+/** The column's own views, top to bottom as they sit until the user drags
+ *  them elsewhere (`SideViewOrder`): the ones it draws, under the Changes view
+ *  the working tree panel draws (ADR-0042). Remotes last: the view least
+ *  reached for. */
+export const SIDE_VIEW_SECTIONS = ["branches", "stashes", "worktrees", "remotes"] as const;
 export type SideViewSection = (typeof SIDE_VIEW_SECTIONS)[number];
 
 /** Every view in the column, top to bottom: the Changes view and the
  *  column's own. Each opens and closes alike, and is kept alike. */
 export const SIDE_VIEW_OPENABLE_SECTIONS = ["changes", ...SIDE_VIEW_SECTIONS] as const;
 export type SideViewOpenableSection = (typeof SIDE_VIEW_OPENABLE_SECTIONS)[number];
+
+/** The column's views top to bottom, as the user last dragged them: every
+ *  view, once. The app's, as the layout is, so every Tab, a new one and the
+ *  next launch lay them out so. `SIDE_VIEW_OPENABLE_SECTIONS` until the user
+ *  drags one. */
+export type SideViewOrder = readonly SideViewOpenableSection[];
 
 /** Which views the user last left open or closed: the app's, as the layout
  *  is, so a new Tab and the next launch open them so. A view not in it opens
@@ -276,11 +284,16 @@ export type SideViewLayoutMessage = {
   resizeSeq?: number;
 };
 
+/** Host → page: lay the views out top to bottom so — whenever the app's
+ *  order changes, from any Tab, the one that dragged it among them. */
+export type SideViewOrderMessage = { command: "sideViewOrder"; order: SideViewOrder };
+
 /** Everything the host posts to the side views. */
 export type SideViewMessage =
   | SideViewStateMessage
   | SideViewStashFilesMessage
-  | SideViewLayoutMessage;
+  | SideViewLayoutMessage
+  | SideViewOrderMessage;
 
 /** What the Remotes view does to one remote it lists. */
 export type SideViewRemoteAction = "fetch" | "editUrl" | "rename" | "remove" | "copyUrl";
@@ -355,7 +368,9 @@ export type SideViewRequest =
    *  `seq` counts the page's resizes, from 1 at each load. */
   | { command: "sideViewResize"; width: number; seq: number }
   /** The user opened or closed `section`: the app's, from now on. */
-  | { command: "sideViewSectionOpen"; section: SideViewOpenableSection; open: boolean };
+  | { command: "sideViewSectionOpen"; section: SideViewOpenableSection; open: boolean }
+  /** The user dragged the views into `order`: the app's, from now on. */
+  | { command: "sideViewSectionOrder"; order: SideViewOrder };
 
 /** Page → Tab: the side views as the user left them now (`SideViewUi`),
  *  posted whenever that changes. Not a `SideViewRequest`: the Tab keeps it,
@@ -441,6 +456,40 @@ export function sideViewSectionsOpenOf(value: unknown): SideViewSectionsOpen {
   return sections;
 }
 
+/** Whether `value` is an order of the views as a page states one: every view,
+ *  once. */
+export function isSideViewOrder(value: unknown): value is SideViewOrder {
+  return (
+    Array.isArray(value) &&
+    value.length === SIDE_VIEW_OPENABLE_SECTIONS.length &&
+    value.every(isSideViewOpenableSection) &&
+    new Set(value).size === value.length
+  );
+}
+
+/** `value` as an order of the views: what names a view, once each, in the
+ *  order it says, and any view it leaves out after them in its default place
+ *  — a later version's, or a hand-edited file's, read as far as this one
+ *  understands it. The default order without one. */
+export function sideViewOrderOf(value: unknown): SideViewOrder {
+  const order: SideViewOpenableSection[] = [];
+  if (Array.isArray(value)) {
+    for (const section of value) {
+      if (isSideViewOpenableSection(section) && !order.includes(section)) order.push(section);
+    }
+  }
+  for (const section of SIDE_VIEW_OPENABLE_SECTIONS) {
+    if (!order.includes(section)) order.push(section);
+  }
+  return order;
+}
+
+/** Whether `data`, heard on the page's `message` channel, is the views'
+ *  order. */
+export function isSideViewOrderMessage(data: unknown): data is SideViewOrderMessage {
+  return isRecord(data) && data.command === "sideViewOrder" && isSideViewOrder(data.order);
+}
+
 /** Whether `data`, heard on the page's `message` channel, is the column's
  *  layout. */
 export function isSideViewLayoutMessage(data: unknown): data is SideViewLayoutMessage {
@@ -507,6 +556,8 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
       );
     case "sideViewSectionOpen":
       return isSideViewOpenableSection(data.section) && typeof data.open === "boolean";
+    case "sideViewSectionOrder":
+      return isSideViewOrder(data.order);
     case "sideViewToggle":
       return typeof data.field === "string" && TOGGLE_FIELDS.includes(data.field);
     case "sideViewSetFilter":

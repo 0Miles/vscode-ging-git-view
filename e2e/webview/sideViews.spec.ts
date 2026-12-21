@@ -537,3 +537,45 @@ test("a worktree's locked and prunable badges stay whole at the column's default
     }))
   );
 });
+
+test("a view dragged by its heading lands where it is let go, and the host is told the order", async ({
+  page
+}) => {
+  await hostSays(page, await sideViewState(page));
+  const ids = () =>
+    page.locator("#sideViews > section").evaluateAll((sections) => sections.map((s) => s.id));
+  // Remotes last until the user drags it elsewhere.
+  expect(await ids()).toEqual([
+    "changesView",
+    "branchesView",
+    "stashView",
+    "worktreesView",
+    "remotesView"
+  ]);
+
+  // Remotes' heading, let go over the top of Branches' heading.
+  const from = (await page.locator("#remotesView .sideViewTitle").boundingBox())!;
+  const onto = (await page.locator("#branchesView .sideViewTitle").boundingBox())!;
+  await page.mouse.move(from.x + 20, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 20, onto.y + 2, { steps: 8 });
+  await expect(page.locator("#branchesView")).toHaveClass(/sideViewDropBefore/);
+  await page.mouse.up();
+
+  expect(await ids()).toEqual([
+    "changesView",
+    "remotesView",
+    "branchesView",
+    "stashView",
+    "worktreesView"
+  ]);
+  expect(await posted(page, "sideViewSectionOrder")).toEqual([
+    {
+      command: "sideViewSectionOrder",
+      order: ["changes", "remotes", "branches", "stashes", "worktrees"]
+    }
+  ]);
+  // The release was the drag's, not a click on the heading: Remotes stays closed.
+  await expect(page.locator("#remotesView")).not.toHaveClass(/\bopen\b/);
+  await expect(page.locator(".sideViewDropBefore, .sideViewDropAfter")).toHaveCount(0);
+});

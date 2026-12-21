@@ -5,7 +5,9 @@
  * per repository is nothing anyone would miss.
  *
  * Which of its views the user left open or closed is kept here too, for a
- * new Tab and the next launch; a Tab already open keeps its own as they are. */
+ * new Tab and the next launch; a Tab already open keeps its own as they are.
+ * So is the order the user dragged the views into, which every Tab follows,
+ * as it follows the width. */
 
 import { createListeners } from "@ging/core/extension/listeners";
 import type { StateStore } from "@ging/core/host/ports";
@@ -14,6 +16,8 @@ import {
   DEFAULT_SIDE_VIEW_LAYOUT,
   type SideViewLayout,
   type SideViewOpenableSection,
+  type SideViewOrder,
+  sideViewOrderOf,
   type SideViewSectionsOpen,
   sideViewSectionsOpenOf
 } from "@ging/webview/desktop/sideViews/protocol";
@@ -22,6 +26,7 @@ import {
 const WIDTH_KEY = "desktopSideViewWidth";
 const SHOWN_KEY = "desktopSideViewShown";
 const SECTIONS_KEY = "desktopSideViewSections";
+const ORDER_KEY = "desktopSideViewOrder";
 
 export type SideViewLayoutStore = {
   /** As kept; the defaults where nothing, or nothing usable, is. */
@@ -36,10 +41,17 @@ export type SideViewLayoutStore = {
   setSectionOpen(section: SideViewOpenableSection, open: boolean): void;
   /** Heard after each change that moved something: every Tab follows. */
   onDidChange(listener: (layout: SideViewLayout) => void): { dispose(): void };
+  /** The views top to bottom, as kept; the default order where nothing is. */
+  getOrder(): SideViewOrder;
+  /** Keep the views in `order`, read as `sideViewOrderOf` reads it. */
+  setOrder(order: SideViewOrder): void;
+  /** Heard after each change of the order: every Tab follows. */
+  onDidChangeOrder(listener: (order: SideViewOrder) => void): { dispose(): void };
 };
 
 export function createSideViewLayoutStore(store: StateStore): SideViewLayoutStore {
   const listeners = createListeners<SideViewLayout>();
+  const orderListeners = createListeners<SideViewOrder>();
 
   const get = (): SideViewLayout => {
     const width = store.get<unknown>(WIDTH_KEY, undefined);
@@ -73,9 +85,20 @@ export function createSideViewLayoutStore(store: StateStore): SideViewLayoutStor
   const getSections = (): SideViewSectionsOpen =>
     sideViewSectionsOpenOf(store.get<unknown>(SECTIONS_KEY, undefined));
 
+  const getOrder = (): SideViewOrder => sideViewOrderOf(store.get<unknown>(ORDER_KEY, undefined));
+
   return {
     get,
     getSections,
+    getOrder,
+    setOrder: (order) => {
+      const next = sideViewOrderOf(order);
+      const before = getOrder();
+      if (next.every((section, i) => section === before[i])) return;
+      void store.update(ORDER_KEY, next);
+      orderListeners.fire(next);
+    },
+    onDidChangeOrder: (listener) => orderListeners.add(listener),
     setSectionOpen: (section, open) => {
       const sections = getSections();
       if (sections[section] === open) return;
