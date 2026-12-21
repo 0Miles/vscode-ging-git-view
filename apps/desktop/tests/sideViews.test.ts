@@ -773,6 +773,43 @@ describe("the desktop side views' host half", () => {
     });
   });
 
+  it("keeps the order the page's user dragged the views into, and tells every Tab once it listens", async () => {
+    const { views, posted, layout, layoutStorage, settled } = setUp();
+    const orders = () => posted.filter((m) => m.command === "sideViewOrder");
+    // Not before the page listens.
+    layout.setOrder(["remotes", "changes", "branches", "stashes", "worktrees"]);
+    expect(orders()).toEqual([]);
+    views.receive({ command: "sideViewReady" });
+    await settled();
+
+    await views.receive({
+      command: "sideViewSectionOrder",
+      order: ["changes", "remotes", "branches", "stashes", "worktrees"]
+    });
+    expect(layout.getOrder()).toEqual(["changes", "remotes", "branches", "stashes", "worktrees"]);
+    // Every Tab follows, the one that dragged it among them.
+    expect(orders()).toEqual([
+      {
+        command: "sideViewOrder",
+        order: ["changes", "remotes", "branches", "stashes", "worktrees"]
+      }
+    ]);
+    // The same order again moves nothing, and tells nothing.
+    await views.receive({
+      command: "sideViewSectionOrder",
+      order: ["changes", "remotes", "branches", "stashes", "worktrees"]
+    });
+    expect(orders()).toHaveLength(1);
+    // What a Tab opened later reads.
+    expect(createSideViewLayoutStore(layoutStorage.open().global).getOrder()).toEqual([
+      "changes",
+      "remotes",
+      "branches",
+      "stashes",
+      "worktrees"
+    ]);
+  });
+
   it("says why a batch action had nothing left to act on", () => {
     const { views, told } = setUp();
 

@@ -19,6 +19,14 @@ status: accepted
 - **標題叫「變更」,與未暫存群組同名。** VS Code 自己就是這樣(Changes 檢視裡的 Changes 群組);`desktop.workingTree.title` 改成 Changes / 變更 / 更改,`close` 字串拿掉，換成重新整理(沿用 `desktop.sideView.refresh`)。
 - **圖形不再讓出右緣。** `body.workingTreeOpen`、`--ging-working-tree-width`、find widget 與 docked Commit Details View 的右側讓位都拿掉;diff viewer 的右緣回到視窗右緣。
 
+## 補記(2026-12-21)
+
+**遠端移到最後，檢視可以拖曳排序。** 預設順序改成變更、分支、Stash、Worktrees、遠端 —— 遠端是最少用到的一個;VS Code 版的 `scm` 容器同樣把 Remotes 排到 Stash 之後。使用者可以像 VS Code 那樣按住檢視的標題拖到別的位置(標題列的按鈕不算),或在標題上按 Alt+↑ / Alt+↓ 移一格;放開的位置以一條線標出，拖曳結束的那一下 click 不會折疊或展開檢視。「變更」也能拖：上面那段說它在最上面，指的是預設。
+
+- **順序是 app 的，和欄寬一樣。** 頁面送 `sideViewSectionOrder { order }`,宿主記在全域設定的 `desktopSideViewOrder`([sideViewLayout.ts](../../apps/desktop/src/sideViewLayout.ts)),再以 `sideViewOrder` 告訴每個 Tab —— 和展開狀態不同，已經開著的 Tab 也跟著換，因為順序屬於版面，不屬於使用者在那一頁看到哪裡。新頁面以 `sideViewOrder` global 開在那個順序。
+- **讀的時候寬鬆。** 認得的檢視照記下的順序、各一次，沒記到的接在後面、照預設順序(`sideViewOrderOf`);日後多一個檢視，舊的記錄照樣能用。
+- **搬的是 DOM,不是 CSS `order`。** 這樣 Tab 鍵與螢幕閱讀器的順序和畫面一致;搬動時各檢視的捲動位置與鍵盤焦點留著([sectionOrder.ts](../../packages/webview/src/desktop/sideViews/sectionOrder.ts))。藏起來的檢視(獨立 worktree 分頁沒有 Worktrees)不算落點，留在原處。
+
 ## 為什麼未來的讀者會困惑
 
 - **ADR-0031 寫的是右側直欄、預設關著。** 那是 #403 當時的版面;這份 ADR 取代那兩條。ADR-0031 其餘關於協定、字串跟著回答來、鍵盤事件停在面板、對話框開著時 `inert` 的規則照舊。`inert` 現在落在整個側檢視欄(`#sideViews` 是 `<body>` 的子元素),面板跟著一起。

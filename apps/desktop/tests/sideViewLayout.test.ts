@@ -123,6 +123,41 @@ describe("the side views' column layout", () => {
     await storage.flush();
   });
 
+  it("puts Remotes last until the user drags the views into another order, kept for the next launch", async () => {
+    const first = launch();
+    expect(first.layout.getOrder()).toEqual([
+      "changes",
+      "branches",
+      "stashes",
+      "worktrees",
+      "remotes"
+    ]);
+    const heard: unknown[] = [];
+    first.layout.onDidChangeOrder((order) => heard.push(order));
+    first.layout.setOrder(["remotes", "changes", "branches", "stashes", "worktrees"]);
+    // Already so: not written, not told.
+    first.layout.setOrder(["remotes", "changes", "branches", "stashes", "worktrees"]);
+    expect(heard).toEqual([["remotes", "changes", "branches", "stashes", "worktrees"]]);
+    await first.storage.flush();
+
+    expect(launch().layout.getOrder()).toEqual([
+      "remotes",
+      "changes",
+      "branches",
+      "stashes",
+      "worktrees"
+    ]);
+  });
+
+  it("reads of the views' order only the views it knows, once each, the rest after them", async () => {
+    const { storage, layout } = launch();
+    storage.global.update("desktopSideViewOrder", ["worktrees", "tags", "worktrees", 1]);
+    expect(layout.getOrder()).toEqual(["worktrees", "changes", "branches", "stashes", "remotes"]);
+    storage.global.update("desktopSideViewOrder", { remotes: 0 });
+    expect(layout.getOrder()).toEqual(["changes", "branches", "stashes", "worktrees", "remotes"]);
+    await storage.flush();
+  });
+
   it("writes nothing for a view already kept so, and tells no listener of the views", async () => {
     const { storage, layout } = launch();
     layout.setSectionOpen("stashes", false);

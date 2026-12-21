@@ -1363,6 +1363,8 @@ if (cliArgs !== null) {
             sideViewLayout: host.sideViewLayout.get(),
             // Its views open as the user last left them.
             sideViewSections: host.sideViewLayout.getSections(),
+            // In the order the user last dragged them into.
+            sideViewOrder: host.sideViewLayout.getOrder(),
             // And what of them is expanded and scrolled, as the user left it
             // in this Tab.
             sideViewUi: sideViewUis.get(view)

@@ -86,12 +86,14 @@ describe("buildDesktopPage for a repository", () => {
           l10n: strings,
           nonce: "n0nce",
           sideViewLayout: { width: 333, shown: false },
-          sideViewSections: { remotes: true, stashes: false }
+          sideViewSections: { remotes: true, stashes: false },
+          sideViewOrder: ["remotes", "changes", "branches", "stashes", "worktrees"]
         }
       })
     );
     const inline = [...doc.scripts].filter((s) => !s.hasAttribute("src"));
     expect(inline.map((s) => s.getAttribute("nonce"))).toEqual([
+      "n0nce",
       "n0nce",
       "n0nce",
       "n0nce",
@@ -102,6 +104,13 @@ describe("buildDesktopPage for a repository", () => {
       new Function("window", script.text.replace(/^var /, "window."))(globals);
     expect(globals.sideViewLayout).toEqual({ width: 333, shown: false });
     expect(globals.sideViewSections).toEqual({ remotes: true, stashes: false });
+    expect(globals.sideViewOrder).toEqual([
+      "remotes",
+      "changes",
+      "branches",
+      "stashes",
+      "worktrees"
+    ]);
     expect([...doc.scripts].at(-1)?.getAttribute("src")).toBe("web.js");
   });
 

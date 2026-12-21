@@ -611,17 +611,18 @@ describe("the desktop side views", () => {
     }
   };
 
-  it("lists the stashes third of the column's own views, under Changes, newest first, each with its selector", () => {
+  it("lists the stashes second of the column's own views, under Changes, newest first, each with its selector", () => {
     collapseStashes();
     const sections = Array.from(document.querySelectorAll("#sideViews > section")).map((s) => s.id);
     // Changes heads the column, as VS Code's heads its Source Control side
-    // bar: the working tree panel's to fill (#403).
+    // bar: the working tree panel's to fill (#403). Remotes last until the
+    // user drags it elsewhere.
     expect(sections).toEqual([
       "changesView",
       "branchesView",
-      "remotesView",
       "stashView",
-      "worktreesView"
+      "worktreesView",
+      "remotesView"
     ]);
     expect(document.querySelector("#changesView")!.classList.contains("open")).toBe(true);
     expect(document.querySelector("#stashView .sideViewTitleText")?.textContent).toBe("<stashes>");

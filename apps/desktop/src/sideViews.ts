@@ -108,8 +108,11 @@ export type SideViewsDeps = {
   viewReflog(): PromiseLike<void>;
   /** The column's layout, the app's (sideViewLayout.ts): each Tab's page is
    *  told it, and tells it the width the user dragged to (#459) and the
-   *  views the user opened or closed. */
-  layout: Pick<SideViewLayoutStore, "get" | "setWidth" | "setSectionOpen" | "onDidChange">;
+   *  views the user opened or closed, or dragged into another order. */
+  layout: Pick<
+    SideViewLayoutStore,
+    "get" | "setWidth" | "setSectionOpen" | "onDidChange" | "setOrder" | "onDidChangeOrder"
+  >;
   /** Tell the graph whether the repo's remote branches are shown now: it
    *  decides which refs its `git log` walks. */
   setShowRemoteBranches(value: boolean): void;
@@ -862,6 +865,10 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     if (listening) deps.post({ command: "sideViewLayout", layout, resizeSeq });
   };
   const layoutSub = deps.layout.onDidChange(sendLayout);
+  // So is the views' order: dragged in another Tab, it reaches this one too.
+  const orderSub = deps.layout.onDidChangeOrder((order) => {
+    if (listening) deps.post({ command: "sideViewOrder", order });
+  });
 
   /**
    * VS Code's Search Branch (`searchBranch` in its branchesView.ts), asked in
@@ -990,6 +997,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       case "sideViewSectionOpen":
         deps.layout.setSectionOpen(message.section, message.open);
         break;
+      case "sideViewSectionOrder":
+        deps.layout.setOrder(message.order);
+        break;
       case "sideViewRemote": {
         const target = listed(message.name);
         if (target !== null) await remoteActions[message.action](target);
@@ -1066,6 +1076,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       stashWatch.dispose();
       filterSub.dispose();
       layoutSub.dispose();
+      orderSub.dispose();
     }
   };
 }

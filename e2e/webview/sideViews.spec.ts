@@ -346,19 +346,21 @@ test("a click on a branch asks the host for the filter it makes", async ({ page 
   expect(await background()).toBe("rgb(4, 5, 6)");
 });
 
-test("the Stash view is the column's third section, a long list scrolling inside it, its files' changes in the theme's colours", async ({
+test("the Stash view is the column's third section, under Branches, a long list scrolling inside it, its files' changes in the theme's colours", async ({
   page
 }) => {
   await hostSays(page, await sideViewState(page, [], stashList(60)));
   const stashView = page.locator("#stashView");
   await expect(stashView.locator(".sideViewRow.stash")).toHaveCount(60);
 
-  // Below the other two, inside the window: sixty stashes do not push the
-  // column past its bottom, nor the Branches view out of it.
+  // Under Branches and above Remotes, inside the window: sixty stashes do
+  // not push the column past its bottom, nor the Branches view out of it.
+  const branches = (await page.locator("#branchesView").boundingBox())!;
   const remotes = (await page.locator("#remotesView").boundingBox())!;
   const stash = (await stashView.boundingBox())!;
-  expect(stash.y).toBeGreaterThanOrEqual(remotes.y + remotes.height);
-  expect(stash.y + stash.height).toBeLessThanOrEqual(700);
+  expect(stash.y).toBeGreaterThanOrEqual(branches.y + branches.height);
+  expect(remotes.y).toBeGreaterThanOrEqual(stash.y + stash.height);
+  expect(remotes.y + remotes.height).toBeLessThanOrEqual(700);
   await expect(page.locator('#sideViews [data-ref="develop"]')).toBeInViewport();
   const body = stashView.locator(".sideViewBody");
   expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
@@ -536,4 +538,46 @@ test("a worktree's locked and prunable badges stay whole at the column's default
       bodyScrolls: false
     }))
   );
+});
+
+test("a view dragged by its heading lands where it is let go, and the host is told the order", async ({
+  page
+}) => {
+  await hostSays(page, await sideViewState(page));
+  const ids = () =>
+    page.locator("#sideViews > section").evaluateAll((sections) => sections.map((s) => s.id));
+  // Remotes last until the user drags it elsewhere.
+  expect(await ids()).toEqual([
+    "changesView",
+    "branchesView",
+    "stashView",
+    "worktreesView",
+    "remotesView"
+  ]);
+
+  // Remotes' heading, let go over the top of Branches' heading.
+  const from = (await page.locator("#remotesView .sideViewTitle").boundingBox())!;
+  const onto = (await page.locator("#branchesView .sideViewTitle").boundingBox())!;
+  await page.mouse.move(from.x + 20, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 20, onto.y + 2, { steps: 8 });
+  await expect(page.locator("#branchesView")).toHaveClass(/sideViewDropBefore/);
+  await page.mouse.up();
+
+  expect(await ids()).toEqual([
+    "changesView",
+    "remotesView",
+    "branchesView",
+    "stashView",
+    "worktreesView"
+  ]);
+  expect(await posted(page, "sideViewSectionOrder")).toEqual([
+    {
+      command: "sideViewSectionOrder",
+      order: ["changes", "remotes", "branches", "stashes", "worktrees"]
+    }
+  ]);
+  // The release was the drag's, not a click on the heading: Remotes stays closed.
+  await expect(page.locator("#remotesView")).not.toHaveClass(/\bopen\b/);
+  await expect(page.locator(".sideViewDropBefore, .sideViewDropAfter")).toHaveCount(0);
 });

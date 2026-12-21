@@ -2,6 +2,7 @@ import type { GitGraphViewState } from "@ging/shared/types";
 import type { SettingsPageState } from "@ging/webview/desktop/settings/protocol";
 import type {
   SideViewLayout,
+  SideViewOrder,
   SideViewSectionsOpen,
   SideViewUi
 } from "@ging/webview/desktop/sideViews/protocol";
@@ -38,6 +39,9 @@ export type PageContent =
         /** Which of its side views open (the `sideViewSections` global): as
          *  each view opens by default without one. */
         sideViewSections?: SideViewSectionsOpen;
+        /** The views top to bottom (the `sideViewOrder` global): the default
+         *  order without one. */
+        sideViewOrder?: SideViewOrder;
         /** What of its side views the user expanded and how far each was
          *  scrolled, on the Tab's last page: the `sideViewUi` global; the
          *  views' defaults without one. */
@@ -125,6 +129,11 @@ ${buildWebviewMarkup(graph.l10n)}
         ? ""
         : `
 <script nonce="${graph.nonce}">var sideViewSections = ${escapeJsonForHtml(graph.sideViewSections)};</script>`
+    }${
+      graph.sideViewOrder === undefined
+        ? ""
+        : `
+<script nonce="${graph.nonce}">var sideViewOrder = ${escapeJsonForHtml(graph.sideViewOrder)};</script>`
     }${
       graph.sideViewUi === undefined
         ? ""
