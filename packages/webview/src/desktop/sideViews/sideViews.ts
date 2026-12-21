@@ -56,11 +56,12 @@ import {
   isSideViewStateMessage,
   SIDE_VIEW_MAX_WIDTH,
   SIDE_VIEW_MIN_WIDTH,
-  SIDE_VIEW_NAMES,
+  SIDE_VIEW_SECTIONS,
   type SideViewLayout,
-  type SideViewName,
+  type SideViewSection,
   type SideViewRemoteAction,
   type SideViewRequest,
+  type SideViewSectionsOpen,
   type SideViewStateMessage,
   type SideViewUi,
   type SideViewUiReport
@@ -138,13 +139,15 @@ function setTitle(view: HTMLElement, text: string) {
 const expandedByDefault = (node: BranchTreeNode) => node.type === "group";
 
 /** Start the side views in this page, beside `graph`, laid out as `layout`
- *  says — the app's, which the host served the page with (#459) — and as
- *  the user left them on the Tab's last page, `ui`, when the host served
- *  that too: a Tab switched to another worktree keeps its column as it was
- *  (ADR-0034). Once per page. */
+ *  says — the app's, which the host served the page with (#459) — its views
+ *  open or closed as `sections` says, the user's last word on each, and
+ *  what of them is expanded and scrolled as the user left it on the Tab's
+ *  last page, `ui`, when the host served that: a Tab switched to another
+ *  worktree keeps its trees as they were (ADR-0034). Once per page. */
 export function startSideViews(
   graph: GraphInPage,
   initialLayout: SideViewLayout = DEFAULT_SIDE_VIEW_LAYOUT,
+  sections: SideViewSectionsOpen = {},
   ui: SideViewUi | null = null
 ): void {
   let layout = initialLayout;
@@ -155,12 +158,12 @@ export function startSideViews(
   const aside = document.createElement("aside");
   aside.id = "sideViews";
   aside.innerHTML =
-    sectionHtml("branchesView", ui?.open.branches ?? true) +
-    sectionHtml("remotesView", ui?.open.remotes ?? false /* VS Code's too */) +
-    sectionHtml("stashView", ui?.open.stashes ?? true) +
+    sectionHtml("branchesView", sections.branches ?? true) +
+    sectionHtml("remotesView", sections.remotes ?? false /* VS Code's too */) +
+    sectionHtml("stashView", sections.stashes ?? true) +
     // Closed until the listing says whether there is a linked worktree to go
-    // to (worktreesView.ts), unless the user said on the Tab's last page.
-    sectionHtml("worktreesView", ui?.open.worktrees ?? false);
+    // to (worktreesView.ts), unless the user said otherwise.
+    sectionHtml("worktreesView", sections.worktrees ?? false);
   // The column's edge, dragged or moved by the arrows to resize it (#459):
   // beside the column rather than in it, which clips what overflows it.
   const resizer = document.createElement("div");
@@ -196,15 +199,16 @@ export function startSideViews(
       post,
       showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
     },
-    ui?.open.worktrees ?? null
+    sections.worktrees !== undefined
   );
-  const views: Record<SideViewName, HTMLElement> = {
+  const views: Record<SideViewSection, HTMLElement> = {
     branches: branchesView,
     remotes: remotesView,
     stashes: stashView,
     worktrees: worktreesView
   };
-  const bodyOf = (name: SideViewName) => views[name].querySelector<HTMLElement>(".sideViewBody")!;
+  const bodyOf = (name: SideViewSection) =>
+    views[name].querySelector<HTMLElement>(".sideViewBody")!;
 
   let state: SideViewStateMessage | null = null;
   /** The highlighted branches: the filter the host last said, or the one a
@@ -228,11 +232,11 @@ export function startSideViews(
   /** Where each view was scrolled on the Tab's last page, until it is put
    *  back there: once its listing has landed and it is open, since a view
    *  with nothing in it, or closed, has nowhere to scroll to. */
-  const scrollOwed = new Map<SideViewName, number>(
-    ui === null ? [] : SIDE_VIEW_NAMES.map((name) => [name, ui.scroll[name]])
+  const scrollOwed = new Map<SideViewSection, number>(
+    ui === null ? [] : SIDE_VIEW_SECTIONS.map((name) => [name, ui.scroll[name]])
   );
   /** Whether `name`'s listing has landed: it has rows to scroll. */
-  const landed = (name: SideViewName): boolean => {
+  const landed = (name: SideViewSection): boolean => {
     if (state === null) return false;
     switch (name) {
       case "branches":
@@ -258,17 +262,11 @@ export function startSideViews(
 
   /** The views as the user has left them now. */
   const uiNow = (): SideViewUi => ({
-    open: {
-      branches: branchesView.classList.contains("open"),
-      remotes: remotesView.classList.contains("open"),
-      stashes: stashView.classList.contains("open"),
-      worktrees: worktrees.userOpen()
-    },
     branchesExpanded: [...expanded],
     stashesExpanded: stashes.expandedIds(),
     scroll: Object.fromEntries(
-      SIDE_VIEW_NAMES.map((name) => [name, scrollOwed.get(name) ?? bodyOf(name).scrollTop])
-    ) as Record<SideViewName, number>
+      SIDE_VIEW_SECTIONS.map((name) => [name, scrollOwed.get(name) ?? bodyOf(name).scrollTop])
+    ) as Record<SideViewSection, number>
   });
   let scrollReport: ReturnType<typeof setTimeout> | null = null;
   /** Tell the Tab how the views are left now. */
@@ -277,7 +275,7 @@ export function startSideViews(
     scrollReport = null;
     reportUi({ command: "sideViewUi", ui: uiNow() });
   };
-  for (const name of SIDE_VIEW_NAMES) {
+  for (const name of SIDE_VIEW_SECTIONS) {
     bodyOf(name).addEventListener("scroll", () => {
       if (scrollReport !== null) clearTimeout(scrollReport);
       scrollReport = setTimeout(uiChanged, UI_SCROLL_REPORT_DELAY_MS);
@@ -968,8 +966,10 @@ export function startSideViews(
     view.querySelector(".sideViewTitle")!.addEventListener("click", () => {
       const open = view.classList.toggle("open");
       view.querySelector(".sideViewTitle")!.setAttribute("aria-expanded", String(open));
+      // A view opened now may owe the scroll it had on the Tab's last page.
       restoreScroll();
-      uiChanged();
+      // The app's from now on: a new Tab and the next launch open it so.
+      post({ command: "sideViewSectionOpen", section: name, open });
     });
     view.querySelector(".sideViewActions")!.addEventListener("click", (e) => {
       const button =

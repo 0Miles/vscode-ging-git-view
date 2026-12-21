@@ -71,11 +71,10 @@ function state(more: Partial<SideViewStateMessage> = {}): SideViewStateMessage {
   };
 }
 
-/** How the Tab's last page left the views: Remotes opened, the Worktrees view
- *  closed by the user, the Local `feature` folder opened and the Remote group
- *  closed, a stash expanded (and one no longer listed), each tree scrolled. */
+/** What of the views the Tab's last page left expanded and scrolled: the
+ *  Local `feature` folder opened and the Remote group closed, a stash
+ *  expanded (and one no longer listed), each tree scrolled. */
 const SERVED: SideViewUi = {
-  open: { branches: true, remotes: true, stashes: true, worktrees: false },
   branchesExpanded: [
     ["local:folder:feature", true],
     ["group:remote", false]
@@ -106,6 +105,12 @@ describe("the side views as the Tab's last page left them", () => {
     mock = createVscodeMock();
     setupHtml(makeViewState());
     document.documentElement.dataset.gingPage = "graph";
+    // Which views are open is the app's (desktopSideViewSections.test.ts):
+    // Remotes opened, the Worktrees view closed.
+    (globalThis as { sideViewSections?: unknown }).sideViewSections = {
+      remotes: true,
+      worktrees: false
+    };
     (globalThis as { sideViewUi?: unknown }).sideViewUi = SERVED;
     await startDesktop();
   });
@@ -117,14 +122,6 @@ describe("the side views as the Tab's last page left them", () => {
   describe("served with them", () => {
     beforeEach(() => {
       mock.clearMessages();
-    });
-
-    it("opens each view as the user left it, before any state comes", () => {
-      expect(isOpen("branchesView")).toBe(true);
-      // Closed by default, as in VS Code: opened on the last page.
-      expect(isOpen("remotesView")).toBe(true);
-      expect(isOpen("stashView")).toBe(true);
-      expect(isOpen("worktreesView")).toBe(false);
     });
 
     // The first state the page hears: the files are asked as it lands.
@@ -141,11 +138,6 @@ describe("the side views as the Tab's last page left them", () => {
       ]);
     });
 
-    it("keeps the Worktrees view closed by the user, though the listing would open it", () => {
-      hear(state());
-      expect(isOpen("worktreesView")).toBe(false);
-    });
-
     it("expands the Branches tree's groups and folders as the user left them", () => {
       hear(state());
       expect(branchRow("local:folder:feature")?.getAttribute("aria-expanded")).toBe("true");
@@ -159,17 +151,18 @@ describe("the side views as the Tab's last page left them", () => {
       expect(bodyOf("stashView").scrollTop).toBe(40);
       // Closed: owed its scroll, and the Tab is still told it.
       expect(bodyOf("worktreesView").scrollTop).toBe(0);
+      clickElem(branchRow("group:remote")!);
+      clickElem(branchRow("group:remote")!);
+      expect(lastUi()).toEqual({
+        ...SERVED,
+        // The stash no longer listed is not kept.
+        stashesExpanded: ["bbb222"]
+      });
 
       clickElem(titleOf("worktreesView"));
 
       expect(isOpen("worktreesView")).toBe(true);
       expect(bodyOf("worktreesView").scrollTop).toBe(50);
-      expect(lastUi()).toEqual({
-        ...SERVED,
-        open: { ...SERVED.open, worktrees: true },
-        // The stash no longer listed is not kept.
-        stashesExpanded: ["bbb222"]
-      });
     });
   });
 
@@ -177,14 +170,6 @@ describe("the side views as the Tab's last page left them", () => {
     beforeEach(() => {
       hear(state());
       mock.clearMessages();
-    });
-
-    it("when a view is opened or closed", () => {
-      clickElem(titleOf("remotesView"));
-      expect(lastUi()?.open.remotes).toBe(false);
-      clickElem(titleOf("remotesView"));
-      expect(lastUi()?.open.remotes).toBe(true);
-      expect(posted("sideViewUi")).toHaveLength(2);
     });
 
     it("when a group or folder of the Branches tree is opened or closed", () => {
@@ -229,15 +214,13 @@ describe("the side views as the Tab's last page left them", () => {
 describe("what a page states as the side views' UI state", () => {
   it("is taken whole", () => {
     expect(isSideViewUi(SERVED)).toBe(true);
-    expect(isSideViewUi({ ...SERVED, open: { ...SERVED.open, worktrees: null } })).toBe(true);
     expect(isSideViewUiReport({ command: "sideViewUi", ui: SERVED })).toBe(true);
   });
 
   it("is refused with any field that is not what the views state", () => {
     const refused: unknown[] = [
       null,
-      { ...SERVED, open: { ...SERVED.open, remotes: "yes" } },
-      { ...SERVED, open: { branches: true, remotes: true, stashes: true } },
+      { ...SERVED, branchesExpanded: "local:folder:feature" },
       { ...SERVED, branchesExpanded: [["local:folder:feature"]] },
       { ...SERVED, branchesExpanded: [[1, true]] },
       { ...SERVED, stashesExpanded: [1] },

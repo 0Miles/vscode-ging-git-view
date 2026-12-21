@@ -1,6 +1,10 @@
 import type { GitGraphViewState } from "@ging/shared/types";
 import type { SettingsPageState } from "@ging/webview/desktop/settings/protocol";
-import type { SideViewLayout, SideViewUi } from "@ging/webview/desktop/sideViews/protocol";
+import type {
+  SideViewLayout,
+  SideViewSectionsOpen,
+  SideViewUi
+} from "@ging/webview/desktop/sideViews/protocol";
 import { escapeHtml, escapeJsonForHtml } from "@ging/webview/utils/html";
 import type { LocalizedStrings } from "@ging/webview/webviewL10n";
 import { buildWebviewMarkup } from "@ging/webview/webviewMarkup";
@@ -31,8 +35,12 @@ export type PageContent =
         /** How its side views' column opens (#459): the `sideViewLayout`
          *  global; the column's defaults without one. */
         sideViewLayout?: SideViewLayout;
-        /** How the user left its side views on the Tab's last page: the
-         *  `sideViewUi` global; the views' defaults without one. */
+        /** Which of its side views open (the `sideViewSections` global): as
+         *  each view opens by default without one. */
+        sideViewSections?: SideViewSectionsOpen;
+        /** What of its side views the user expanded and how far each was
+         *  scrolled, on the Tab's last page: the `sideViewUi` global; the
+         *  views' defaults without one. */
         sideViewUi?: SideViewUi;
       };
     }
@@ -112,6 +120,11 @@ ${buildWebviewMarkup(graph.l10n)}
         ? ""
         : `
 <script nonce="${graph.nonce}">var sideViewLayout = ${escapeJsonForHtml(graph.sideViewLayout)};</script>`
+    }${
+      graph.sideViewSections === undefined
+        ? ""
+        : `
+<script nonce="${graph.nonce}">var sideViewSections = ${escapeJsonForHtml(graph.sideViewSections)};</script>`
     }${
       graph.sideViewUi === undefined
         ? ""

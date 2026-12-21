@@ -91,32 +91,29 @@ export function worktreeMenu(
 export type WorktreesView = {
   /** The host's state of every view: this one's part of it. */
   update(state: SideViewStateMessage): void;
-  /** Whether the user left the view open, for the Tab to keep (`SideViewUi`);
-   *  null while it follows the listing, the user not having opened or closed
-   *  it. */
-  userOpen(): boolean | null;
 };
 
 /** Draw the Worktrees view in `view`, its section of the side views'
- *  column — opened or closed as `userOpen` says, the user's word on the
- *  Tab's last page (`SideViewUi`), or by the listing when it is null. */
+ *  column. */
 export function createWorktreesView(
   view: HTMLElement,
   deps: {
     post(message: SideViewRequest): void;
     showContextMenu: (e: Event, items: ContextMenuElement[], source: HTMLElement) => void;
   },
-  userOpen: boolean | null = null
+  /** Whether the view opens as the user last left it, in this Tab or another
+   *  before it: then the listing leaves it so. */
+  remembered = false
 ): WorktreesView {
   const body = view.querySelector<HTMLElement>(".sideViewBody")!;
   const title = view.querySelector<HTMLElement>(".sideViewTitle")!;
   let state: SideViewStateMessage | null = null;
   /** The row holding the tree's tab stop, by key. */
   let focusKey: string | null = null;
-  /** Whether the user opened or closed the view on this page, or on the
-   *  Tab's last one: from then on it stays as they left it, whatever the
+  /** Whether the user opened or closed the view, on this page or as the app
+   *  remembers it: from then on it stays as they left it, whatever the
    *  listing. */
-  let userToggled = userOpen !== null;
+  let userToggled = remembered;
 
   const worktrees = (): SideViewWorktree[] => state?.worktrees ?? [];
   const worktreeOf = (path: string | undefined) =>
@@ -250,7 +247,6 @@ export function createWorktreesView(
       applyDefaultOpen();
       applyPrune();
       render();
-    },
-    userOpen: () => (userToggled ? view.classList.contains("open") : null)
+    }
   };
 }

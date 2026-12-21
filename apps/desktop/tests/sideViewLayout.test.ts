@@ -97,4 +97,45 @@ describe("the side views' column layout", () => {
       { width: 300, shown: false }
     ]);
   });
+
+  it("keeps which views the user left open or closed, for the next launch", async () => {
+    const first = launch();
+    expect(first.layout.getSections()).toEqual({});
+    first.layout.setSectionOpen("remotes", true);
+    first.layout.setSectionOpen("worktrees", false);
+    first.layout.setSectionOpen("remotes", false);
+    expect(first.layout.getSections()).toEqual({ remotes: false, worktrees: false });
+    await first.storage.flush();
+
+    expect(launch().layout.getSections()).toEqual({ remotes: false, worktrees: false });
+  });
+
+  it("reads of the views' open state only what names a view and says open or closed", async () => {
+    const { storage, layout } = launch();
+    storage.global.update("desktopSideViewSections", {
+      branches: false,
+      remotes: "yes",
+      tags: true
+    });
+    expect(layout.getSections()).toEqual({ branches: false });
+    storage.global.update("desktopSideViewSections", ["branches"]);
+    expect(layout.getSections()).toEqual({});
+    await storage.flush();
+  });
+
+  it("writes nothing for a view already kept so, and tells no listener of the views", async () => {
+    const { storage, layout } = launch();
+    layout.setSectionOpen("stashes", false);
+    const update = vi.spyOn(storage.global, "update");
+    const heard: unknown[] = [];
+    const sub = layout.onDidChange((changed) => heard.push(changed));
+
+    layout.setSectionOpen("stashes", false);
+    expect(update).not.toHaveBeenCalled();
+    layout.setSectionOpen("stashes", true);
+    expect(update.mock.calls).toEqual([["desktopSideViewSections", { stashes: true }]]);
+    expect(heard).toEqual([]);
+    sub.dispose();
+    await storage.flush();
+  });
 });

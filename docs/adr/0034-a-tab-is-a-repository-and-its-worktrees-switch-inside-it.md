@@ -47,10 +47,10 @@ _取代 ADR-0027 #393 補記中「每個 Tab 交給圖形的 `RepoSource` 只有
 
 ## 補記(2026-12-21)
 
-**切換仍然重新載入頁面，但側檢視欄回到使用者離開時的樣子。下面「為什麼未來的讀者會困惑」第二條說 Worktrees 段的開合回到預設，這一點從此不成立;圖形的捲動位置與展開的 CDV 仍然不保留。**
+**切換仍然重新載入頁面，但側檢視欄的樹回到使用者離開時的樣子。各段的開合另由 #744 記在 app 層(`desktopSideViewSections`,新 Tab 與下次啟動也照它開),所以下面「為什麼未來的讀者會困惑」第二條說 Worktrees 段的開合回到預設，這一點從此不成立;圖形的捲動位置與展開的 CDV 仍然不保留。**
 
 - **量測過，重新載入不是切換慢的原因。** 首圖計時(#490)顯示，從頁面開始載入到圖形發出 `loadBranches` 約 15ms;切換的 1.0–1.5 秒幾乎都花在重新讀分支與 commit。所以沒有改成在頁面內換 repo:那樣省不到多少時間，卻要推翻本 ADR「每一處都不必學會換 repo」的理由。使用者感受到的「整個 Tab 重刷」,是側檢視欄在讀取期間空白、之後又以預設的開合出現。
-- **頁面回報、Tab 保存、下一頁帶入。** 側檢視在使用者改變狀態時，送出不屬於 `SideViewRequest` 的 `sideViewUi`([protocol.ts](../../packages/webview/src/desktop/sideViews/protocol.ts) 的 `SideViewUi`):四段各自是否展開(Worktrees 段在使用者沒動過時是 `null`,繼續依列表決定)、Branches 樹的展開覆寫(以列的 key)、展開的 stash(以 id)、各段的捲動位置。開合與展開立即送，捲動停下 150ms 後才送。[main.ts](../../apps/desktop/src/main.ts) 以 Tab 的 view 為鍵存在 `WeakMap` 裡，不經過 instance —— view 在切換前後不變,instance 則會換掉;新頁面以 `sideViewUi` 全域變數(和 `sideViewLayout` 同一種方式)取得它。只存在記憶體，不跨工作階段，與 Worktrees 段開合原本的規則一致。
+- **頁面回報、Tab 保存、下一頁帶入。** 側檢視在使用者改變狀態時，送出不屬於 `SideViewRequest` 的 `sideViewUi`([protocol.ts](../../packages/webview/src/desktop/sideViews/protocol.ts) 的 `SideViewUi`):Branches 樹的展開覆寫(以列的 key)、展開的 stash(以 id)、各段的捲動位置。各段開合不在其中：那是 app 層的 `SideViewSectionsOpen`,跨 Tab 共用，與這裡只屬於一個 Tab 不同。展開立即送，捲動停下 150ms 後才送。[main.ts](../../apps/desktop/src/main.ts) 以 Tab 的 view 為鍵存在 `WeakMap` 裡，不經過 instance —— view 在切換前後不變,instance 則會換掉;新頁面以 `sideViewUi` 全域變數(和 `sideViewLayout`、`sideViewSections` 同一種方式)取得它。只存在記憶體，不跨工作階段。
 - **這些狀態在 worktree 之間共用是成立的。** 分支、remote、stash 屬於存放庫(common dir),所以 Branches 樹列的 key 與 stash 的 id 切換前後指的是同一個東西;列出的已經不在了,stash 照舊捨棄，展開覆寫只是用不上。分支篩選不在其中：它照舊以 working tree 路徑為鍵,由 `branchFilterStore` 決定。
 - **捲動等到那一段可以捲動時才恢復**:列表到了而且該段展開時。關著的段一直保留它要恢復的位置，回報時也帶著，直到使用者打開它。帶入的展開 stash,在列表列出它之後才去要檔案(每個 stash 一次)。
 - **舊頁面晚到的回報照樣收下。** 切換後才到達的 `sideViewUi` 由新頁面的 `deliver` 收到，存進同一個 view 的位置;它就是使用者在舊頁面最後留下的狀態。

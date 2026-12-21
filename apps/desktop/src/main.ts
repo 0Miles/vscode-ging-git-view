@@ -1351,9 +1351,12 @@ if (cliArgs !== null) {
             viewState: instance.pageViewState(),
             l10n: strings,
             nonce: getNonce(),
-            // The column opens as the app last left it (#459), and its views
-            // as the user left them in this Tab.
+            // The column opens as the app last left it (#459).
             sideViewLayout: host.sideViewLayout.get(),
+            // Its views open as the user last left them.
+            sideViewSections: host.sideViewLayout.getSections(),
+            // And what of them is expanded and scrolled, as the user left it
+            // in this Tab.
             sideViewUi: sideViewUis.get(view)
           }
         }),
