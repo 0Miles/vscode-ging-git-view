@@ -56,10 +56,14 @@ import {
   isSideViewStateMessage,
   SIDE_VIEW_MAX_WIDTH,
   SIDE_VIEW_MIN_WIDTH,
+  SIDE_VIEW_NAMES,
   type SideViewLayout,
+  type SideViewName,
   type SideViewRemoteAction,
   type SideViewRequest,
-  type SideViewStateMessage
+  type SideViewStateMessage,
+  type SideViewUi,
+  type SideViewUiReport
 } from "./protocol";
 import { createStashView } from "./stashView";
 import { SIDE_VIEW_ROW_HEIGHT, SIDE_VIEW_STYLES } from "./styles";
@@ -90,7 +94,12 @@ const BRANCH_ROWS_OVERSCAN = 19;
 /** How far a step of the keyboard moves the column's edge (#459). */
 const SIDE_VIEW_WIDTH_STEP = 10;
 
+/** How long a view's scroll must rest before the Tab is told where it is
+ *  (`SideViewUi`): once per scroll, not once per wheel step. */
+export const UI_SCROLL_REPORT_DELAY_MS = 150;
+
 const post: (message: SideViewRequest) => void = postToHost;
+const reportUi: (message: SideViewUiReport) => void = postToHost;
 
 /** The actions that run in the host in VS Code because they ask nothing
  *  (ADR-0009). Here they are the page's own requests to the host, with no
@@ -129,11 +138,14 @@ function setTitle(view: HTMLElement, text: string) {
 const expandedByDefault = (node: BranchTreeNode) => node.type === "group";
 
 /** Start the side views in this page, beside `graph`, laid out as `layout`
- *  says — the app's, which the host served the page with (#459). Once per
- *  page. */
+ *  says — the app's, which the host served the page with (#459) — and as
+ *  the user left them on the Tab's last page, `ui`, when the host served
+ *  that too: a Tab switched to another worktree keeps its column as it was
+ *  (ADR-0034). Once per page. */
 export function startSideViews(
   graph: GraphInPage,
-  initialLayout: SideViewLayout = DEFAULT_SIDE_VIEW_LAYOUT
+  initialLayout: SideViewLayout = DEFAULT_SIDE_VIEW_LAYOUT,
+  ui: SideViewUi | null = null
 ): void {
   let layout = initialLayout;
   const style = document.createElement("style");
@@ -143,12 +155,12 @@ export function startSideViews(
   const aside = document.createElement("aside");
   aside.id = "sideViews";
   aside.innerHTML =
-    sectionHtml("branchesView", true) +
-    sectionHtml("remotesView", false /* VS Code's too */) +
-    sectionHtml("stashView", true) +
+    sectionHtml("branchesView", ui?.open.branches ?? true) +
+    sectionHtml("remotesView", ui?.open.remotes ?? false /* VS Code's too */) +
+    sectionHtml("stashView", ui?.open.stashes ?? true) +
     // Closed until the listing says whether there is a linked worktree to go
-    // to (worktreesView.ts).
-    sectionHtml("worktreesView", false);
+    // to (worktreesView.ts), unless the user said on the Tab's last page.
+    sectionHtml("worktreesView", ui?.open.worktrees ?? false);
   // The column's edge, dragged or moved by the arrows to resize it (#459):
   // beside the column rather than in it, which clips what overflows it.
   const resizer = document.createElement("div");
@@ -168,15 +180,31 @@ export function startSideViews(
   const branchesBody = branchesView.querySelector<HTMLElement>(".sideViewBody")!;
   const remotesBody = remotesView.querySelector<HTMLElement>(".sideViewBody")!;
   const stashView = aside.querySelector<HTMLElement>("#stashView")!;
-  const stashes = createStashView(stashView, {
-    post,
-    showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
-  });
+  const stashes = createStashView(
+    stashView,
+    {
+      post,
+      showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source),
+      expandedChanged: () => uiChanged()
+    },
+    ui?.stashesExpanded
+  );
   const worktreesView = aside.querySelector<HTMLElement>("#worktreesView")!;
-  const worktrees = createWorktreesView(worktreesView, {
-    post,
-    showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
-  });
+  const worktrees = createWorktreesView(
+    worktreesView,
+    {
+      post,
+      showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
+    },
+    ui?.open.worktrees ?? null
+  );
+  const views: Record<SideViewName, HTMLElement> = {
+    branches: branchesView,
+    remotes: remotesView,
+    stashes: stashView,
+    worktrees: worktreesView
+  };
+  const bodyOf = (name: SideViewName) => views[name].querySelector<HTMLElement>(".sideViewBody")!;
 
   let state: SideViewStateMessage | null = null;
   /** The highlighted branches: the filter the host last said, or the one a
@@ -186,7 +214,7 @@ export function startSideViews(
   let filterAsked = 0;
   let pendingWrite: ReturnType<typeof setTimeout> | null = null;
   /** Overrides of `expandedByDefault`, by row key. */
-  const expanded = new Map<string, boolean>();
+  const expanded = new Map<string, boolean>(ui?.branchesExpanded);
   let branchRows: BranchRow[] = [];
   /** The row holding the tree's tab stop, by key. */
   let focusKey: string | null = null;
@@ -194,6 +222,67 @@ export function startSideViews(
   /** The words the headings were last drawn in: redrawn only when they change,
    *  so a state arriving does not take the keyboard off a heading's button. */
   let headerWords: string | null = null;
+
+  // --- How the user left the views, for the Tab to keep ------------------
+
+  /** Where each view was scrolled on the Tab's last page, until it is put
+   *  back there: once its listing has landed and it is open, since a view
+   *  with nothing in it, or closed, has nowhere to scroll to. */
+  const scrollOwed = new Map<SideViewName, number>(
+    ui === null ? [] : SIDE_VIEW_NAMES.map((name) => [name, ui.scroll[name]])
+  );
+  /** Whether `name`'s listing has landed: it has rows to scroll. */
+  const landed = (name: SideViewName): boolean => {
+    if (state === null) return false;
+    switch (name) {
+      case "branches":
+        return state.branches !== null;
+      case "remotes":
+        return state.remotes !== null;
+      case "stashes":
+        return state.stashes !== null;
+      case "worktrees":
+        return state.worktrees !== null;
+    }
+  };
+  /** Scroll each view still owed its scroll back there, where it can be. */
+  const restoreScroll = () => {
+    for (const [name, top] of scrollOwed) {
+      if (!landed(name) || !views[name].classList.contains("open")) continue;
+      scrollOwed.delete(name);
+      bodyOf(name).scrollTop = top;
+      // The Branches tree draws the rows that show there now, not later.
+      if (name === "branches") drawBranchWindow(false);
+    }
+  };
+
+  /** The views as the user has left them now. */
+  const uiNow = (): SideViewUi => ({
+    open: {
+      branches: branchesView.classList.contains("open"),
+      remotes: remotesView.classList.contains("open"),
+      stashes: stashView.classList.contains("open"),
+      worktrees: worktrees.userOpen()
+    },
+    branchesExpanded: [...expanded],
+    stashesExpanded: stashes.expandedIds(),
+    scroll: Object.fromEntries(
+      SIDE_VIEW_NAMES.map((name) => [name, scrollOwed.get(name) ?? bodyOf(name).scrollTop])
+    ) as Record<SideViewName, number>
+  });
+  let scrollReport: ReturnType<typeof setTimeout> | null = null;
+  /** Tell the Tab how the views are left now. */
+  const uiChanged = () => {
+    if (scrollReport !== null) clearTimeout(scrollReport);
+    scrollReport = null;
+    reportUi({ command: "sideViewUi", ui: uiNow() });
+  };
+  for (const name of SIDE_VIEW_NAMES) {
+    bodyOf(name).addEventListener("scroll", () => {
+      if (scrollReport !== null) clearTimeout(scrollReport);
+      scrollReport = setTimeout(uiChanged, UI_SCROLL_REPORT_DELAY_MS);
+    });
+  }
 
   // --- The column's layout (#459) ----------------------------------------
 
@@ -709,6 +798,7 @@ export function startSideViews(
         onClick: () => {
           for (const key of expanded.keys()) if (!key.startsWith("group:")) expanded.delete(key);
           renderBranches();
+          uiChanged();
         }
       },
       // VS Code's Branches title has it among its tools (`2_tools`); here it
@@ -735,6 +825,7 @@ export function startSideViews(
     if (row === undefined || row.node.type === "leaf") return;
     expanded.set(key, !isExpanded(row));
     renderBranches();
+    uiChanged();
   };
 
   const activateBranchRow = (row: HTMLElement, toggle: boolean) => {
@@ -859,6 +950,8 @@ export function startSideViews(
     view.querySelector(".sideViewTitle")!.addEventListener("click", () => {
       const open = view.classList.toggle("open");
       view.querySelector(".sideViewTitle")!.setAttribute("aria-expanded", String(open));
+      restoreScroll();
+      uiChanged();
     });
     view.querySelector(".sideViewActions")!.addEventListener("click", (e) => {
       const button =
@@ -939,6 +1032,7 @@ export function startSideViews(
       selected = new Set(state.branches?.filter ?? []);
     }
     render();
+    restoreScroll();
   });
   post({ command: "sideViewReady" });
 }

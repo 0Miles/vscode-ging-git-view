@@ -1,6 +1,6 @@
 import type { GitGraphViewState } from "@ging/shared/types";
 import type { SettingsPageState } from "@ging/webview/desktop/settings/protocol";
-import type { SideViewLayout } from "@ging/webview/desktop/sideViews/protocol";
+import type { SideViewLayout, SideViewUi } from "@ging/webview/desktop/sideViews/protocol";
 import { escapeHtml, escapeJsonForHtml } from "@ging/webview/utils/html";
 import type { LocalizedStrings } from "@ging/webview/webviewL10n";
 import { buildWebviewMarkup } from "@ging/webview/webviewMarkup";
@@ -31,6 +31,9 @@ export type PageContent =
         /** How its side views' column opens (#459): the `sideViewLayout`
          *  global; the column's defaults without one. */
         sideViewLayout?: SideViewLayout;
+        /** How the user left its side views on the Tab's last page: the
+         *  `sideViewUi` global; the views' defaults without one. */
+        sideViewUi?: SideViewUi;
       };
     }
   | { notice: Notice | null }
@@ -109,6 +112,11 @@ ${buildWebviewMarkup(graph.l10n)}
         ? ""
         : `
 <script nonce="${graph.nonce}">var sideViewLayout = ${escapeJsonForHtml(graph.sideViewLayout)};</script>`
+    }${
+      graph.sideViewUi === undefined
+        ? ""
+        : `
+<script nonce="${graph.nonce}">var sideViewUi = ${escapeJsonForHtml(graph.sideViewUi)};</script>`
     }`;
   } else if (notice !== null) {
     body = `<body class="${bodyClass} unableToLoad">

@@ -45,6 +45,16 @@ _取代 ADR-0027 #393 補記中「每個 Tab 交給圖形的 `RepoSource` 只有
 - **開啟資料夾時，顯示著它的 Tab 若是另一個存放庫的(git 現在給的鍵不同),不重用那個 Tab。** 資料夾開在它真正存放庫的 Tab(沒有就新開),原 Tab 的鍵與存放庫不變。獨立 worktree Tab 的鍵是 `standalone:<路徑>`,不是存放庫的，所以以它記下的存放庫比對：名稱相同就是同一個，不同時再問 git 那個存放庫的鍵。
 - **這是「同一個 working tree 同一時間至多由一個 Tab 顯示」的例外。** 原 Tab 仍顯示著那個資料夾(它的圖形是舊存放庫的),新 Tab 也顯示它，兩個 Tab 以同一個路徑為 `branchFilterStore` 的鍵。驗收要求原 Tab 不變，所以接受這個例外;原 Tab 下一次切換或關閉後就不再重疊。因此「另一個 Tab 已顯示它」(`switchWorktree` 回 `elsewhere`、`openStandalone` 聚焦那個 Tab)只算同一個存放庫的 Tab;另一個存放庫的 Tab 顯示著同一個資料夾，不擋新存放庫的 Tab 切回它。
 
+## 補記(2026-12-21)
+
+**切換仍然重新載入頁面，但側檢視欄回到使用者離開時的樣子。下面「為什麼未來的讀者會困惑」第二條說 Worktrees 段的開合回到預設，這一點從此不成立;圖形的捲動位置與展開的 CDV 仍然不保留。**
+
+- **量測過，重新載入不是切換慢的原因。** 首圖計時(#490)顯示，從頁面開始載入到圖形發出 `loadBranches` 約 15ms;切換的 1.0–1.5 秒幾乎都花在重新讀分支與 commit。所以沒有改成在頁面內換 repo:那樣省不到多少時間，卻要推翻本 ADR「每一處都不必學會換 repo」的理由。使用者感受到的「整個 Tab 重刷」,是側檢視欄在讀取期間空白、之後又以預設的開合出現。
+- **頁面回報、Tab 保存、下一頁帶入。** 側檢視在使用者改變狀態時，送出不屬於 `SideViewRequest` 的 `sideViewUi`([protocol.ts](../../packages/webview/src/desktop/sideViews/protocol.ts) 的 `SideViewUi`):四段各自是否展開(Worktrees 段在使用者沒動過時是 `null`,繼續依列表決定)、Branches 樹的展開覆寫(以列的 key)、展開的 stash(以 id)、各段的捲動位置。開合與展開立即送，捲動停下 150ms 後才送。[main.ts](../../apps/desktop/src/main.ts) 以 Tab 的 view 為鍵存在 `WeakMap` 裡，不經過 instance —— view 在切換前後不變,instance 則會換掉;新頁面以 `sideViewUi` 全域變數(和 `sideViewLayout` 同一種方式)取得它。只存在記憶體，不跨工作階段，與 Worktrees 段開合原本的規則一致。
+- **這些狀態在 worktree 之間共用是成立的。** 分支、remote、stash 屬於存放庫(common dir),所以 Branches 樹列的 key 與 stash 的 id 切換前後指的是同一個東西;列出的已經不在了,stash 照舊捨棄，展開覆寫只是用不上。分支篩選不在其中：它照舊以 working tree 路徑為鍵,由 `branchFilterStore` 決定。
+- **捲動等到那一段可以捲動時才恢復**:列表到了而且該段展開時。關著的段一直保留它要恢復的位置，回報時也帶著，直到使用者打開它。帶入的展開 stash,在列表列出它之後才去要檔案(每個 stash 一次)。
+- **舊頁面晚到的回報照樣收下。** 切換後才到達的 `sideViewUi` 由新頁面的 `deliver` 收到，存進同一個 view 的位置;它就是使用者在舊頁面最後留下的狀態。
+
 ## 為什麼未來的讀者會困惑
 
 - **ADR-0027 的 #393 補記說每個 Tab 的 `RepoSource` 只含自己，這裡卻含整個存放庫的 worktree。** 那條的目的是不讓圖形切到別的 Tab 可能開著的 repo;同一個存放庫的 worktree 不會開在別的 Tab(存放庫至多一個 Tab),而且切換不經過圖形自己的流程，而是整個 instance 換掉，所以那條要防的事不會發生。那條補記裡「為什麼不把 `selectRepo` 轉給分頁」的理由 —— 要替圖形補一條把它拉回原 repo 的撤銷路徑 —— 在這裡也不成立：切換之後頁面整個以新的 worktree 重新載入，沒有東西要拉回。

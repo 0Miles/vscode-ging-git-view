@@ -59,6 +59,28 @@ export type SideViewLayout = { width: number; shown: boolean };
 
 export const DEFAULT_SIDE_VIEW_LAYOUT: SideViewLayout = { width: SIDE_VIEW_WIDTH, shown: true };
 
+/** The side views, by name, in the column's order. */
+export const SIDE_VIEW_NAMES = ["branches", "remotes", "stashes", "worktrees"] as const;
+export type SideViewName = (typeof SIDE_VIEW_NAMES)[number];
+
+/** How the user left the side views on a Tab's page: which are open, what of
+ *  their trees is expanded, how far each is scrolled. The Tab keeps it and
+ *  serves the next page it loads with it — the next worktree's, when it
+ *  switches (ADR-0034) — so the column comes back as it was rather than at
+ *  its defaults. Not kept across sessions. */
+export type SideViewUi = {
+  /** Which views are open. The Worktrees view's is null until the user opens
+   *  or closes it: until then it follows the listing (worktreesView.ts). */
+  open: Record<Exclude<SideViewName, "worktrees">, boolean> & { worktrees: boolean | null };
+  /** The Branches tree's groups and folders the user opened or closed, by row
+   *  key: overrides of whether each starts expanded. */
+  branchesExpanded: [key: string, open: boolean][];
+  /** The stashes shown expanded, by id. */
+  stashesExpanded: string[];
+  /** How far each view's tree is scrolled, in pixels. */
+  scroll: Record<SideViewName, number>;
+};
+
 /** One configured remote, as the Remotes view lists it. */
 export type SideViewRemote = { name: string; fetchUrl: string; pushUrl: string };
 
@@ -321,12 +343,54 @@ export type SideViewRequest =
    *  `seq` counts the page's resizes, from 1 at each load. */
   | { command: "sideViewResize"; width: number; seq: number };
 
+/** Page → Tab: the side views as the user left them now (`SideViewUi`),
+ *  posted whenever that changes. Not a `SideViewRequest`: the Tab keeps it,
+ *  across the instances it shows, and no instance hears it. */
+export type SideViewUiReport = { command: "sideViewUi"; ui: SideViewUi };
+
 /** Checked by the compiler (ADR-0031). */
 export const SIDE_VIEW_COMMANDS_STAY_APART: NoCommandShared<
   SideViewMessage["command"],
   ResponseMessage["command"]
 > &
-  NoCommandShared<SideViewRequest["command"], RequestMessage["command"]> = true;
+  NoCommandShared<SideViewRequest["command"], RequestMessage["command"]> &
+  NoCommandShared<SideViewUiReport["command"], RequestMessage["command"]> &
+  NoCommandShared<SideViewUiReport["command"], SideViewRequest["command"]> = true;
+
+/** A scroll offset as a page may state one. */
+const isScroll = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+/** Whether `value` is the side views' UI state (`SideViewUi`): what a page
+ *  reports, and what the host serves the next page with. Every field is
+ *  checked, a page not being taken at its word. */
+export function isSideViewUi(value: unknown): value is SideViewUi {
+  if (!isRecord(value)) return false;
+  const { open, branchesExpanded, stashesExpanded, scroll } = value;
+  return (
+    isRecord(open) &&
+    typeof open.branches === "boolean" &&
+    typeof open.remotes === "boolean" &&
+    typeof open.stashes === "boolean" &&
+    (open.worktrees === null || typeof open.worktrees === "boolean") &&
+    Array.isArray(branchesExpanded) &&
+    branchesExpanded.every(
+      (entry: unknown) =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === "string" &&
+        typeof entry[1] === "boolean"
+    ) &&
+    isStringArray(stashesExpanded) &&
+    isRecord(scroll) &&
+    SIDE_VIEW_NAMES.every((name) => isScroll(scroll[name]))
+  );
+}
+
+/** Whether `data`, posted by a Tab's page, is its side views' UI state. */
+export function isSideViewUiReport(data: unknown): data is SideViewUiReport {
+  return isRecord(data) && data.command === "sideViewUi" && isSideViewUi(data.ui);
+}
 
 /** Whether `data`, heard on the page's `message` channel, is the side views'. */
 export function isSideViewStateMessage(data: unknown): data is SideViewStateMessage {

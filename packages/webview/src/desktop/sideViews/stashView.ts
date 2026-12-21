@@ -77,6 +77,8 @@ export type StashView = {
   update(state: SideViewStateMessage): void;
   /** The files of a stash the view asked for. */
   receiveFiles(message: SideViewStashFilesMessage): void;
+  /** The stashes shown expanded, by id, for the Tab to keep (`SideViewUi`). */
+  expandedIds(): string[];
 };
 
 /** Draw the Stash view in `view`, its section of the side views' column. */
@@ -85,12 +87,17 @@ export function createStashView(
   deps: {
     post(message: SideViewRequest): void;
     showContextMenu: GraphInPage["showContextMenu"];
-  }
+    /** A stash was expanded or collapsed by the user. */
+    expandedChanged(): void;
+  },
+  /** The stashes the Tab's last page showed expanded, by id (`SideViewUi`):
+   *  expanded here too, their files asked for once the listing has them. */
+  initiallyExpanded: readonly string[] = []
 ): StashView {
   const body = view.querySelector<HTMLElement>(".sideViewBody")!;
   let state: SideViewStateMessage | null = null;
   /** The stashes shown expanded, by id. */
-  const expanded = new Set<string>();
+  const expanded = new Set<string>(initiallyExpanded);
   /** Each expanded stash's files: asked for and not yet here (`undefined`
    *  in the map), here, or unreadable (`null`). A stash never changes under
    *  its SHA, so they are kept while it is listed. */
@@ -149,18 +156,25 @@ export function createStashView(
     redrawTree(body, html.join(""), focusKey);
   };
 
-  const toggle = (id: string) => {
-    if (expanded.delete(id)) {
-      render();
-      return;
-    }
-    expanded.add(id);
-    // Asked once per stash; one that could not be read is asked again.
+  /** Ask for the files of the stash `id`: once per stash, and again for one
+   *  that could not be read. */
+  const askFiles = (id: string) => {
     if (!files.has(id) || files.get(id) === null) {
       files.set(id, undefined);
       deps.post({ command: "sideViewStashFiles", id });
     }
+  };
+
+  const toggle = (id: string) => {
+    if (expanded.delete(id)) {
+      render();
+      deps.expandedChanged();
+      return;
+    }
+    expanded.add(id);
+    askFiles(id);
     render();
+    deps.expandedChanged();
   };
 
   const openMenu = (e: Event, row: HTMLElement) => {
@@ -257,12 +271,17 @@ export function createStashView(
       // Deleting what was already visited is safe while iterating a Set or Map.
       for (const id of expanded) if (!listed.has(id)) expanded.delete(id);
       for (const id of files.keys()) if (!listed.has(id)) files.delete(id);
+      // One the Tab's last page left expanded, listed now: its files, as a
+      // click would have asked (a stash's files are the same in every
+      // worktree, the stashes being the repository's).
+      if (next.stashes !== null) for (const id of expanded) if (!files.has(id)) askFiles(id);
       render();
     },
     receiveFiles(message) {
       if (state === null || message.repo !== state.repo || !files.has(message.id)) return;
       files.set(message.id, message.files);
       render();
-    }
+    },
+    expandedIds: () => [...expanded]
   };
 }
