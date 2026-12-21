@@ -2,7 +2,8 @@ import type { GitGraphViewState } from "@ging/shared/types";
 import type { SettingsPageState } from "@ging/webview/desktop/settings/protocol";
 import type {
   SideViewLayout,
-  SideViewSectionsOpen
+  SideViewSectionsOpen,
+  SideViewUi
 } from "@ging/webview/desktop/sideViews/protocol";
 import { escapeHtml, escapeJsonForHtml } from "@ging/webview/utils/html";
 import type { LocalizedStrings } from "@ging/webview/webviewL10n";
@@ -37,6 +38,10 @@ export type PageContent =
         /** Which of its side views open (the `sideViewSections` global): as
          *  each view opens by default without one. */
         sideViewSections?: SideViewSectionsOpen;
+        /** What of its side views the user expanded and how far each was
+         *  scrolled, on the Tab's last page: the `sideViewUi` global; the
+         *  views' defaults without one. */
+        sideViewUi?: SideViewUi;
       };
     }
   | { notice: Notice | null }
@@ -120,6 +125,11 @@ ${buildWebviewMarkup(graph.l10n)}
         ? ""
         : `
 <script nonce="${graph.nonce}">var sideViewSections = ${escapeJsonForHtml(graph.sideViewSections)};</script>`
+    }${
+      graph.sideViewUi === undefined
+        ? ""
+        : `
+<script nonce="${graph.nonce}">var sideViewUi = ${escapeJsonForHtml(graph.sideViewUi)};</script>`
     }`;
   } else if (notice !== null) {
     body = `<body class="${bodyClass} unableToLoad">

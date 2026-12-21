@@ -105,6 +105,39 @@ describe("buildDesktopPage for a repository", () => {
     expect([...doc.scripts].at(-1)?.getAttribute("src")).toBe("web.js");
   });
 
+  it("hands the bundle the side views as the Tab's last page left them, when it has them, in a script its nonce allows", () => {
+    const sideViewUi = {
+      open: { branches: true, remotes: true, stashes: false, worktrees: null },
+      branchesExpanded: [["local:folder:</script><b>", true]] as [string, boolean][],
+      stashesExpanded: ["abc"],
+      scroll: { branches: 120, remotes: 0, stashes: 0, worktrees: 0 }
+    };
+    const doc = parse(
+      buildDesktopPage(themeFor("dark", "win32"), {
+        graph: {
+          viewState,
+          l10n: strings,
+          nonce: "n0nce",
+          sideViewLayout: { width: 333, shown: true },
+          sideViewUi
+        }
+      })
+    );
+    const inline = [...doc.scripts].filter((s) => !s.hasAttribute("src"));
+    expect(inline.map((s) => s.getAttribute("nonce"))).toEqual([
+      "n0nce",
+      "n0nce",
+      "n0nce",
+      "n0nce"
+    ]);
+    const globals: Record<string, unknown> = {};
+    for (const script of inline)
+      new Function("window", script.text.replace(/^var /, "window."))(globals);
+    // A folder named after a closing tag stays in the script it sits in.
+    expect(globals.sideViewUi).toEqual(sideViewUi);
+    expect([...doc.scripts].at(-1)?.getAttribute("src")).toBe("web.js");
+  });
+
   it("lets the diff viewer load the editor's worker and font from the app, and nothing else (#404)", () => {
     const csp = graphPage()
       .querySelector('meta[http-equiv="Content-Security-Policy"]')!
