@@ -59,6 +59,17 @@ export type SideViewLayout = { width: number; shown: boolean };
 
 export const DEFAULT_SIDE_VIEW_LAYOUT: SideViewLayout = { width: SIDE_VIEW_WIDTH, shown: true };
 
+/** The column's views, top to bottom. */
+export const SIDE_VIEW_SECTIONS = ["branches", "remotes", "stashes", "worktrees"] as const;
+export type SideViewSection = (typeof SIDE_VIEW_SECTIONS)[number];
+
+/** Which views the user last left open or closed: the app's, as the layout
+ *  is, so a new Tab and the next launch open them so. A view not in it opens
+ *  as it does until the user says otherwise — Branches and Stash open,
+ *  Remotes closed, Worktrees as its listing says (worktreesView.ts). Not sent
+ *  to a page already open: each page keeps the views as its user left them. */
+export type SideViewSectionsOpen = Partial<Record<SideViewSection, boolean>>;
+
 /** One configured remote, as the Remotes view lists it. */
 export type SideViewRemote = { name: string; fetchUrl: string; pushUrl: string };
 
@@ -319,7 +330,9 @@ export type SideViewRequest =
   | { command: "sideViewSwitchToHoldingWorktree"; path: string }
   /** The user left the column `width` wide (#459): the app's, from now on.
    *  `seq` counts the page's resizes, from 1 at each load. */
-  | { command: "sideViewResize"; width: number; seq: number };
+  | { command: "sideViewResize"; width: number; seq: number }
+  /** The user opened or closed `section`: the app's, from now on. */
+  | { command: "sideViewSectionOpen"; section: SideViewSection; open: boolean };
 
 /** Checked by the compiler (ADR-0031). */
 export const SIDE_VIEW_COMMANDS_STAY_APART: NoCommandShared<
@@ -348,6 +361,23 @@ export function isSideViewLayout(value: unknown): value is SideViewLayout {
     Number.isFinite(value.width) &&
     typeof value.shown === "boolean"
   );
+}
+
+/** Whether `value` names one of the column's views. */
+export const isSideViewSection = (value: unknown): value is SideViewSection =>
+  typeof value === "string" && (SIDE_VIEW_SECTIONS as readonly string[]).includes(value);
+
+/** `value` as the views' open state, keeping only what names a view and says
+ *  open or closed: a later version's, or a hand-edited file's, is read as far
+ *  as this one understands it. */
+export function sideViewSectionsOpenOf(value: unknown): SideViewSectionsOpen {
+  const sections: SideViewSectionsOpen = {};
+  if (!isRecord(value)) return sections;
+  for (const section of SIDE_VIEW_SECTIONS) {
+    const open = value[section];
+    if (typeof open === "boolean") sections[section] = open;
+  }
+  return sections;
 }
 
 /** Whether `data`, heard on the page's `message` channel, is the column's
@@ -414,6 +444,8 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
         typeof data.seq === "number" &&
         Number.isFinite(data.seq)
       );
+    case "sideViewSectionOpen":
+      return isSideViewSection(data.section) && typeof data.open === "boolean";
     case "sideViewToggle":
       return typeof data.field === "string" && TOGGLE_FIELDS.includes(data.field);
     case "sideViewSetFilter":
