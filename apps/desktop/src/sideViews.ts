@@ -107,8 +107,9 @@ export type SideViewsDeps = {
   /** The instance's View Reflog, the application menu's own (#459). */
   viewReflog(): PromiseLike<void>;
   /** The column's layout, the app's (sideViewLayout.ts): each Tab's page is
-   *  told it, and tells it the width the user dragged to (#459). */
-  layout: Pick<SideViewLayoutStore, "get" | "setWidth" | "onDidChange">;
+   *  told it, and tells it the width the user dragged to (#459) and the
+   *  views the user opened or closed. */
+  layout: Pick<SideViewLayoutStore, "get" | "setWidth" | "setSectionOpen" | "onDidChange">;
   /** Tell the graph whether the repo's remote branches are shown now: it
    *  decides which refs its `git log` walks. */
   setShowRemoteBranches(value: boolean): void;
@@ -325,6 +326,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       showAll: t("desktop.sideView.showAll"),
       refresh: t("desktop.sideView.refresh"),
       showRemoteBranches: t("desktop.sideView.showRemoteBranches"),
+      hideRemoteBranches: t("desktop.sideView.hideRemoteBranches"),
       showInactive: t("desktop.sideView.showInactive"),
       showMerged: t("desktop.sideView.showMerged"),
       collapseAll: t("desktop.sideView.collapseAll"),
@@ -982,6 +984,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       case "sideViewResize":
         resizeSeq = Math.max(resizeSeq, message.seq);
         deps.layout.setWidth(message.width);
+        break;
+      case "sideViewSectionOpen":
+        deps.layout.setSectionOpen(message.section, message.open);
         break;
       case "sideViewRemote": {
         const target = listed(message.name);

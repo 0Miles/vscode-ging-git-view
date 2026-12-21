@@ -46,6 +46,7 @@ const STRINGS = Object.fromEntries(
     "showAll",
     "refresh",
     "showRemoteBranches",
+    "hideRemoteBranches",
     "showInactive",
     "showMerged",
     "collapseAll",
@@ -200,6 +201,12 @@ const row = (ref: string) => {
 const branchesAction = (action: string) =>
   document.querySelector<HTMLElement>(`#branchesView .sideViewActions [data-action="${action}"]`);
 
+/** The actions of the buttons on the heading of the view `view`, in order. */
+const headingActions = (view: string) =>
+  Array.from(document.querySelectorAll<HTMLElement>(`#${view} .sideViewActions button`)).map(
+    (b) => b.dataset.action
+  );
+
 /** The first item of the menu up now. */
 /** The open context menu's items. */
 const menuItems = () => document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem");
@@ -210,6 +217,9 @@ const menuItem = (label: string) =>
   Array.from(document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem")).find(
     (li) => (li.textContent ?? "").trim() === label
   )!;
+
+/** The heading button of the view whose section is `id`. */
+const title = (id: string) => document.querySelector<HTMLElement>(`#${id} .sideViewTitle`)!;
 
 /** The Worktrees view's section (#506). */
 const worktreesSection = () => document.getElementById("worktreesView")!;
@@ -335,6 +345,23 @@ describe("the desktop side views", () => {
     expect(document.getElementById("sideViews")).not.toBeNull();
     expect(document.body.classList.contains("gingSideViews")).toBe(true);
     expect(document.body.firstElementChild?.id).toBe("sideViews");
+  });
+
+  it("tells the host each view the user opens or closes, for a Tab opened later", () => {
+    clickElem(title("remotesView"));
+    clickElem(title("stashView"));
+    clickElem(title("stashView"));
+    clickElem(title("branchesView"));
+    clickElem(title("branchesView"));
+    expect(sideViewPosts()).toEqual([
+      { command: "sideViewSectionOpen", section: "remotes", open: true },
+      { command: "sideViewSectionOpen", section: "stashes", open: false },
+      { command: "sideViewSectionOpen", section: "stashes", open: true },
+      { command: "sideViewSectionOpen", section: "branches", open: false },
+      { command: "sideViewSectionOpen", section: "branches", open: true }
+    ]);
+    // Left as the other tests find it.
+    clickElem(title("remotesView"));
   });
 
   it("draws the tree as VS Code's does: the groups open, the folders closed", () => {
@@ -1219,11 +1246,7 @@ describe("the desktop side views", () => {
 
   // --- Search Branch and View Reflog (#459) ---------------------------------
 
-  it("offers Search Branch first on the Branches heading, named, and asks the host for it", () => {
-    const actions = Array.from(
-      document.querySelectorAll<HTMLElement>("#branchesView .sideViewActions button")
-    ).map((b) => b.dataset.action);
-    expect(actions).toEqual(["search", "showAll", "refresh", "more"]);
+  it("offers Search Branch on the Branches heading, named, and asks the host for it", () => {
     const search = branchesAction("search")!;
     expect(search.title).toBe("<search>");
     expect(search.getAttribute("aria-label")).toBe("<search>");
@@ -1250,24 +1273,80 @@ describe("the desktop side views", () => {
     ]);
   });
 
-  it("offers View Reflog in the Branches view's More Actions, before Clean Up and with it, and asks the host to run it", () => {
+  it("offers View Reflog in the Branches view's More Actions, after Clean Up as VS Code does, and asks the host to run it", () => {
     clickElem(branchesAction("more")!);
     expect(contextMenuEntries()).toEqual([
-      "<showRemoteBranches>",
       "<showInactive>",
       "<showMerged>",
       "",
-      "<collapseAll>",
-      "<viewReflog>",
-      "<cleanup>"
+      "<cleanup>",
+      "<viewReflog>"
     ]);
     clickItem("<viewReflog>");
     expect(sideViewPosts()).toEqual([{ command: "sideViewViewReflog" }]);
 
-    // The Remotes view's is as it was.
+    // The Remotes view's holds what VS Code's title has no button for.
     hideMenu();
     clickElem(document.querySelector('#remotesView .sideViewActions [data-action="more"]')!);
-    expect(contextMenuEntries()).toEqual(["<addRemote>", "", "<managePullRequestProviders>"]);
+    expect(contextMenuEntries()).toEqual(["<managePullRequestProviders>"]);
+  });
+
+  // --- The headings' actions, as VS Code's view titles have them -------------
+
+  it("lays out the Branches and Remotes headings' buttons in VS Code's order", () => {
+    expect(headingActions("branchesView")).toEqual([
+      "showAll",
+      "refresh",
+      "toggleRemoteBranches",
+      "collapseAll",
+      "search",
+      "more"
+    ]);
+    expect(headingActions("remotesView")).toEqual(["addRemote", "refresh", "more"]);
+    // More Actions is the ellipsis, not a chevron.
+    expect(branchesAction("more")!.innerHTML).toBe(drawnAs(svgIcons.ellipsis));
+  });
+
+  it("draws the remote-branches toggle as its state is, named for what a click does, and asks the host to flip it", () => {
+    // The state shows remote branches: the cloud, and Hide.
+    const shown = branchesAction("toggleRemoteBranches")!;
+    expect(shown.innerHTML).toBe(drawnAs(svgIcons.cloud));
+    expect(shown.title).toBe("<hideRemoteBranches>");
+    expect(shown.getAttribute("aria-label")).toBe("<hideRemoteBranches>");
+
+    clickElem(shown);
+    expect(sideViewPosts()).toEqual([{ command: "sideViewToggle", field: "showRemoteBranches" }]);
+
+    // The host's answer: hidden — the slashed cloud, and Show.
+    const base = state();
+    hear({
+      ...base,
+      branches: {
+        ...base.branches!,
+        toggles: { ...base.branches!.toggles, showRemoteBranches: false }
+      }
+    });
+    const hidden = branchesAction("toggleRemoteBranches")!;
+    expect(hidden.innerHTML).toBe(drawnAs(svgIcons.cloudSlash));
+    expect(hidden.title).toBe("<showRemoteBranches>");
+  });
+
+  it("keeps the keyboard on the remote-branches toggle when it is redrawn", () => {
+    branchesAction("toggleRemoteBranches")!.focus();
+    const base = state();
+    hear({
+      ...base,
+      branches: {
+        ...base.branches!,
+        toggles: { ...base.branches!.toggles, showRemoteBranches: false }
+      }
+    });
+    expect(document.activeElement).toBe(branchesAction("toggleRemoteBranches"));
+  });
+
+  it("asks the host to add a remote from the Remotes heading's button", () => {
+    clickElem(document.querySelector('#remotesView .sideViewActions [data-action="addRemote"]')!);
+    expect(sideViewPosts()).toEqual([{ command: "sideViewAddRemote" }]);
   });
 
   // --- The column's layout (#459) ------------------------------------------

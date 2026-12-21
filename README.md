@@ -129,7 +129,51 @@ same command, with that host already filled in.
 
 ## Installation
 
+### VS Code extension
+
 - [GitHub Releases](https://github.com/0Miles/vscode-ging-git-view/releases) (`.vsix` manual install)
+
+### Desktop app
+
+Download the installer for your platform from the
+[latest release](https://github.com/0Miles/vscode-ging-git-view/releases/latest).
+
+| Platform              | File                           | Updates                                      |
+| --------------------- | ------------------------------ | -------------------------------------------- |
+| Windows (x64)         | `GING-Setup-<version>-x64.exe` | Updates itself                               |
+| macOS (Apple silicon) | `GING-<version>-arm64.dmg`     | Tells you of a new version; you download it  |
+| macOS (Intel)         | `GING-<version>-x64.dmg`       | Tells you of a new version; you download it  |
+| Linux (x64)           | `GING-<version>.AppImage`      | Updates itself                               |
+| Linux (x64, Debian)   | `ging_<version>_amd64.deb`     | Download new versions from the releases page |
+
+The installers are not signed, so the first launch needs one extra step:
+
+- **macOS.** Open the DMG and drag GING to Applications. The first time you open it, macOS says it
+  cannot verify GING and does not open it: choose **Done** (not Move to Trash), then go to
+  **System Settings › Privacy & Security**, find "GING.app was blocked" near the bottom and choose
+  **Open Anyway**. Do this again after installing each new version.
+
+  If you would rather skip that step, you can clear the download's quarantine flag yourself in
+  Terminal. This tells macOS not to check this copy of GING, so only do it for a DMG you downloaded
+  from the releases page above:
+
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/GING.app
+  ```
+
+- **Windows.** If SmartScreen says "Windows protected your PC", choose **More info › Run anyway**.
+- **Linux.** Make the AppImage executable (`chmod +x GING-<version>.AppImage`) before running it.
+  Install the `.deb` with `sudo apt install ./ging_<version>_amd64.deb`.
+
+**Help › Check for Updates...** (on macOS, **GING › Check for Updates...**) looks for a new version
+now.
+
+#### The `ging` command
+
+`ging [path]` opens the repository at `path`, or the one the terminal is in, in GING. The Windows
+installer and the `.deb` put it on your `PATH`; on macOS, choose **GING › Install 'ging' Command in
+PATH**, which links it at `/usr/local/bin/ging` (asking for an administrator's password where that
+folder is not yours to write to).
 
 ## Fork lineage and attribution
 
