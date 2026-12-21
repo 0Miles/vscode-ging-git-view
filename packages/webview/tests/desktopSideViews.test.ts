@@ -296,11 +296,13 @@ describe("the desktop side views", () => {
   let FILTER_WRITE_DELAY_MS: number;
   /** What the page posted at start, before any test cleared the log. */
   let atStart: string[];
-  /** What the page posted that is the side views', not the graph's. */
+  /** What the page posted that is the side views', not the graph's: their
+   *  requests, not the report of how the user left them, which the Tab keeps
+   *  (desktopSideViewUi.test.ts). */
   const sideViewPosts = () =>
     mock.sentMessages
       .map((m) => m as unknown as { command: string })
-      .filter((m) => m.command.startsWith("sideView"));
+      .filter((m) => m.command.startsWith("sideView") && m.command !== "sideViewUi");
   /** The graph's refresh (its loadBranches) went out before the switch to the
    *  worktree holding the branch was asked for, and none after it (#655). */
   const expectRefreshedBeforeSwitch = () => {

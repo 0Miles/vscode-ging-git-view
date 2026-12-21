@@ -49,8 +49,10 @@ import { startSettingsPage } from "./settings/settingsPage";
 import {
   isSideViewLayout,
   isSideViewStateMessage,
+  isSideViewUi,
   type SideViewLayout,
   type SideViewSectionsOpen,
+  type SideViewUi,
   sideViewSectionsOpenOf
 } from "./sideViews/protocol";
 import { startSideViews } from "./sideViews/sideViews";
@@ -147,6 +149,15 @@ function servedSideViewSections(): SideViewSectionsOpen {
   return sideViewSectionsOpenOf((globalThis as { sideViewSections?: unknown }).sideViewSections);
 }
 
+/** What of the side views the user expanded and how far each was scrolled on
+ *  the Tab's last page, as the host served the page with it: the `sideViewUi`
+ *  global, so a Tab switched to another worktree keeps its trees as they were
+ *  (ADR-0034); null on a Tab's first page, which opens at the defaults. */
+function servedSideViewUi(): SideViewUi | null {
+  const served = (globalThis as { sideViewUi?: unknown }).sideViewUi;
+  return isSideViewUi(served) ? served : null;
+}
+
 /** The graph's worktree items (#513), added to its branch and commit menus as
  *  it starts (ADR-0035), and the conflict banner's files' menu (#411), their
  *  words from the side views' state as it comes: this listener drops
@@ -188,7 +199,7 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
         // When it draws its first commit row, for the host's log (#490).
         reportFirstCommitRow(document, postToHost);
         // The side views sit beside the graph, in this page (#399).
-        startSideViews(graph, servedSideViewLayout(), servedSideViewSections());
+        startSideViews(graph, servedSideViewLayout(), servedSideViewSections(), servedSideViewUi());
         // A graph page is one with a host instance behind it, and the instance
         // is what asks (#390). The settings page has none, so asks nothing.
         listenForHostPrompts();

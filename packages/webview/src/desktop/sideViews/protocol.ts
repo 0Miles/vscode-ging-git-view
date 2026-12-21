@@ -70,6 +70,22 @@ export type SideViewSection = (typeof SIDE_VIEW_SECTIONS)[number];
  *  to a page already open: each page keeps the views as its user left them. */
 export type SideViewSectionsOpen = Partial<Record<SideViewSection, boolean>>;
 
+/** What of the side views the user expanded on a Tab's page, and how far each
+ *  is scrolled. The Tab keeps it and serves the next page it loads with it —
+ *  the next worktree's, when it switches (ADR-0034) — so the trees come back
+ *  as they were rather than at their defaults. Which views are open is not
+ *  in it: that is the app's (`SideViewSectionsOpen`). Not kept across
+ *  sessions. */
+export type SideViewUi = {
+  /** The Branches tree's groups and folders the user opened or closed, by row
+   *  key: overrides of whether each starts expanded. */
+  branchesExpanded: [key: string, open: boolean][];
+  /** The stashes shown expanded, by id. */
+  stashesExpanded: string[];
+  /** How far each view's tree is scrolled, in pixels. */
+  scroll: Record<SideViewSection, number>;
+};
+
 /** One configured remote, as the Remotes view lists it. */
 export type SideViewRemote = { name: string; fetchUrl: string; pushUrl: string };
 
@@ -335,12 +351,49 @@ export type SideViewRequest =
   /** The user opened or closed `section`: the app's, from now on. */
   | { command: "sideViewSectionOpen"; section: SideViewSection; open: boolean };
 
+/** Page → Tab: the side views as the user left them now (`SideViewUi`),
+ *  posted whenever that changes. Not a `SideViewRequest`: the Tab keeps it,
+ *  across the instances it shows, and no instance hears it. */
+export type SideViewUiReport = { command: "sideViewUi"; ui: SideViewUi };
+
 /** Checked by the compiler (ADR-0031). */
 export const SIDE_VIEW_COMMANDS_STAY_APART: NoCommandShared<
   SideViewMessage["command"],
   ResponseMessage["command"]
 > &
-  NoCommandShared<SideViewRequest["command"], RequestMessage["command"]> = true;
+  NoCommandShared<SideViewRequest["command"], RequestMessage["command"]> &
+  NoCommandShared<SideViewUiReport["command"], RequestMessage["command"]> &
+  NoCommandShared<SideViewUiReport["command"], SideViewRequest["command"]> = true;
+
+/** A scroll offset as a page may state one. */
+const isScroll = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+/** Whether `value` is the side views' UI state (`SideViewUi`): what a page
+ *  reports, and what the host serves the next page with. Every field is
+ *  checked, a page not being taken at its word. */
+export function isSideViewUi(value: unknown): value is SideViewUi {
+  if (!isRecord(value)) return false;
+  const { branchesExpanded, stashesExpanded, scroll } = value;
+  return (
+    Array.isArray(branchesExpanded) &&
+    branchesExpanded.every(
+      (entry: unknown) =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === "string" &&
+        typeof entry[1] === "boolean"
+    ) &&
+    isStringArray(stashesExpanded) &&
+    isRecord(scroll) &&
+    SIDE_VIEW_SECTIONS.every((name) => isScroll(scroll[name]))
+  );
+}
+
+/** Whether `data`, posted by a Tab's page, is its side views' UI state. */
+export function isSideViewUiReport(data: unknown): data is SideViewUiReport {
+  return isRecord(data) && data.command === "sideViewUi" && isSideViewUi(data.ui);
+}
 
 /** Whether `data`, heard on the page's `message` channel, is the side views'. */
 export function isSideViewStateMessage(data: unknown): data is SideViewStateMessage {
