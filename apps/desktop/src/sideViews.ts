@@ -325,6 +325,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       showAll: t("desktop.sideView.showAll"),
       refresh: t("desktop.sideView.refresh"),
       showRemoteBranches: t("desktop.sideView.showRemoteBranches"),
+      hideRemoteBranches: t("desktop.sideView.hideRemoteBranches"),
       showInactive: t("desktop.sideView.showInactive"),
       showMerged: t("desktop.sideView.showMerged"),
       collapseAll: t("desktop.sideView.collapseAll"),

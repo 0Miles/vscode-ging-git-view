@@ -195,6 +195,15 @@ describe("the side views as the Tab's last page left them", () => {
       ]);
     });
 
+    it("when Collapse All closes the Branches tree's folders, the groups as they were", () => {
+      clickElem(
+        document.querySelector<HTMLElement>(
+          '#branchesView .sideViewActions [data-action="collapseAll"]'
+        )!
+      );
+      expect(lastUi()?.branchesExpanded).toEqual([["group:remote", true]]);
+    });
+
     it("when a stash is expanded or collapsed", () => {
       clickElem(document.querySelector<HTMLElement>('#stashView [data-stash="aaa111"]')!);
       expect(lastUi()?.stashesExpanded).toEqual(["bbb222", "aaa111"]);

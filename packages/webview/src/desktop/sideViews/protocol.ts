@@ -157,6 +157,7 @@ export type SideViewStrings = {
   showAll: string;
   refresh: string;
   showRemoteBranches: string;
+  hideRemoteBranches: string;
   showInactive: string;
   showMerged: string;
   collapseAll: string;

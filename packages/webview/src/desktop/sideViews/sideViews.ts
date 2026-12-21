@@ -593,30 +593,54 @@ export function startSideViews(
 
   const renderHeaders = () => {
     const strings = state?.strings;
-    if (strings === undefined || JSON.stringify(strings) === headerWords) return;
-    headerWords = JSON.stringify(strings);
+    // The remote-branches toggle's icon and words follow its state, so a
+    // change of it redraws the headers as a change of words does.
+    const showingRemote = state?.branches?.toggles.showRemoteBranches ?? false;
+    const words = JSON.stringify([strings, showingRemote]);
+    if (strings === undefined || words === headerWords) return;
+    headerWords = words;
     setTitle(branchesView, strings.branches);
     setTitle(remotesView, strings.remotes);
     setTitle(stashView, strings.stashes);
     setTitle(worktreesView, strings.worktrees);
     const actions = (view: HTMLElement, buttons: [string, string, string][]) => {
-      view.querySelector<HTMLElement>(".sideViewActions")!.innerHTML = buttons
+      const bar = view.querySelector<HTMLElement>(".sideViewActions")!;
+      // A button redrawn under the keyboard (the remote-branches toggle,
+      // pressed) keeps it: the same action's button takes it back.
+      const focused =
+        document.activeElement instanceof HTMLElement && bar.contains(document.activeElement)
+          ? document.activeElement.dataset.action
+          : undefined;
+      bar.innerHTML = buttons
         .map(
           ([action, icon, label]) =>
             `<button type="button" data-action="${action}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${icon}</button>`
         )
         .join("");
+      if (focused !== undefined) {
+        bar.querySelector<HTMLElement>(`button[data-action="${focused}"]`)?.focus();
+      }
     };
     resizer.setAttribute("aria-label", strings.resize);
+    // VS Code's view titles, in their order (apps/vscode/package.json's
+    // `view/title`): what VS Code puts under `navigation` is a button here,
+    // the rest is More Actions'. The remote-branches toggle shows, as VS
+    // Code's does, the cloud while remote branches show and the slashed
+    // cloud while they are hidden, and is named for what a click does.
     actions(branchesView, [
-      ["search", svgIcons.search, strings.search],
-      ["showAll", svgIcons.filter, strings.showAll],
+      ["showAll", svgIcons.checklist, strings.showAll],
       ["refresh", svgIcons.refresh, strings.refresh],
-      ["more", svgIcons.chevronDown, strings.more]
+      showingRemote
+        ? ["toggleRemoteBranches", svgIcons.cloud, strings.hideRemoteBranches]
+        : ["toggleRemoteBranches", svgIcons.cloudSlash, strings.showRemoteBranches],
+      ["collapseAll", svgIcons.collapseAll, strings.collapseAll],
+      ["search", svgIcons.search, strings.search],
+      ["more", svgIcons.ellipsis, strings.more]
     ]);
     actions(remotesView, [
+      ["addRemote", svgIcons.add, strings.addRemote],
       ["refresh", svgIcons.refresh, strings.refresh],
-      ["more", svgIcons.chevronDown, strings.more]
+      ["more", svgIcons.ellipsis, strings.more]
     ]);
     actions(stashView, [["refresh", svgIcons.refresh, strings.refresh]]);
     actions(worktreesView, [
@@ -766,15 +790,18 @@ export function startSideViews(
     ];
   };
 
+  /** Every folder of the Branches tree closed; the Remote / Local groups stay
+   *  as they are. */
+  const collapseAll = () => {
+    for (const key of expanded.keys()) if (!key.startsWith("group:")) expanded.delete(key);
+    renderBranches();
+    uiChanged();
+  };
+
   const moreMenu = (view: "branches" | "remotes"): ContextMenuElement[] => {
     const strings = state!.strings;
     if (view === "remotes") {
       return [
-        {
-          title: escapeHtml(strings.addRemote),
-          onClick: () => post({ command: "sideViewAddRemote" })
-        },
-        null,
         {
           title: escapeHtml(strings.managePullRequestProviders),
           icon: "gitPullRequest",
@@ -788,32 +815,23 @@ export function startSideViews(
       checked: toggles?.[field] ?? false,
       onClick: () => post({ command: "sideViewToggle", field })
     });
+    // VS Code's `1_visibility` group, then its `2_tools`, in its order.
     return [
-      toggle(strings.showRemoteBranches, "showRemoteBranches"),
       toggle(strings.showInactive, "showInactiveBranches"),
       toggle(strings.showMerged, "showMergedBranches"),
       null,
-      {
-        title: escapeHtml(strings.collapseAll),
-        onClick: () => {
-          for (const key of expanded.keys()) if (!key.startsWith("group:")) expanded.delete(key);
-          renderBranches();
-          uiChanged();
-        }
-      },
-      // VS Code's Branches title has it among its tools (`2_tools`); here it
-      // is the application menu's, run on this Tab's repository.
-      {
-        title: escapeHtml(strings.viewReflog),
-        icon: "history",
-        onClick: () => post({ command: "sideViewViewReflog" })
-      },
       {
         title: escapeHtml(strings.cleanup),
         icon: "trash",
         onClick: () => {
           if (state !== null) graph.openCleanup(state.repo);
         }
+      },
+      // Here it is the application menu's, run on this Tab's repository.
+      {
+        title: escapeHtml(strings.viewReflog),
+        icon: "history",
+        onClick: () => post({ command: "sideViewViewReflog" })
       }
     ];
   };
@@ -971,6 +989,15 @@ export function startSideViews(
           break;
         case "refresh":
           post({ command: "sideViewRefresh" });
+          break;
+        case "toggleRemoteBranches":
+          post({ command: "sideViewToggle", field: "showRemoteBranches" });
+          break;
+        case "collapseAll":
+          collapseAll();
+          break;
+        case "addRemote":
+          post({ command: "sideViewAddRemote" });
           break;
         case "addWorktree":
           post({ command: "sideViewAddWorktree", branch: null });

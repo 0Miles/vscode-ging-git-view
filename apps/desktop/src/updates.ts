@@ -1,15 +1,20 @@
 /* The desktop app updating itself (#711, ADR-0040): electron-updater reading
  * this repository's GitHub Releases, on Windows (the NSIS install) and Linux
- * (the AppImage) alone. Kept apart from Electron so vitest can drive it with a
- * fake updater and a fake message box (ADR-0032):
+ * (the AppImage); on macOS, telling of a new version the user downloads
+ * (macRelease.ts). Kept apart from Electron so vitest can drive it with a
+ * fake updater, a fake look at the releases and a fake message box
+ * (ADR-0032):
  *
- * - Which copies update themselves (`updateKind`). Elsewhere no updater is
- *   made, so nothing goes on the network: macOS (no signed app to update),
- *   the .deb (installing one needs root) and an unpackaged build.
+ * - Which copies update themselves, and which only tell (`updateKind`).
+ *   Elsewhere nothing is made, so nothing goes on the network: the .deb
+ *   (installing one needs root) and an unpackaged build.
  * - When: a minute after the app starts, then once a day while it runs, one
- *   check at a time. A version found is downloaded in the background.
+ *   check at a time. A version found is downloaded in the background; on
+ *   macOS, the user is told of it.
  * - What the user is asked: once a version is downloaded, Restart Now or
- *   Later in a message box. Later installs it when GING quits.
+ *   Later in a message box. Later installs it when GING quits. On macOS:
+ *   Download (the DMG, in the browser), Skip This Version (GING's own checks
+ *   do not tell of it again) or Later (told again at the next launch).
  * - What is said: a check the user asked for from the menu says what it
  *   found, or why it failed; GING's own checks only write the log. Every
  *   check, what it found, the download and the install are in the main log. */
@@ -18,11 +23,8 @@ import path from "node:path";
 
 import type { HostLogger, L10n } from "@ging/core/host/ports";
 
+import { isNewer, type LatestRelease, RELEASES_URL } from "./macRelease";
 import type { NativeDialogs } from "./ports/prompts";
-
-/** Where a version is downloaded by hand: the copies that do not update
- *  themselves are told so. */
-export const RELEASES_URL = "https://github.com/0Miles/vscode-ging-git-view/releases";
 
 /** How long after the app starts it first looks for a new version: the
  *  window and the Tabs come back first. */
@@ -31,8 +33,14 @@ export const FIRST_CHECK_DELAY_MS = 60_000;
 /** How often it looks again while it runs. */
 export const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-/** Which of electron-updater's updaters this copy uses. */
-export type UpdateKind = "nsis" | "appImage";
+/** Which of electron-updater's updaters this copy uses; or, for the
+ *  packaged mac app, `notify`: it tells of a new version, which the user
+ *  downloads (it is ad-hoc signed, and Squirrel.Mac replaces only a Developer
+ *  ID signed app). */
+export type UpdateKind = "nsis" | "appImage" | "notify";
+
+/** The copies electron-updater updates. */
+export type SelfUpdateKind = Exclude<UpdateKind, "notify">;
 
 /** What decides whether this copy updates itself. */
 export type UpdateWhere = {
@@ -52,9 +60,9 @@ function isInside(file: string, dir: string): boolean {
 
 /**
  * The updater this copy uses, or `null` for none. Windows' packaged app is
- * the NSIS installer's: no other Windows target is built. On Linux only the
- * AppImage replaces itself; the .deb needs root to install, so it is left to
- * the user.
+ * the NSIS installer's: no other Windows target is built. The packaged mac
+ * app only tells of a new version (`notify`). On Linux only the AppImage
+ * replaces itself; the .deb needs root to install, so it is left to the user.
  *
  * An AppImage's runtime mounts the image, sets APPDIR to the mount and
  * APPIMAGE to the image's file, and runs the executable from the mount. Both
@@ -67,6 +75,7 @@ function isInside(file: string, dir: string): boolean {
 export function updateKind({ platform, packaged, env, execPath }: UpdateWhere): UpdateKind | null {
   if (!packaged) return null;
   if (platform === "win32") return "nsis";
+  if (platform === "darwin") return "notify";
   if (platform !== "linux") return null;
   const image = env.APPIMAGE ?? "";
   const mount = env.APPDIR ?? "";
@@ -94,10 +103,23 @@ export type Updater = {
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
 };
 
+/** The version a mac copy was told not to tell of again (Skip This
+ *  Version): kept in the global tier of `HostStorage` (main.ts). */
+export type SkippedVersion = {
+  get(): string | null;
+  set(version: string): PromiseLike<void>;
+};
+
 export type UpdateControllerDeps = {
   kind: UpdateKind | null;
   /** Made at the first check, only for a copy that updates itself. */
-  createUpdater(kind: UpdateKind): Promise<Updater>;
+  createUpdater(kind: SelfUpdateKind): Promise<Updater>;
+  /** `notify`'s look at the latest release (macRelease.ts). */
+  latestRelease?: () => Promise<LatestRelease>;
+  /** `notify`'s Download: the DMG's address, opened in the browser. */
+  openDownload?: (url: string) => void;
+  /** `notify`'s Skip This Version. */
+  skipped?: SkippedVersion;
   /** `app.getVersion()`. */
   currentVersion: string;
   /** The message box, looked up when it is shown (main.ts): over the window
@@ -120,6 +142,8 @@ export type UpdateController = {
 type Outcome =
   | { kind: "upToDate"; latest: string | null }
   | { kind: "downloaded"; version: string }
+  /** `notify`'s: a later version, whose DMG is at `url`. */
+  | { kind: "available"; version: string; url: string }
   | { kind: "failed"; reason: string };
 
 function reasonOf(e: unknown): string {
@@ -129,6 +153,9 @@ function reasonOf(e: unknown): string {
 export function createUpdateController({
   kind,
   createUpdater,
+  latestRelease,
+  openDownload,
+  skipped,
   currentVersion,
   dialogs,
   l10n,
@@ -142,6 +169,12 @@ export function createUpdateController({
   /** The version downloaded, which installs on quit unless installed now. */
   let downloaded: string | null = null;
   let installingNow = false;
+  /** `notify`'s: the versions told of in this run, which GING's own checks do
+   *  not tell of again before the next launch. */
+  const toldOf = new Set<string>();
+  /** A menu check is waiting on the running one: what it finds is told of
+   *  whatever GING's own checks would. */
+  let askedFor = false;
   let firstCheck: ReturnType<typeof setTimeout> | null = null;
   let everyDay: ReturnType<typeof setInterval> | null = null;
 
@@ -153,7 +186,7 @@ export function createUpdateController({
         return { response: -1 };
       });
 
-  const getUpdater = (made: UpdateKind) => {
+  const getUpdater = (made: SelfUpdateKind) => {
     updater ??= createUpdater(made).then((it) => {
       // In the background, and installed when the app quits unless the user
       // restarts for it first.
@@ -188,12 +221,61 @@ export function createUpdateController({
     installingNow = true;
     // Silent: the installer's wizard is not shown again; and GING starts
     // again once it is in.
-    (await getUpdater(kind!)).quitAndInstall(true, true);
+    (await getUpdater(kind as SelfUpdateKind)).quitAndInstall(true, true);
+  };
+
+  /** `notify`'s Download, Skip This Version or Later, for a later version. */
+  const offerDownload = async (version: string, url: string) => {
+    toldOf.add(version);
+    const { response } = await show({
+      type: "info",
+      message: l10n.t("desktop.update.available", version),
+      detail: l10n.t("desktop.update.availableDetail"),
+      buttons: [
+        l10n.t("desktop.update.download"),
+        l10n.t("desktop.update.skipVersion"),
+        l10n.t("desktop.update.later")
+      ],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true
+    });
+    if (response === 0) {
+      logger.log(`update: opening the download of ${version}`);
+      openDownload?.(url);
+    } else if (response === 1) {
+      logger.log(`update: ${version} skipped, not told of again`);
+      await skipped?.set(version);
+    } else {
+      logger.log(`update: ${version} left for later`);
+    }
+  };
+
+  /** Whether GING's own check tells of `version`: not once it was told of in
+   *  this run, nor once the user skipped it. */
+  const tellsOf = (version: string) => !toldOf.has(version) && skipped?.get() !== version;
+
+  /** `notify`'s check: the latest release, and whether it has a DMG for this
+   *  Mac. */
+  const lookAtRelease = async (): Promise<Outcome> => {
+    if (latestRelease === undefined) throw new Error("no look at the releases was given");
+    const { version, downloadUrl } = await latestRelease();
+    if (!isNewer(version, currentVersion)) {
+      logger.log(`update: ${currentVersion} is up to date (latest ${version})`);
+      return { kind: "upToDate", latest: version };
+    }
+    if (downloadUrl === null) {
+      logger.log(`update: ${version} is out, with no DMG for this Mac yet`);
+      return { kind: "upToDate", latest: null };
+    }
+    logger.log(`update: ${version} found, at ${downloadUrl}`);
+    return { kind: "available", version, url: downloadUrl };
   };
 
   const runCheck = async (made: UpdateKind, found?: (version: string) => void) => {
     logger.log(`update: checking for a version newer than ${currentVersion}`);
     try {
+      if (made === "notify") return await lookAtRelease();
       const result = await (await getUpdater(made)).checkForUpdates();
       if (result === null || !result.isUpdateAvailable) {
         const latest = result?.updateInfo.version ?? null;
@@ -221,12 +303,18 @@ export function createUpdateController({
     }
   };
 
-  /** A check, one at a time; what it downloads is offered once, whoever
-   *  started it. */
+  /** A check, one at a time; what it downloads, or on macOS finds, is
+   *  offered once, whoever started it. GING's own check tells of a version
+   *  found only when `tellsOf` it; a menu check, always. */
   const startCheck = (made: UpdateKind, found?: (version: string) => void) => {
     const check = runCheck(made, found).then((outcome: Outcome) => {
       running = null;
+      const asking = askedFor;
+      askedFor = false;
       if (outcome.kind === "downloaded") void offerRestart(outcome.version);
+      if (outcome.kind === "available" && (asking || tellsOf(outcome.version))) {
+        void offerDownload(outcome.version, outcome.url);
+      }
       return outcome;
     });
     running = check;
@@ -277,12 +365,14 @@ export function createUpdateController({
         void show({ type: "info", message: l10n.t("desktop.update.downloading", version) });
       let outcome: Outcome;
       if (running === null) {
+        askedFor = true;
         outcome = await startCheck(kind, sayDownloading);
       } else if (downloading !== null) {
         // Found already: asked about once it is in.
         sayDownloading(downloading);
         return;
       } else {
+        askedFor = true;
         outcome = await running;
       }
       if (outcome.kind === "upToDate") {
