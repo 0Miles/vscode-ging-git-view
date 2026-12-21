@@ -41,7 +41,11 @@ export default defineConfig({
           // machine (Windows especially, where process spawn and on-access virus
           // scanning are slower), so give them room rather than flaking.
           testTimeout: 30_000,
-          hookTimeout: 60_000
+          hookTimeout: 60_000,
+          // `expect.poll` keeps its own 1s limit otherwise, which waiting on a
+          // result several git calls make (identifyRepository) exceeds under load.
+          // `vi.waitFor`'s cannot be set here: its callers pass the same 10s.
+          expect: { poll: { timeout: 10_000 } }
         }
       },
       {
