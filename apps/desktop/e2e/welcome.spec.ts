@@ -135,8 +135,9 @@ test("Open Folder opens the folder's repository in a Tab, from the Welcome page 
   expect(await stripTabs(window)).toEqual([
     { id: newTab.id, title: path.basename(first.path), focused: true }
   ]);
+  // Several folders may be chosen at once (#738's `pickFolders`).
   expect(await folderDialogs(electronApp)).toEqual([
-    { properties: ["openDirectory", "createDirectory"], buttonLabel: "Open" }
+    { properties: ["openDirectory", "createDirectory", "multiSelections"], buttonLabel: "Open" }
   ]);
 
   // With a repository's Tab in front, the menu's entry is the way (#396).
