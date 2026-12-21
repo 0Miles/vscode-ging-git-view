@@ -30,6 +30,7 @@ const STRINGS: WorkingTreeStrings = {
   unstageAll: "Unstage All",
   clean: "No changes.",
   more: "{0} more files",
+  moreActions: "More Actions…",
   submodule: "A submodule.",
   changes: {
     added: "Added",

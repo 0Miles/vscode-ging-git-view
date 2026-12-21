@@ -24,6 +24,9 @@ export function workingTreeStrings(
     title: t("title"),
     // The column's other views' Refresh, in the same words.
     refresh: l10n.t("desktop.sideView.refresh"),
+    // And their More Actions, on the heading's "…" when its buttons do not
+    // all fit beside its title.
+    moreActions: l10n.t("desktop.sideView.more"),
     message: t("message", platform === "darwin" ? "⌘Enter" : "Ctrl+Enter"),
     commit: t("commit"),
     staged: t("staged"),

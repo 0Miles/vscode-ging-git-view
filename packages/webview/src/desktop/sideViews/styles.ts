@@ -55,12 +55,17 @@ body.sideViewResizing { cursor: col-resize; user-select: none; }
 #worktreesView.open { flex: 0 1 auto; max-height: 30%; }
 /* None in a standalone worktree Tab (#516). */
 .sideView[hidden] { display: none; }
-.sideViewHeader { display: flex; align-items: center; height: 24px; padding: 0 4px 0 2px; flex: 0 0 auto; }
+/* One line however narrow the column: the buttons with no room beside the
+   title go into its "…" menu (headerFit.ts), and past that the title is cut
+   short, never wrapped. */
+.sideViewHeader { display: flex; align-items: center; height: 24px; padding: 0 4px 0 2px; flex: 0 0 auto; white-space: nowrap; overflow: hidden; }
 .sideViewTitle {
   display: flex; align-items: center; gap: 2px; flex: 1 1 auto; min-width: 0; height: 100%; padding: 0;
   border: 0; background: transparent; color: inherit; font: inherit; font-size: 11px; font-weight: bold;
-  text-transform: uppercase; text-align: left; cursor: pointer;
+  text-transform: uppercase; text-align: left; cursor: pointer; white-space: nowrap;
 }
+.sideViewTitle > svg { flex: 0 0 auto; }
+.sideViewTitleText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sideViewTitle svg, .sideViewTwisty svg { fill: currentColor; transition: transform 0.1s; }
 .sideView:not(.open) .sideViewTitle svg { transform: rotate(-90deg); }
 .sideViewTitle:focus-visible, .sideViewActions button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
@@ -74,6 +79,7 @@ body.sideViewResizing { cursor: col-resize; user-select: none; }
 .sideViewActions button:disabled { color: var(--vscode-disabledForeground); cursor: default; }
 .sideViewActions button:disabled:hover { background-color: transparent; }
 .sideViewActions svg { fill: currentColor; }
+.sideViewActions button[hidden] { display: none; }
 .sideView:not(.open) .sideViewActions, .sideView:not(.open) .sideViewBody { display: none; }
 .sideViewBody { flex: 1 1 auto; min-height: 0; overflow: auto; }
 /* The tree itself has the keyboard when its row is out of the Branches

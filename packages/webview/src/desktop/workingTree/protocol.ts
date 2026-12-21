@@ -43,6 +43,8 @@ export type WorkingTreeStrings = {
   clean: string;
   /** Under a list cut short: `{0}` is how many rows were left out. */
   more: string;
+  /** The heading's "…", holding the buttons with no room beside the title. */
+  moreActions: string;
   /** On a submodule's row, which the panel does not stage. */
   submodule: string;
   /** Each kind of change, for the letter's tooltip. */

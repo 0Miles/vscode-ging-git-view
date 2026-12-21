@@ -55,6 +55,7 @@ import {
   singleActionApplies,
   singleBranchMenu
 } from "./branchMenu";
+import { fitSideViewHeader, overflowedItems, watchSideViewHeader } from "./headerFit";
 import {
   clampSideViewWidth,
   DEFAULT_SIDE_VIEW_LAYOUT,
@@ -642,10 +643,24 @@ export function startSideViews(
           ? document.activeElement.dataset.action
           : undefined;
       bar.innerHTML = html;
+      // Fitted before the keyboard goes back: to a "…" of the fitting's own,
+      // if that is where it was.
+      fitHeader(view);
       if (focused !== undefined) {
         bar.querySelector<HTMLElement>(`button[data-action="${focused}"]`)?.focus();
       }
     }
+  };
+
+  /** `view`'s heading on one line: what does not fit beside its title in
+   *  its "…" menu (headerFit.ts). */
+  const fitHeader = (view: HTMLElement) => {
+    if (state === null) return;
+    fitSideViewHeader(
+      view.querySelector<HTMLElement>(".sideViewHeader")!,
+      state.strings.more,
+      svgIcons.ellipsis
+    );
   };
 
   const render = () => {
@@ -945,6 +960,7 @@ export function startSideViews(
   };
 
   for (const [view, name] of TITLE_VIEWS) {
+    watchSideViewHeader(view.querySelector<HTMLElement>(".sideViewHeader")!, () => fitHeader(view));
     view.querySelector(".sideViewTitle")!.addEventListener("click", () => {
       const open = view.classList.toggle("open");
       view.querySelector(".sideViewTitle")!.setAttribute("aria-expanded", String(open));
@@ -961,12 +977,14 @@ export function startSideViews(
       if (button.disabled) return;
       const action = button.dataset.action!;
       if (action === "more") {
+        const declared = titleMenu(name, state.strings, state.branches?.toggles, {
+          run: (plain) => titleHandlers[plain](),
+          flip: flipToggle
+        });
+        // The buttons with no room beside the title first, as they sat.
         graph.showContextMenu(
           e,
-          titleMenu(name, state.strings, state.branches?.toggles, {
-            run: (plain) => titleHandlers[plain](),
-            flip: flipToggle
-          }),
+          [...overflowedItems(e.currentTarget as HTMLElement, declared.length > 0), ...declared],
           button
         );
         return;
