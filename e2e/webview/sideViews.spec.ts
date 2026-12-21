@@ -346,19 +346,21 @@ test("a click on a branch asks the host for the filter it makes", async ({ page 
   expect(await background()).toBe("rgb(4, 5, 6)");
 });
 
-test("the Stash view is the column's third section, a long list scrolling inside it, its files' changes in the theme's colours", async ({
+test("the Stash view is the column's third section, under Branches, a long list scrolling inside it, its files' changes in the theme's colours", async ({
   page
 }) => {
   await hostSays(page, await sideViewState(page, [], stashList(60)));
   const stashView = page.locator("#stashView");
   await expect(stashView.locator(".sideViewRow.stash")).toHaveCount(60);
 
-  // Below the other two, inside the window: sixty stashes do not push the
-  // column past its bottom, nor the Branches view out of it.
+  // Under Branches and above Remotes, inside the window: sixty stashes do
+  // not push the column past its bottom, nor the Branches view out of it.
+  const branches = (await page.locator("#branchesView").boundingBox())!;
   const remotes = (await page.locator("#remotesView").boundingBox())!;
   const stash = (await stashView.boundingBox())!;
-  expect(stash.y).toBeGreaterThanOrEqual(remotes.y + remotes.height);
-  expect(stash.y + stash.height).toBeLessThanOrEqual(700);
+  expect(stash.y).toBeGreaterThanOrEqual(branches.y + branches.height);
+  expect(remotes.y).toBeGreaterThanOrEqual(stash.y + stash.height);
+  expect(remotes.y + remotes.height).toBeLessThanOrEqual(700);
   await expect(page.locator('#sideViews [data-ref="develop"]')).toBeInViewport();
   const body = stashView.locator(".sideViewBody");
   expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
