@@ -37,6 +37,10 @@ import {
   type HostRefAction,
   isHostAction
 } from "@ging/shared/backend/utils/refActionCatalogue";
+import {
+  type PlainTitleAction,
+  type SideViewName
+} from "@ging/shared/backend/utils/sideViewTitleActions";
 import type { BatchAction } from "@ging/shared/types";
 import { postToHost } from "@ging/webview/desktop/postToHost";
 import type { GraphInPage } from "@ging/webview/gitGraphView";
@@ -59,14 +63,20 @@ import {
   isSideViewStateMessage,
   SIDE_VIEW_MAX_WIDTH,
   SIDE_VIEW_MIN_WIDTH,
+  SIDE_VIEW_SECTIONS,
   type SideViewLayout,
+  type SideViewSection,
   type SideViewRemoteAction,
   type SideViewRequest,
   type SideViewSectionsOpen,
-  type SideViewStateMessage
+  type SideViewStateMessage,
+  type SideViewToggleField,
+  type SideViewUi,
+  type SideViewUiReport
 } from "./protocol";
 import { createStashView } from "./stashView";
 import { SIDE_VIEW_ROW_HEIGHT, SIDE_VIEW_STYLES } from "./styles";
+import { titleButton, titleButtonsHtml, titleMenu } from "./titleActions";
 import {
   isMenuKey,
   keyboardMenuEvent,
@@ -94,7 +104,12 @@ const BRANCH_ROWS_OVERSCAN = 19;
 /** How far a step of the keyboard moves the column's edge (#459). */
 const SIDE_VIEW_WIDTH_STEP = 10;
 
+/** How long a view's scroll must rest before the Tab is told where it is
+ *  (`SideViewUi`): once per scroll, not once per wheel step. */
+export const UI_SCROLL_REPORT_DELAY_MS = 150;
+
 const post: (message: SideViewRequest) => void = postToHost;
+const reportUi: (message: SideViewUiReport) => void = postToHost;
 
 /** The actions that run in the host in VS Code because they ask nothing
  *  (ADR-0009). Here they are the page's own requests to the host, with no
@@ -141,12 +156,15 @@ export type SideViewsColumn = {
 
 /** Start the side views in this page, beside `graph`, laid out as `layout`
  *  says — the app's, which the host served the page with (#459) — its views
- *  open or closed as `sections` says, the user's last word on each. Once per
- *  page. */
+ *  open or closed as `sections` says, the user's last word on each, and
+ *  what of them is expanded and scrolled as the user left it on the Tab's
+ *  last page, `ui`, when the host served that: a Tab switched to another
+ *  worktree keeps its trees as they were (ADR-0034). Once per page. */
 export function startSideViews(
   graph: GraphInPage,
   initialLayout: SideViewLayout = DEFAULT_SIDE_VIEW_LAYOUT,
-  sections: SideViewSectionsOpen = {}
+  sections: SideViewSectionsOpen = {},
+  ui: SideViewUi | null = null
 ): SideViewsColumn {
   let layout = initialLayout;
   const style = document.createElement("style");
@@ -184,10 +202,15 @@ export function startSideViews(
   const branchesBody = branchesView.querySelector<HTMLElement>(".sideViewBody")!;
   const remotesBody = remotesView.querySelector<HTMLElement>(".sideViewBody")!;
   const stashView = aside.querySelector<HTMLElement>("#stashView")!;
-  const stashes = createStashView(stashView, {
-    post,
-    showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
-  });
+  const stashes = createStashView(
+    stashView,
+    {
+      post,
+      showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source),
+      expandedChanged: () => uiChanged()
+    },
+    ui?.stashesExpanded
+  );
   const worktreesView = aside.querySelector<HTMLElement>("#worktreesView")!;
   const worktrees = createWorktreesView(
     worktreesView,
@@ -196,6 +219,19 @@ export function startSideViews(
       showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
     },
     sections.worktrees !== undefined
+  );
+  const views: Record<SideViewSection, HTMLElement> = {
+    branches: branchesView,
+    remotes: remotesView,
+    stashes: stashView,
+    worktrees: worktreesView
+  };
+  const bodyOf = (name: SideViewSection) =>
+    views[name].querySelector<HTMLElement>(".sideViewBody")!;
+  /** Each view, by the name its title actions are declared under: a section
+   *  with no declared title fails to compile. */
+  const TITLE_VIEWS: readonly (readonly [HTMLElement, SideViewName])[] = SIDE_VIEW_SECTIONS.map(
+    (name) => [views[name], name] as const
   );
 
   let state: SideViewStateMessage | null = null;
@@ -206,7 +242,7 @@ export function startSideViews(
   let filterAsked = 0;
   let pendingWrite: ReturnType<typeof setTimeout> | null = null;
   /** Overrides of `expandedByDefault`, by row key. */
-  const expanded = new Map<string, boolean>();
+  const expanded = new Map<string, boolean>(ui?.branchesExpanded);
   let branchRows: BranchRow[] = [];
   /** The row holding the tree's tab stop, by key. */
   let focusKey: string | null = null;
@@ -214,6 +250,61 @@ export function startSideViews(
   /** The words the headings were last drawn in: redrawn only when they change,
    *  so a state arriving does not take the keyboard off a heading's button. */
   let headerWords: string | null = null;
+
+  // --- How the user left the views, for the Tab to keep ------------------
+
+  /** Where each view was scrolled on the Tab's last page, until it is put
+   *  back there: once its listing has landed and it is open, since a view
+   *  with nothing in it, or closed, has nowhere to scroll to. */
+  const scrollOwed = new Map<SideViewSection, number>(
+    ui === null ? [] : SIDE_VIEW_SECTIONS.map((name) => [name, ui.scroll[name]])
+  );
+  /** Whether `name`'s listing has landed: it has rows to scroll. */
+  const landed = (name: SideViewSection): boolean => {
+    if (state === null) return false;
+    switch (name) {
+      case "branches":
+        return state.branches !== null;
+      case "remotes":
+        return state.remotes !== null;
+      case "stashes":
+        return state.stashes !== null;
+      case "worktrees":
+        return state.worktrees !== null;
+    }
+  };
+  /** Scroll each view still owed its scroll back there, where it can be. */
+  const restoreScroll = () => {
+    for (const [name, top] of scrollOwed) {
+      if (!landed(name) || !views[name].classList.contains("open")) continue;
+      scrollOwed.delete(name);
+      bodyOf(name).scrollTop = top;
+      // The Branches tree draws the rows that show there now, not later.
+      if (name === "branches") drawBranchWindow(false);
+    }
+  };
+
+  /** The views as the user has left them now. */
+  const uiNow = (): SideViewUi => ({
+    branchesExpanded: [...expanded],
+    stashesExpanded: stashes.expandedIds(),
+    scroll: Object.fromEntries(
+      SIDE_VIEW_SECTIONS.map((name) => [name, scrollOwed.get(name) ?? bodyOf(name).scrollTop])
+    ) as Record<SideViewSection, number>
+  });
+  let scrollReport: ReturnType<typeof setTimeout> | null = null;
+  /** Tell the Tab how the views are left now. */
+  const uiChanged = () => {
+    if (scrollReport !== null) clearTimeout(scrollReport);
+    scrollReport = null;
+    reportUi({ command: "sideViewUi", ui: uiNow() });
+  };
+  for (const name of SIDE_VIEW_SECTIONS) {
+    bodyOf(name).addEventListener("scroll", () => {
+      if (scrollReport !== null) clearTimeout(scrollReport);
+      scrollReport = setTimeout(uiChanged, UI_SCROLL_REPORT_DELAY_MS);
+    });
+  }
 
   // --- The column's layout (#459) ----------------------------------------
 
@@ -524,17 +615,25 @@ export function startSideViews(
 
   const renderHeaders = () => {
     const strings = state?.strings;
-    // The remote-branches toggle's icon and words follow its state, so a
-    // change of it redraws the headers as a change of words does.
-    const showingRemote = state?.branches?.toggles.showRemoteBranches ?? false;
-    const words = JSON.stringify([strings, showingRemote]);
-    if (strings === undefined || words === headerWords) return;
+    if (strings === undefined) return;
+    // A toggle button's icon and words follow its state, so a change of it
+    // redraws the headings as a change of words does.
+    const toggles = state?.branches?.toggles;
+    const bars = TITLE_VIEWS.map(
+      ([view, name]) => [view, titleButtonsHtml(name, strings, toggles)] as const
+    );
+    const words = JSON.stringify([strings, bars.map(([, html]) => html)]);
+    if (words === headerWords) return;
     headerWords = words;
     setTitle(branchesView, strings.branches);
     setTitle(remotesView, strings.remotes);
     setTitle(stashView, strings.stashes);
     setTitle(worktreesView, strings.worktrees);
-    const actions = (view: HTMLElement, buttons: [string, string, string][]) => {
+    resizer.setAttribute("aria-label", strings.resize);
+    // Each view's title actions, as declared for both hosts
+    // (SIDE_VIEW_TITLE_ACTIONS): what VS Code puts under `navigation` is a
+    // button here, the rest is More Actions'.
+    for (const [view, html] of bars) {
       const bar = view.querySelector<HTMLElement>(".sideViewActions")!;
       // A button redrawn under the keyboard (the remote-branches toggle,
       // pressed) keeps it: the same action's button takes it back.
@@ -542,43 +641,11 @@ export function startSideViews(
         document.activeElement instanceof HTMLElement && bar.contains(document.activeElement)
           ? document.activeElement.dataset.action
           : undefined;
-      bar.innerHTML = buttons
-        .map(
-          ([action, icon, label]) =>
-            `<button type="button" data-action="${action}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${icon}</button>`
-        )
-        .join("");
+      bar.innerHTML = html;
       if (focused !== undefined) {
         bar.querySelector<HTMLElement>(`button[data-action="${focused}"]`)?.focus();
       }
-    };
-    resizer.setAttribute("aria-label", strings.resize);
-    // VS Code's view titles, in their order (apps/vscode/package.json's
-    // `view/title`): what VS Code puts under `navigation` is a button here,
-    // the rest is More Actions'. The remote-branches toggle shows, as VS
-    // Code's does, the cloud while remote branches show and the slashed
-    // cloud while they are hidden, and is named for what a click does.
-    actions(branchesView, [
-      ["showAll", svgIcons.checklist, strings.showAll],
-      ["refresh", svgIcons.refresh, strings.refresh],
-      showingRemote
-        ? ["toggleRemoteBranches", svgIcons.cloud, strings.hideRemoteBranches]
-        : ["toggleRemoteBranches", svgIcons.cloudSlash, strings.showRemoteBranches],
-      ["collapseAll", svgIcons.collapseAll, strings.collapseAll],
-      ["search", svgIcons.search, strings.search],
-      ["more", svgIcons.ellipsis, strings.more]
-    ]);
-    actions(remotesView, [
-      ["addRemote", svgIcons.add, strings.addRemote],
-      ["refresh", svgIcons.refresh, strings.refresh],
-      ["more", svgIcons.ellipsis, strings.more]
-    ]);
-    actions(stashView, [["refresh", svgIcons.refresh, strings.refresh]]);
-    actions(worktreesView, [
-      ["addWorktree", svgIcons.add, strings.addWorktree],
-      ["pruneWorktrees", svgIcons.trash, strings.pruneWorktrees],
-      ["refresh", svgIcons.refresh, strings.refresh]
-    ]);
+    }
   };
 
   const render = () => {
@@ -726,45 +793,33 @@ export function startSideViews(
   const collapseAll = () => {
     for (const key of expanded.keys()) if (!key.startsWith("group:")) expanded.delete(key);
     renderBranches();
+    uiChanged();
   };
 
-  const moreMenu = (view: "branches" | "remotes"): ContextMenuElement[] => {
-    const strings = state!.strings;
-    if (view === "remotes") {
-      return [
-        {
-          title: escapeHtml(strings.managePullRequestProviders),
-          icon: "gitPullRequest",
-          onClick: () => post({ command: "sideViewManagePullRequestProviders" })
-        }
-      ];
-    }
-    const toggles = state!.branches?.toggles;
-    const toggle = (title: string, field: keyof NonNullable<typeof toggles>) => ({
-      title: escapeHtml(title),
-      checked: toggles?.[field] ?? false,
-      onClick: () => post({ command: "sideViewToggle", field })
-    });
-    // VS Code's `1_visibility` group, then its `2_tools`, in its order.
-    return [
-      toggle(strings.showInactive, "showInactiveBranches"),
-      toggle(strings.showMerged, "showMergedBranches"),
-      null,
-      {
-        title: escapeHtml(strings.cleanup),
-        icon: "trash",
-        onClick: () => {
-          if (state !== null) graph.openCleanup(state.repo);
-        }
-      },
-      // Here it is the application menu's, run on this Tab's repository.
-      {
-        title: escapeHtml(strings.viewReflog),
-        icon: "history",
-        onClick: () => post({ command: "sideViewViewReflog" })
-      }
-    ];
+  /** What each title action does — a button's or a "…" menu item's, in any
+   *  view (titleActions.ts draws them). A declared action with no handler
+   *  here fails to compile. Toggles have none: they flip their field. */
+  const titleHandlers: Record<PlainTitleAction, () => void> = {
+    search: () => {
+      // A click's filter still waiting is written first: the search starts
+      // from what the user last chose.
+      if (pendingWrite !== null) writeFilter();
+      post({ command: "sideViewSearch" });
+    },
+    showAll: () => showAll(),
+    refresh: () => post({ command: "sideViewRefresh" }),
+    collapseAll: () => collapseAll(),
+    addRemote: () => post({ command: "sideViewAddRemote" }),
+    addWorktree: () => post({ command: "sideViewAddWorktree", branch: null }),
+    pruneWorktrees: () => post({ command: "sideViewPruneWorktrees" }),
+    cleanup: () => {
+      if (state !== null) graph.openCleanup(state.repo);
+    },
+    // Here it is the application menu's, run on this Tab's repository.
+    viewReflog: () => post({ command: "sideViewViewReflog" }),
+    managePullRequestProviders: () => post({ command: "sideViewManagePullRequestProviders" })
   };
+  const flipToggle = (field: SideViewToggleField) => post({ command: "sideViewToggle", field });
 
   // --- Gestures ------------------------------------------------------------
 
@@ -773,6 +828,7 @@ export function startSideViews(
     if (row === undefined || row.node.type === "leaf") return;
     expanded.set(key, !isExpanded(row));
     renderBranches();
+    uiChanged();
   };
 
   const activateBranchRow = (row: HTMLElement, toggle: boolean) => {
@@ -888,15 +944,12 @@ export function startSideViews(
     if (at !== -1) focusBranchRow(at);
   };
 
-  for (const [view, name] of [
-    [branchesView, "branches"],
-    [remotesView, "remotes"],
-    [stashView, "stashes"],
-    [worktreesView, "worktrees"]
-  ] as const) {
+  for (const [view, name] of TITLE_VIEWS) {
     view.querySelector(".sideViewTitle")!.addEventListener("click", () => {
       const open = view.classList.toggle("open");
       view.querySelector(".sideViewTitle")!.setAttribute("aria-expanded", String(open));
+      // A view opened now may owe the scroll it had on the Tab's last page.
+      restoreScroll();
       // The app's from now on: a new Tab and the next launch open it so.
       post({ command: "sideViewSectionOpen", section: name, open });
     });
@@ -906,41 +959,22 @@ export function startSideViews(
       if (button === null || state === null) return;
       e.stopPropagation();
       if (button.disabled) return;
-      switch (button.dataset.action) {
-        case "search":
-          // A click's filter still waiting is written first: the search
-          // starts from what the user last chose.
-          if (pendingWrite !== null) writeFilter();
-          post({ command: "sideViewSearch" });
-          break;
-        case "showAll":
-          showAll();
-          break;
-        case "refresh":
-          post({ command: "sideViewRefresh" });
-          break;
-        case "toggleRemoteBranches":
-          post({ command: "sideViewToggle", field: "showRemoteBranches" });
-          break;
-        case "collapseAll":
-          collapseAll();
-          break;
-        case "addRemote":
-          post({ command: "sideViewAddRemote" });
-          break;
-        case "addWorktree":
-          post({ command: "sideViewAddWorktree", branch: null });
-          break;
-        case "pruneWorktrees":
-          post({ command: "sideViewPruneWorktrees" });
-          break;
-        case "more":
-          // Only Branches and Remotes have More Actions, as in VS Code.
-          if (name === "branches" || name === "remotes") {
-            graph.showContextMenu(e, moreMenu(name), button);
-          }
-          break;
+      const action = button.dataset.action!;
+      if (action === "more") {
+        graph.showContextMenu(
+          e,
+          titleMenu(name, state.strings, state.branches?.toggles, {
+            run: (plain) => titleHandlers[plain](),
+            flip: flipToggle
+          }),
+          button
+        );
+        return;
       }
+      const declared = titleButton(name, action);
+      if (declared === undefined) return;
+      if ("field" in declared) flipToggle(declared.field);
+      else titleHandlers[declared.action]();
     });
   }
 
@@ -988,6 +1022,7 @@ export function startSideViews(
       selected = new Set(state.branches?.filter ?? []);
     }
     render();
+    restoreScroll();
   });
   post({ command: "sideViewReady" });
   return { changesView: aside.querySelector<HTMLElement>("#changesView")! };

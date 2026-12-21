@@ -59,22 +59,38 @@ export type SideViewLayout = { width: number; shown: boolean };
 
 export const DEFAULT_SIDE_VIEW_LAYOUT: SideViewLayout = { width: SIDE_VIEW_WIDTH, shown: true };
 
-/** The column's views, top to bottom. */
-export const SIDE_VIEW_SECTIONS = [
-  "changes",
-  "branches",
-  "remotes",
-  "stashes",
-  "worktrees"
-] as const;
+/** The column's own views, top to bottom: the ones it draws, under the
+ *  Changes view the working tree panel draws (ADR-0042). */
+export const SIDE_VIEW_SECTIONS = ["branches", "remotes", "stashes", "worktrees"] as const;
 export type SideViewSection = (typeof SIDE_VIEW_SECTIONS)[number];
+
+/** Every view in the column, top to bottom: the Changes view and the
+ *  column's own. Each opens and closes alike, and is kept alike. */
+export const SIDE_VIEW_OPENABLE_SECTIONS = ["changes", ...SIDE_VIEW_SECTIONS] as const;
+export type SideViewOpenableSection = (typeof SIDE_VIEW_OPENABLE_SECTIONS)[number];
 
 /** Which views the user last left open or closed: the app's, as the layout
  *  is, so a new Tab and the next launch open them so. A view not in it opens
  *  as it does until the user says otherwise — Changes, Branches and Stash open,
  *  Remotes closed, Worktrees as its listing says (worktreesView.ts). Not sent
  *  to a page already open: each page keeps the views as its user left them. */
-export type SideViewSectionsOpen = Partial<Record<SideViewSection, boolean>>;
+export type SideViewSectionsOpen = Partial<Record<SideViewOpenableSection, boolean>>;
+
+/** What of the side views the user expanded on a Tab's page, and how far each
+ *  is scrolled. The Tab keeps it and serves the next page it loads with it —
+ *  the next worktree's, when it switches (ADR-0034) — so the trees come back
+ *  as they were rather than at their defaults. Which views are open is not
+ *  in it: that is the app's (`SideViewSectionsOpen`). Not kept across
+ *  sessions. */
+export type SideViewUi = {
+  /** The Branches tree's groups and folders the user opened or closed, by row
+   *  key: overrides of whether each starts expanded. */
+  branchesExpanded: [key: string, open: boolean][];
+  /** The stashes shown expanded, by id. */
+  stashesExpanded: string[];
+  /** How far each view's tree is scrolled, in pixels. */
+  scroll: Record<SideViewSection, number>;
+};
 
 /** One configured remote, as the Remotes view lists it. */
 export type SideViewRemote = { name: string; fetchUrl: string; pushUrl: string };
@@ -339,14 +355,51 @@ export type SideViewRequest =
    *  `seq` counts the page's resizes, from 1 at each load. */
   | { command: "sideViewResize"; width: number; seq: number }
   /** The user opened or closed `section`: the app's, from now on. */
-  | { command: "sideViewSectionOpen"; section: SideViewSection; open: boolean };
+  | { command: "sideViewSectionOpen"; section: SideViewOpenableSection; open: boolean };
+
+/** Page → Tab: the side views as the user left them now (`SideViewUi`),
+ *  posted whenever that changes. Not a `SideViewRequest`: the Tab keeps it,
+ *  across the instances it shows, and no instance hears it. */
+export type SideViewUiReport = { command: "sideViewUi"; ui: SideViewUi };
 
 /** Checked by the compiler (ADR-0031). */
 export const SIDE_VIEW_COMMANDS_STAY_APART: NoCommandShared<
   SideViewMessage["command"],
   ResponseMessage["command"]
 > &
-  NoCommandShared<SideViewRequest["command"], RequestMessage["command"]> = true;
+  NoCommandShared<SideViewRequest["command"], RequestMessage["command"]> &
+  NoCommandShared<SideViewUiReport["command"], RequestMessage["command"]> &
+  NoCommandShared<SideViewUiReport["command"], SideViewRequest["command"]> = true;
+
+/** A scroll offset as a page may state one. */
+const isScroll = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+/** Whether `value` is the side views' UI state (`SideViewUi`): what a page
+ *  reports, and what the host serves the next page with. Every field is
+ *  checked, a page not being taken at its word. */
+export function isSideViewUi(value: unknown): value is SideViewUi {
+  if (!isRecord(value)) return false;
+  const { branchesExpanded, stashesExpanded, scroll } = value;
+  return (
+    Array.isArray(branchesExpanded) &&
+    branchesExpanded.every(
+      (entry: unknown) =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === "string" &&
+        typeof entry[1] === "boolean"
+    ) &&
+    isStringArray(stashesExpanded) &&
+    isRecord(scroll) &&
+    SIDE_VIEW_SECTIONS.every((name) => isScroll(scroll[name]))
+  );
+}
+
+/** Whether `data`, posted by a Tab's page, is its side views' UI state. */
+export function isSideViewUiReport(data: unknown): data is SideViewUiReport {
+  return isRecord(data) && data.command === "sideViewUi" && isSideViewUi(data.ui);
+}
 
 /** Whether `data`, heard on the page's `message` channel, is the side views'. */
 export function isSideViewStateMessage(data: unknown): data is SideViewStateMessage {
@@ -370,9 +423,10 @@ export function isSideViewLayout(value: unknown): value is SideViewLayout {
   );
 }
 
-/** Whether `value` names one of the column's views. */
-export const isSideViewSection = (value: unknown): value is SideViewSection =>
-  typeof value === "string" && (SIDE_VIEW_SECTIONS as readonly string[]).includes(value);
+/** Whether `value` names one of the column's views, the Changes view among
+ *  them. */
+export const isSideViewOpenableSection = (value: unknown): value is SideViewOpenableSection =>
+  typeof value === "string" && (SIDE_VIEW_OPENABLE_SECTIONS as readonly string[]).includes(value);
 
 /** `value` as the views' open state, keeping only what names a view and says
  *  open or closed: a later version's, or a hand-edited file's, is read as far
@@ -380,7 +434,7 @@ export const isSideViewSection = (value: unknown): value is SideViewSection =>
 export function sideViewSectionsOpenOf(value: unknown): SideViewSectionsOpen {
   const sections: SideViewSectionsOpen = {};
   if (!isRecord(value)) return sections;
-  for (const section of SIDE_VIEW_SECTIONS) {
+  for (const section of SIDE_VIEW_OPENABLE_SECTIONS) {
     const open = value[section];
     if (typeof open === "boolean") sections[section] = open;
   }
@@ -452,7 +506,7 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
         Number.isFinite(data.seq)
       );
     case "sideViewSectionOpen":
-      return isSideViewSection(data.section) && typeof data.open === "boolean";
+      return isSideViewOpenableSection(data.section) && typeof data.open === "boolean";
     case "sideViewToggle":
       return typeof data.field === "string" && TOGGLE_FIELDS.includes(data.field);
     case "sideViewSetFilter":

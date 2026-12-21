@@ -61,8 +61,11 @@ import {
 } from "@ging/webview/desktop/hostPrompt";
 import {
   isSideViewRequest,
+  isSideViewUiReport,
+  type SideViewMessage,
   type SideViewRequest,
-  type SideViewMessage
+  type SideViewUi,
+  type SideViewUiReport
 } from "@ging/webview/desktop/sideViews/protocol";
 import {
   isWelcomeRequest,
@@ -186,7 +189,12 @@ function currentTheme(): Theme {
 }
 
 /** What a Tab's page may post on the webview's channel. */
-type PageMessage = RequestMessage | HostPromptReply | SideViewRequest | WelcomeRequest;
+type PageMessage =
+  | RequestMessage
+  | HostPromptReply
+  | SideViewRequest
+  | SideViewUiReport
+  | WelcomeRequest;
 
 /** A new tab's own (#501): what its Welcome page says, and what it runs. */
 type WelcomeTab = {
@@ -951,7 +959,7 @@ if (cliArgs !== null) {
   });
   ipcMain.on(
     CHANNELS.webviewMessage,
-    (event, message: RequestMessage | HostPromptReply | SideViewRequest) => {
+    (event, message: RequestMessage | HostPromptReply | SideViewRequest | SideViewUiReport) => {
       // The settings window's page talks to the settings, never to an instance.
       if (settingsWindow?.deliver(event.sender, message)) return;
       if (win !== null && event.sender === win.webContents) {
@@ -1217,6 +1225,11 @@ if (cliArgs !== null) {
       });
     };
 
+    /** How the user left the side views in each Tab's view, as its page last
+     *  said: what the Tab's next page opens with — the next worktree's, when
+     *  it switches (ADR-0034). Gone with the view; not kept across sessions. */
+    const sideViewUis = new WeakMap<WebContentsView, SideViewUi>();
+
     /** A graph on `repo` in `view`, its Current repository kept in `state`;
      *  a standalone worktree Tab's when `standalone` (#516). */
     const graphPage = (
@@ -1349,7 +1362,10 @@ if (cliArgs !== null) {
             // The column opens as the app last left it (#459).
             sideViewLayout: host.sideViewLayout.get(),
             // Its views open as the user last left them.
-            sideViewSections: host.sideViewLayout.getSections()
+            sideViewSections: host.sideViewLayout.getSections(),
+            // And what of them is expanded and scrolled, as the user left it
+            // in this Tab.
+            sideViewUi: sideViewUis.get(view)
           }
         }),
         instance,
@@ -1362,6 +1378,11 @@ if (cliArgs !== null) {
           if (isHostPromptReply(message)) prompts.receive(message);
           else if (isWelcomeRequest(message)) {
             logger.log(`webview: "${message.command}" reached a page with a graph`);
+          } else if (isSideViewUiReport(message)) {
+            // The Tab's, not the instance's: kept across the pages its view
+            // shows. One the last page said late, after the switch, is its
+            // word all the same.
+            sideViewUis.set(view, message.ui);
           } else if (isSideViewRequest(message)) {
             // As `deliver` does for the graph's: what throws has no one else
             // to tell.
