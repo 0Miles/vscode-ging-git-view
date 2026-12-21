@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.12.0](https://github.com/0Miles/vscode-ging-git-view/compare/v0.11.0...v0.12.0) (2026-12-21)
+
+
+### Features
+
+* **desktop:** keep the side views as they were when a Tab switches worktree ([3879223](https://github.com/0Miles/vscode-ging-git-view/commit/3879223c8b3dafaddf4a524298952f25a0118eaf))
+* **desktop:** lay out the Branches and Remotes title actions as VS Code does ([6e5bac1](https://github.com/0Miles/vscode-ging-git-view/commit/6e5bac19e0fb5c6c14d05e289964645a01a855a9))
+* **desktop:** open several repositories at once, a Tab's close menu, and dragging Tabs ([622df32](https://github.com/0Miles/vscode-ging-git-view/commit/622df324371d129fde692d12ff16a19c3b8d808a))
+* **desktop:** remember which side views the user left open or closed ([d63dc2b](https://github.com/0Miles/vscode-ging-git-view/commit/d63dc2b4e31e6119207c8b227a246e3d4b055d6d))
+* **desktop:** tell of a new version on macOS, for the user to download ([2d4f2b2](https://github.com/0Miles/vscode-ging-git-view/commit/2d4f2b2ff3374cfabfc867797cedfb1e7fca5321))
+* **desktop:** tell of a new version on macOS, for the user to download ([e04a2a4](https://github.com/0Miles/vscode-ging-git-view/commit/e04a2a40c716fa2494218190880964300a8aea32))
+* **desktop:** the Changes view opens as the user last left it ([2a02109](https://github.com/0Miles/vscode-ging-git-view/commit/2a0210990c422efd2addce00904a6ad66b273bb0))
+* **desktop:** the Changes view's tree, quick actions and Discard, as VS Code's ([8c0926d](https://github.com/0Miles/vscode-ging-git-view/commit/8c0926d5e2fe893b3457211c0da39163e6f54210))
+* **desktop:** the working tree panel becomes the side views' Changes view ([0f8972b](https://github.com/0Miles/vscode-ging-git-view/commit/0f8972b0bce05f809bbb9e39cf1f71b4e01dbf9d))
+* **desktop:** 側邊欄各區塊記住上次的開合 ([747e574](https://github.com/0Miles/vscode-ging-git-view/commit/747e5745722faf91a6857cad09a7457066ba5bee))
+* **desktop:** 原始檔控制面板改為側欄最上方的「變更」檢視 ([fb69972](https://github.com/0Miles/vscode-ging-git-view/commit/fb699729953a15f488ebe30c2a8fef1ba7eeaab7))
+
+
+### Bug Fixes
+
+* **desktop:** give host prompt buttons padding ([1089a92](https://github.com/0Miles/vscode-ging-git-view/commit/1089a927f9430ea249cb774e0110012d23906bb5))
+* **desktop:** give host prompt buttons padding ([ab8db84](https://github.com/0Miles/vscode-ging-git-view/commit/ab8db84fbc1b56dfed6c0bb27dbb38db27d91133))
+* **side-views:** widen the view ids before the type-predicate filter ([3b59fb0](https://github.com/0Miles/vscode-ging-git-view/commit/3b59fb0e7f42c8231de20e6eed55879af014a972))
+
 ## [0.11.0](https://github.com/0Miles/vscode-ging-git-view/compare/v0.10.0...v0.11.0) (2026-12-18)
 
 
