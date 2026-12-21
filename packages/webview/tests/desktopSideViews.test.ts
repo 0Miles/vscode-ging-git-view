@@ -218,6 +218,9 @@ const menuItem = (label: string) =>
     (li) => (li.textContent ?? "").trim() === label
   )!;
 
+/** The heading button of the view whose section is `id`. */
+const title = (id: string) => document.querySelector<HTMLElement>(`#${id} .sideViewTitle`)!;
+
 /** The Worktrees view's section (#506). */
 const worktreesSection = () => document.getElementById("worktreesView")!;
 
@@ -342,6 +345,23 @@ describe("the desktop side views", () => {
     expect(document.getElementById("sideViews")).not.toBeNull();
     expect(document.body.classList.contains("gingSideViews")).toBe(true);
     expect(document.body.firstElementChild?.id).toBe("sideViews");
+  });
+
+  it("tells the host each view the user opens or closes, for a Tab opened later", () => {
+    clickElem(title("remotesView"));
+    clickElem(title("stashView"));
+    clickElem(title("stashView"));
+    clickElem(title("branchesView"));
+    clickElem(title("branchesView"));
+    expect(sideViewPosts()).toEqual([
+      { command: "sideViewSectionOpen", section: "remotes", open: true },
+      { command: "sideViewSectionOpen", section: "stashes", open: false },
+      { command: "sideViewSectionOpen", section: "stashes", open: true },
+      { command: "sideViewSectionOpen", section: "branches", open: false },
+      { command: "sideViewSectionOpen", section: "branches", open: true }
+    ]);
+    // Left as the other tests find it.
+    clickElem(title("remotesView"));
   });
 
   it("draws the tree as VS Code's does: the groups open, the folders closed", () => {

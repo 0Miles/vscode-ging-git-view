@@ -63,6 +63,7 @@ import {
   type SideViewLayout,
   type SideViewRemoteAction,
   type SideViewRequest,
+  type SideViewSectionsOpen,
   type SideViewStateMessage,
   type SideViewToggleField
 } from "./protocol";
@@ -135,11 +136,13 @@ function setTitle(view: HTMLElement, text: string) {
 const expandedByDefault = (node: BranchTreeNode) => node.type === "group";
 
 /** Start the side views in this page, beside `graph`, laid out as `layout`
- *  says — the app's, which the host served the page with (#459). Once per
+ *  says — the app's, which the host served the page with (#459) — its views
+ *  open or closed as `sections` says, the user's last word on each. Once per
  *  page. */
 export function startSideViews(
   graph: GraphInPage,
-  initialLayout: SideViewLayout = DEFAULT_SIDE_VIEW_LAYOUT
+  initialLayout: SideViewLayout = DEFAULT_SIDE_VIEW_LAYOUT,
+  sections: SideViewSectionsOpen = {}
 ): void {
   let layout = initialLayout;
   const style = document.createElement("style");
@@ -149,12 +152,12 @@ export function startSideViews(
   const aside = document.createElement("aside");
   aside.id = "sideViews";
   aside.innerHTML =
-    sectionHtml("branchesView", true) +
-    sectionHtml("remotesView", false /* VS Code's too */) +
-    sectionHtml("stashView", true) +
+    sectionHtml("branchesView", sections.branches ?? true) +
+    sectionHtml("remotesView", sections.remotes ?? false /* VS Code's too */) +
+    sectionHtml("stashView", sections.stashes ?? true) +
     // Closed until the listing says whether there is a linked worktree to go
-    // to (worktreesView.ts).
-    sectionHtml("worktreesView", false);
+    // to (worktreesView.ts), unless the user said otherwise.
+    sectionHtml("worktreesView", sections.worktrees ?? false);
   // The column's edge, dragged or moved by the arrows to resize it (#459):
   // beside the column rather than in it, which clips what overflows it.
   const resizer = document.createElement("div");
@@ -179,10 +182,14 @@ export function startSideViews(
     showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
   });
   const worktreesView = aside.querySelector<HTMLElement>("#worktreesView")!;
-  const worktrees = createWorktreesView(worktreesView, {
-    post,
-    showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
-  });
+  const worktrees = createWorktreesView(
+    worktreesView,
+    {
+      post,
+      showContextMenu: (e, items, source) => graph.showContextMenu(e, items, source)
+    },
+    sections.worktrees !== undefined
+  );
   /** Each view, by the name its title actions are declared under. */
   const TITLE_VIEWS: readonly (readonly [HTMLElement, SideViewName])[] = [
     [branchesView, "branches"],
@@ -848,6 +855,8 @@ export function startSideViews(
     view.querySelector(".sideViewTitle")!.addEventListener("click", () => {
       const open = view.classList.toggle("open");
       view.querySelector(".sideViewTitle")!.setAttribute("aria-expanded", String(open));
+      // The app's from now on: a new Tab and the next launch open it so.
+      post({ command: "sideViewSectionOpen", section: name, open });
     });
     view.querySelector(".sideViewActions")!.addEventListener("click", (e) => {
       const button =

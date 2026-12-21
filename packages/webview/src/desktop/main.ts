@@ -49,7 +49,9 @@ import { startSettingsPage } from "./settings/settingsPage";
 import {
   isSideViewLayout,
   isSideViewStateMessage,
-  type SideViewLayout
+  type SideViewLayout,
+  type SideViewSectionsOpen,
+  sideViewSectionsOpenOf
 } from "./sideViews/protocol";
 import { startSideViews } from "./sideViews/sideViews";
 import { startWelcomePage } from "./welcome/welcomePage";
@@ -138,6 +140,13 @@ function servedSideViewLayout(): SideViewLayout | undefined {
   return isSideViewLayout(served) ? served : undefined;
 }
 
+/** Which side views the host served the page with open or closed: the
+ *  `sideViewSections` global, so they open as the user last left them; each
+ *  view's default without one. */
+function servedSideViewSections(): SideViewSectionsOpen {
+  return sideViewSectionsOpenOf((globalThis as { sideViewSections?: unknown }).sideViewSections);
+}
+
 /** The graph's worktree items (#513), added to its branch and commit menus as
  *  it starts (ADR-0035), and the conflict banner's files' menu (#411), their
  *  words from the side views' state as it comes: this listener drops
@@ -179,7 +188,7 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
         // When it draws its first commit row, for the host's log (#490).
         reportFirstCommitRow(document, postToHost);
         // The side views sit beside the graph, in this page (#399).
-        startSideViews(graph, servedSideViewLayout());
+        startSideViews(graph, servedSideViewLayout(), servedSideViewSections());
         // A graph page is one with a host instance behind it, and the instance
         // is what asks (#390). The settings page has none, so asks nothing.
         listenForHostPrompts();
