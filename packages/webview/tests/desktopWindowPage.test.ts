@@ -47,9 +47,17 @@ const STATE: WindowStateMessage = {
 };
 
 const strip = () => document.getElementById("tabStrip")!;
-/** A pointer's `type` event on `target`, `clientX` along the strip. */
-const pointer = (target: Element, type: string, clientX: number) =>
-  target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX, button: 0 }));
+/** A pointer's `type` event on `target`, `clientX` along the strip: a move
+ *  with the button held unless `held` says otherwise. */
+const pointer = (target: Element, type: string, clientX: number, held = true) =>
+  target.dispatchEvent(
+    new MouseEvent(type, {
+      bubbles: true,
+      clientX,
+      button: 0,
+      buttons: type === "pointermove" && held ? 1 : 0
+    })
+  );
 const tabs = () => Array.from(strip().querySelectorAll<HTMLElement>(".tab"));
 const tabList = () => strip().querySelector<HTMLElement>("[role=tablist]")!;
 const newTabButton = () => strip().querySelector<HTMLElement>(".newTabButton")!;
@@ -247,22 +255,86 @@ describe("the desktop entry on the window's page", () => {
     };
     const ids = () => tabs().map((tab) => Number(tab.dataset.tabId));
 
-    it("moves the Tab among the others as it is dragged, and asks the host to move it on release", async () => {
+    /** How far each Tab's entry is drawn off its place, in pixels. */
+    const shifts = () =>
+      tabs().map((tab) => Number(/translateX\((-?[\d.]+)px\)/.exec(tab.style.transform)?.[1] ?? 0));
+
+    it("lets the Tab follow the pointer past several others in one press, the others making room, and asks the host to move it on release", async () => {
       const mock = await three();
       const first = tabs()[0];
 
       pointer(first, "pointerdown", 50);
       pointer(first, "pointermove", 160);
-      expect(ids()).toEqual([7, 3, 9]);
+      // Drawn under the pointer, lifted; beta slid aside to show where it goes.
       expect(first.classList.contains("dragging")).toBe(true);
+      expect(shifts()).toEqual([110, -100, 0]);
       pointer(first, "pointermove", 260);
-      expect(ids()).toEqual([7, 9, 3]);
+      expect(shifts()).toEqual([200, -100, -100]);
+      // Nothing moved in the document until the release: moving the entry
+      // held by the pointer let go of it, which ended a drag after one step.
+      expect(ids()).toEqual([3, 7, 9]);
       pointer(first, "pointerup", 260);
       // The click a release makes is the drag's, not a click on the Tab.
       first.click();
 
+      expect(ids()).toEqual([7, 9, 3]);
+      expect(shifts()).toEqual([0, 0, 0]);
       expect(first.classList.contains("dragging")).toBe(false);
       expect(mock.sentMessages).toEqual([{ command: "moveTab", id: 3, index: 2 }]);
+    });
+
+    it("keeps the Tab within the strip however far past its end it is dragged", async () => {
+      const mock = await three();
+      const last = tabs()[2];
+
+      pointer(last, "pointerdown", 250);
+      pointer(last, "pointermove", -400);
+      expect(shifts()).toEqual([100, 100, -200]);
+      pointer(last, "pointerup", -400);
+
+      expect(ids()).toEqual([9, 3, 7]);
+      expect(mock.sentMessages).toEqual([{ command: "moveTab", id: 9, index: 0 }]);
+    });
+
+    it("calls the drag off on Escape: the Tab goes back, and its release asks nothing", async () => {
+      const mock = await three();
+      const first = tabs()[0];
+
+      pointer(first, "pointerdown", 50);
+      pointer(first, "pointermove", 260);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(first.classList.contains("dragging")).toBe(false);
+      pointer(first, "pointermove", 160);
+      pointer(first, "pointerup", 160);
+      first.click();
+
+      expect(ids()).toEqual([3, 7, 9]);
+      expect(shifts()).toEqual([0, 0, 0]);
+      expect(mock.sentMessages).toEqual([]);
+    });
+
+    it("ends a drag whose release the strip never heard at the pointer's next move", async () => {
+      const mock = await three();
+      const first = tabs()[0];
+
+      pointer(first, "pointerdown", 50);
+      pointer(first, "pointermove", 160);
+      pointer(first, "pointermove", 160, false);
+
+      expect(first.classList.contains("dragging")).toBe(false);
+      expect(mock.sentMessages).toEqual([{ command: "moveTab", id: 3, index: 1 }]);
+    });
+
+    it("starts no drag from a press the strip never heard end", async () => {
+      const mock = await three();
+      const first = tabs()[0];
+
+      pointer(first, "pointerdown", 50);
+      pointer(first, "pointermove", 160, false);
+      pointer(first, "pointermove", 260);
+
+      expect(first.classList.contains("dragging")).toBe(false);
+      expect(mock.sentMessages).toEqual([]);
     });
 
     it("is a click, not a drag, while the pointer moves only a little", async () => {
@@ -299,6 +371,7 @@ describe("the desktop entry on the window's page", () => {
       pointer(first, "pointercancel", 260);
 
       expect(ids()).toEqual([3, 7, 9]);
+      expect(shifts()).toEqual([0, 0, 0]);
       expect(mock.sentMessages).toEqual([]);
     });
 

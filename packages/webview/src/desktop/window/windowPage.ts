@@ -70,7 +70,22 @@ body.windowPage { margin: 0; padding: 0; overflow: hidden; }
 .tabClose:hover { background: var(--vscode-toolbar-hoverBackground); }
 #tabStrip { z-index: 1; }
 #tabList.draggingTab, #tabList.draggingTab .tab { cursor: grabbing; }
-.tab.dragging { opacity: 0.75; background: var(--vscode-toolbar-hoverBackground); }
+/* While a Tab is dragged the others slide aside to show where it would go, and
+   only it answers the pointer; let go, they slide into place. */
+#tabList.draggingTab .tab { transition: transform 150ms ease; }
+#tabList.draggingTab .tab:hover:not(.dragging) { background: transparent; }
+#tabList.draggingTab .tab.focused:hover:not(.dragging) { background: var(--vscode-editor-background); }
+.tab.settling { transition: transform 150ms ease; }
+/* The dragged Tab, lifted above the others: it follows the pointer at once. */
+#tabList.draggingTab .tab.dragging {
+  position: relative; z-index: 2; transition: none;
+  background: var(--vscode-editor-background); color: var(--vscode-foreground);
+  box-shadow: inset 0 2px 0 var(--vscode-focusBorder), 0 0 10px 2px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+  outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  #tabList.draggingTab .tab, .tab.settling { transition: none; }
+}
 `;
 
 const post: (message: WindowRequest) => void = postToHost;
@@ -218,78 +233,227 @@ function entryRequest(target: EventTarget | null): WindowRequest | null {
  *  it is a drag rather than a click. */
 const DRAG_THRESHOLD = 5;
 /** How close to either end of the tab list, in pixels, a dragged Tab scrolls
- *  the list along, and by how much each time the pointer moves there. */
-const DRAG_EDGE = 24;
-const DRAG_SCROLL_STEP = 12;
+ *  the list along, and how far it scrolls each frame at most — the closer to
+ *  the end, the faster. */
+const DRAG_EDGE = 32;
+const DRAG_SCROLL_MAX = 14;
+/** How long, in milliseconds, entries take to slide into place when a drag
+ *  ends; matches the `.tab.settling` transition. */
+const SETTLE_MS = 150;
 
-/** Where, among the entries of `list` other than `dragged`, an entry dropped
- *  at `x` goes: before the first whose middle is right of `x`. */
-function dropIndex(list: HTMLElement, dragged: HTMLElement, x: number): number {
-  const others = Array.from(list.querySelectorAll<HTMLElement>(".tab[data-tab-id]")).filter(
-    (entry) => entry !== dragged
-  );
-  const index = others.findIndex((entry) => {
-    const box = entry.getBoundingClientRect();
-    return x < box.left + box.width / 2;
+/** The Tabs' entries in `list`, in the order they stand. */
+function entriesOf(list: HTMLElement): HTMLElement[] {
+  return Array.from(list.querySelectorAll<HTMLElement>(".tab[data-tab-id]"));
+}
+
+/** Where, counted with the dragged entry taken out, entry `from` of `slots`
+ *  goes, dragged so it spans `left` to `right`: past every entry before it
+ *  whose middle its left edge has crossed, or every entry after it whose
+ *  middle its right edge has. Edges, not its middle, so it passes the first
+ *  entry and the last even when wider than they are, held within the list.
+ *  `slots` are the entries' spans along the list as they stood when the drag
+ *  began. */
+function dropSlot(
+  slots: readonly { left: number; width: number }[],
+  from: number,
+  left: number,
+  right: number
+): number {
+  let to = from;
+  slots.forEach((slot, index) => {
+    const middle = slot.left + slot.width / 2;
+    if (index < from && left < middle) to--;
+    else if (index > from && right > middle) to++;
   });
-  return index === -1 ? others.length : index;
+  return to;
 }
 
 /** What dragging Tabs along the strip needs of the page. */
 type Dragging = {
   /** Whether a drag is under way: the host's state waits until it ends, so
-   *  the entry under the pointer is not put back meanwhile. */
+   *  the entries under the pointer are not put back meanwhile. */
   active(): boolean;
   /** Whether the click that ends a press was the end of a drag, not a click. */
   swallowClick(): boolean;
 };
 
+/** A drag under way: the entries as they stood when it began, and where the
+ *  dragged one would go now. Positions are along the list's content, its
+ *  scrolling counted in, so they hold as the list scrolls. */
+type Drag = {
+  entries: HTMLElement[];
+  slots: { left: number; width: number }[];
+  from: number;
+  to: number;
+  /** Where along the dragged entry the pointer took hold of it. */
+  grip: number;
+  /** The pointer's latest place across the window. */
+  clientX: number;
+  /** The frame that scrolls the list along next, while the pointer is near
+   *  one of its ends. */
+  frame: number | null;
+};
+
 /**
- * Let the user drag a Tab's entry along `list` to move it: the entry moves
- * among the others as the pointer passes their middles, the list scrolls
- * along near its ends, and on release the host is asked to move the Tab
- * (`moveTab`) — the strip as the host then sends it is the order that holds.
+ * Let the user drag a Tab's entry along `list` to move it, as far as they
+ * like in one press: the entry follows the pointer, lifted above the others,
+ * and the others slide aside to show where it would go; the list scrolls
+ * along while the pointer is near either end. On release the host is asked
+ * to move the Tab (`moveTab`) — the strip as the host then sends it is the
+ * order that holds. Escape, or the pointer taken away, calls the drag off.
  * A press that moves less than `DRAG_THRESHOLD` is a click, as before; one on
  * a Tab's close button never drags. `settled` is told whenever a drag ends.
+ *
+ * The pointer is held by the list, never by the entry: moving an element
+ * along the document lets go of a pointer it holds, which ended a drag after
+ * its first step.
  */
 function startDragging(list: HTMLElement, settled: (moved: boolean) => void): Dragging {
-  let pressed: { entry: HTMLElement; id: number; x: number; pointer: number } | null = null;
-  let dragging: { from: number } | null = null;
+  /** The press on a Tab's entry that may become a drag: where it began, and
+   *  how far along the entry, as drawn then, the pointer took hold. */
+  let pressed: {
+    entry: HTMLElement;
+    id: number;
+    x: number;
+    grip: number;
+    pointer: number;
+  } | null = null;
+  let drag: Drag | null = null;
   let endedDrag = false;
 
-  const indexOf = (entry: HTMLElement) =>
-    Array.from(list.querySelectorAll(".tab[data-tab-id]")).indexOf(entry);
+  /** `clientX` along the list's content. */
+  const along = (clientX: number) => clientX - list.getBoundingClientRect().left + list.scrollLeft;
+
+  /** Put the dragged entry under the pointer and the others where they make
+   *  room for it. */
+  const follow = (d: Drag) => {
+    const dragged = d.slots[d.from];
+    const last = d.slots[d.slots.length - 1];
+    const end = last.left + last.width;
+    const left = Math.min(Math.max(along(d.clientX) - d.grip, 0), end - dragged.width);
+    d.to = dropSlot(d.slots, d.from, left, left + dragged.width);
+    d.entries.forEach((entry, index) => {
+      let shift = 0;
+      if (index === d.from) shift = left - dragged.left;
+      else if (index < d.from && index >= d.to) shift = dragged.width;
+      else if (index > d.from && index <= d.to) shift = -dragged.width;
+      entry.style.transform = shift === 0 ? "" : `translateX(${shift}px)`;
+    });
+  };
+
+  /** How far to scroll the list this frame: toward the end the pointer is
+   *  near, the faster the nearer. */
+  const edgeSpeed = (clientX: number) => {
+    const box = list.getBoundingClientRect();
+    if (clientX < box.left + DRAG_EDGE)
+      return -DRAG_SCROLL_MAX * Math.min(1, (box.left + DRAG_EDGE - clientX) / DRAG_EDGE);
+    if (clientX > box.right - DRAG_EDGE)
+      return DRAG_SCROLL_MAX * Math.min(1, (clientX - (box.right - DRAG_EDGE)) / DRAG_EDGE);
+    return 0;
+  };
+
+  const autoScroll = (d: Drag) => {
+    if (d.frame !== null || typeof requestAnimationFrame !== "function") return;
+    const step = () => {
+      d.frame = null;
+      if (drag !== d) return;
+      const speed = edgeSpeed(d.clientX);
+      if (speed === 0) return;
+      const before = list.scrollLeft;
+      list.scrollLeft += speed;
+      if (list.scrollLeft === before) return;
+      follow(d);
+      d.frame = requestAnimationFrame(step);
+    };
+    d.frame = requestAnimationFrame(step);
+  };
+
+  /** Slide `entries` from where they are seen now to where `place` puts them
+   *  in the list, their drag shifts taken off. */
+  const settle = (entries: HTMLElement[], place: () => void) => {
+    const seen = entries.map((entry) => entry.getBoundingClientRect().left);
+    entries.forEach((entry) => {
+      entry.style.transform = "";
+    });
+    place();
+    entries.forEach((entry, index) => {
+      const offset = seen[index] - entry.getBoundingClientRect().left;
+      if (offset === 0) return;
+      entry.classList.remove("settling");
+      entry.style.transform = `translateX(${offset}px)`;
+      // Drawn where it was seen before it slides from there.
+      void entry.offsetWidth;
+      entry.classList.add("settling");
+      entry.style.transform = "";
+      setTimeout(() => entry.classList.remove("settling"), SETTLE_MS);
+    });
+  };
 
   const end = (drop: boolean) => {
     const press = pressed;
-    const drag = dragging;
+    const d = drag;
     pressed = null;
-    dragging = null;
-    if (press === null || drag === null) return;
+    drag = null;
+    if (press === null || d === null) return;
     endedDrag = true;
+    if (d.frame !== null) cancelAnimationFrame(d.frame);
+    window.removeEventListener("keydown", onKey, true);
     press.entry.classList.remove("dragging");
     list.classList.remove("draggingTab");
     try {
-      press.entry.releasePointerCapture?.(press.pointer);
+      list.releasePointerCapture?.(press.pointer);
     } catch {
       // Released already: the pointer went away.
     }
-    const index = indexOf(press.entry);
-    const moved = drop && index !== drag.from;
-    if (moved) {
-      post({ command: "moveTab", id: press.id, index });
-    } else if (index !== drag.from) {
-      // Called off: back where it was until the host says otherwise.
-      const entries = list.querySelectorAll(".tab[data-tab-id]");
-      const others = Array.from(entries).filter((entry) => entry !== press.entry);
-      list.insertBefore(press.entry, others[drag.from] ?? null);
-    }
+    const moved = drop && d.to !== d.from;
+    settle(d.entries, () => {
+      if (!moved) return;
+      const others = d.entries.filter((entry) => entry !== press.entry);
+      list.insertBefore(press.entry, others[d.to] ?? null);
+    });
+    if (moved) post({ command: "moveTab", id: press.id, index: d.to });
     settled(moved);
+  };
+
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    end(false);
+  };
+
+  const begin = (entry: HTMLElement, pointer: number, grip: number, clientX: number) => {
+    const entries = entriesOf(list);
+    // Still sliding from the last drag: measured where they come to rest.
+    entries.forEach((each) => each.classList.remove("settling"));
+    const listLeft = list.getBoundingClientRect().left - list.scrollLeft;
+    const slots = entries.map((each) => {
+      const box = each.getBoundingClientRect();
+      return { left: box.left - listLeft, width: box.width };
+    });
+    const from = entries.indexOf(entry);
+    drag = {
+      entries,
+      slots,
+      from,
+      to: from,
+      grip,
+      clientX,
+      frame: null
+    };
+    entry.classList.add("dragging");
+    list.classList.add("draggingTab");
+    window.addEventListener("keydown", onKey, true);
+    try {
+      list.setPointerCapture?.(pointer);
+    } catch {
+      // No such pointer any more: the drag still follows the list's moves.
+    }
   };
 
   list.addEventListener("pointerdown", (event) => {
     endedDrag = false;
-    if (event.button !== 0 || !(event.target instanceof Element)) return;
+    if (drag !== null || event.button !== 0 || !(event.target instanceof Element)) return;
     if (event.target.closest(".tabClose") !== null) return;
     const entry = event.target.closest<HTMLElement>(".tab[data-tab-id]");
     if (entry === null) return;
@@ -297,37 +461,34 @@ function startDragging(list: HTMLElement, settled: (moved: boolean) => void): Dr
       entry,
       id: Number(entry.dataset.tabId),
       x: event.clientX,
+      // As drawn, still sliding from a drag just ended among them: the entry
+      // stays under the pointer where it was taken hold of.
+      grip: event.clientX - entry.getBoundingClientRect().left,
       pointer: event.pointerId
     };
   });
   list.addEventListener("pointermove", (event) => {
     if (pressed === null) return;
-    if (dragging === null) {
-      if (Math.abs(event.clientX - pressed.x) < DRAG_THRESHOLD) return;
-      dragging = { from: indexOf(pressed.entry) };
-      pressed.entry.classList.add("dragging");
-      list.classList.add("draggingTab");
-      try {
-        pressed.entry.setPointerCapture?.(pressed.pointer);
-      } catch {
-        // No such pointer any more: the drag still follows the list's moves.
-      }
+    // Released where the list did not hear it: the press is over.
+    if ((event.buttons & 1) === 0) {
+      if (drag === null) pressed = null;
+      else end(true);
+      return;
     }
-    const box = list.getBoundingClientRect();
-    if (event.clientX < box.left + DRAG_EDGE) list.scrollLeft -= DRAG_SCROLL_STEP;
-    else if (event.clientX > box.right - DRAG_EDGE) list.scrollLeft += DRAG_SCROLL_STEP;
-    const index = dropIndex(list, pressed.entry, event.clientX);
-    const others = Array.from(list.querySelectorAll(".tab[data-tab-id]")).filter(
-      (entry) => entry !== pressed!.entry
-    );
-    const before = others[index] ?? null;
-    if (pressed.entry.nextElementSibling !== before) list.insertBefore(pressed.entry, before);
+    if (drag === null) {
+      if (Math.abs(event.clientX - pressed.x) < DRAG_THRESHOLD) return;
+      begin(pressed.entry, pressed.pointer, pressed.grip, event.clientX);
+    }
+    const d = drag!;
+    d.clientX = event.clientX;
+    follow(d);
+    autoScroll(d);
   });
   list.addEventListener("pointerup", () => end(true));
   list.addEventListener("pointercancel", () => end(false));
   list.addEventListener("lostpointercapture", () => end(true));
   return {
-    active: () => dragging !== null,
+    active: () => drag !== null,
     swallowClick: () => {
       const swallow = endedDrag;
       endedDrag = false;
