@@ -168,6 +168,48 @@ The installers are not signed, so the first launch needs one extra step:
 **Help › Check for Updates...** (on macOS, **GING › Check for Updates...**) looks for a new version
 now.
 
+#### Installing from a clone (for developers)
+
+Building GING yourself avoids the unsigned installers' extra steps: a `GING.app` built on your Mac
+is not quarantined, so macOS opens it without the trip to Privacy & Security, now and after every
+update. It works the same way on Windows and Linux, and lets you follow `main` between releases.
+You need Git, Node.js (`^20.19.0 || >=22.12.0`) and pnpm.
+
+```bash
+git clone https://github.com/0Miles/vscode-ging-git-view.git ging
+```
+
+```bash
+cd ging && pnpm desktop:install --channel release
+```
+
+This builds the checked-out source and installs it, replacing the copy installed before:
+
+| Platform | Installed at                          | `ging` command                                                                          |
+| -------- | ------------------------------------- | --------------------------------------------------------------------------------------- |
+| macOS    | `/Applications/GING.app`              | **GING › Install 'ging' Command in PATH** (linked for you if `/usr/local/bin` is yours) |
+| Windows  | `%LOCALAPPDATA%\Programs\GING-source` | Added to your `PATH`; a Start menu shortcut too                                         |
+| Linux    | `~/.local/share/ging-source`          | Linked at `~/.local/bin/ging`; a desktop entry too                                      |
+
+`GING_INSTALL_DIR` puts it elsewhere (on macOS, the folder `GING.app` goes in). Quit GING before
+installing.
+
+The copy updates itself from the clone, as the released ones do from the releases page: it looks a
+minute after it starts and once a day, and **Check for Updates...** looks now. A newer version is
+built in the clone in the background; once it is built, choose **Restart Now**, or **Later** to
+install it when GING quits. What it follows is the clone's channel:
+
+- `release` — the newest `vX.Y.Z` tag.
+- `main` (the default) — the newest commit on `main`.
+
+Change it with `--channel` on `pnpm desktop:install` or `pnpm desktop:update`, or with
+`git config ging.updateChannel main|release` in the clone. GING moves the clone itself (a fast-forward
+of `main`, or a checkout of the tag), so it updates only while the clone has no uncommitted changes;
+keep a separate clone for your own work. `pnpm desktop:update` does the same from a terminal.
+
+On Linux systems that restrict unprivileged user namespaces (Ubuntu 24.04 and later), the install
+prints the one `sudo` command Electron's sandbox needs; updates keep it while Electron is unchanged.
+
 #### The `ging` command
 
 `ging [path]` opens the repository at `path`, or the one the terminal is in, in GING. The Windows

@@ -148,7 +148,22 @@ describe("which copies of GING update themselves", () => {
   ] as const)(
     "%s, packaged %s, env %j, executable %s: %s",
     (platform, packaged, env, execPath, kind) => {
-      expect(updateKind({ platform, packaged, env, execPath })).toBe(kind);
+      expect(updateKind({ platform, packaged, env, execPath, fromSource: false })).toBe(kind);
+    }
+  );
+
+  // Installed from a clone (ADR-0043): it updates from the clone on every
+  // platform, never from the Releases; unpackaged, it is a dev run.
+  it.each([
+    ["darwin", true, {}, "/Applications/GING.app/Contents/MacOS/GING", "source"],
+    ["win32", true, {}, "C:\\Users\\a\\AppData\\Local\\Programs\\GING-source\\GING.exe", "source"],
+    ["linux", true, {}, "/home/a/.local/share/ging-source/ging", "source"],
+    ["linux", true, OWN_MOUNT, IN_OWN_MOUNT, "source"],
+    ["darwin", false, {}, "/dev/Electron", null]
+  ] as const)(
+    "from a clone: %s, packaged %s, env %j, executable %s: %s",
+    (platform, packaged, env, execPath, kind) => {
+      expect(updateKind({ platform, packaged, env, execPath, fromSource: true })).toBe(kind);
     }
   );
 
@@ -295,6 +310,19 @@ describe("a downloaded version", () => {
     await updates.checkNow();
     expect(updater.checkForUpdates).toHaveBeenCalledTimes(1);
     expect(boxes).toEqual([restartQuestion, restartQuestion]);
+  });
+
+  it("from a clone, is said from the menu as it starts building there", async () => {
+    const download = deferred<unknown>();
+    const { updates, boxes, createUpdater } = controller(fakeUpdater(available(download.promise)), {
+      kind: "source"
+    });
+    const asked = updates.checkNow();
+    await settle();
+    expect(createUpdater).toHaveBeenCalledWith("source");
+    expect(boxes).toEqual([{ type: "info", message: "<desktop.update.building:1.3.0>" }]);
+    download.resolve([]);
+    await asked;
   });
 
   it("is said from the menu as it starts downloading, and asked about once it is in", async () => {

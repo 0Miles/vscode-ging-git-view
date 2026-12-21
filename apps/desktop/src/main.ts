@@ -122,6 +122,15 @@ import {
 import { createSettingsWindow, type SettingsWindow } from "./settingsWindow";
 import { tellOfSettingWrites } from "./settingWrites";
 import { createSharedServices, desktopGitPath, type SharedServices } from "./sharedServices";
+import {
+  createSourceUpdater,
+  installedCopy,
+  installScript,
+  readSourceBuild,
+  type ScriptResult,
+  scriptEnv,
+  type SourceUpdater
+} from "./sourceUpdate";
 import { createStatisticsWindow, type StatisticsWindow } from "./statisticsWindow";
 import { tabMenuTemplate } from "./tabMenu";
 import { createTabsShowing } from "./tabsShowing";
@@ -468,6 +477,8 @@ if (cliArgs !== null) {
   let clonesEnded: Promise<unknown> = Promise.resolve();
   /** The app updating itself (#711, ADR-0040), once the app is ready. */
   let updates: UpdateController | null = null;
+  /** A copy installed from a clone: its updater, once made (ADR-0043). */
+  let sourceUpdater: SourceUpdater | null = null;
 
   const tabList = () => tabWindow?.tabs.list() ?? [];
   const focusedTab = () => tabWindow?.tabs.focused() ?? null;
@@ -981,6 +992,7 @@ if (cliArgs !== null) {
     // No more checks; a version downloaded installs as the app quits
     // (electron-updater's own `quit` handler), said in the log first.
     updates?.dispose();
+    sourceUpdater?.quitting();
     disposeWindow();
     void clonesEnded
       .then(async () => {
@@ -1003,6 +1015,9 @@ if (cliArgs !== null) {
   void app.whenReady().then(async () => {
     // After ready: the locale is not known before it. Before the window, whose
     // first paint is in the theme the user left the app in.
+    // Installed from a clone (scripts/desktop-install.js): it updates from
+    // there, running the script with the node that built it (ADR-0043).
+    const source = app.isPackaged ? readSourceBuild(app.getAppPath()) : null;
     const host = createSharedServices({
       userDataPath: app.getPath("userData"),
       locale: app.getLocale(),
@@ -1012,7 +1027,14 @@ if (cliArgs !== null) {
       clipboard: createDesktopClipboard(clipboard),
       os: systemOs,
       hostVersions: [
-        { name: "GING", version: app.getVersion() },
+        {
+          name: "GING",
+          // A copy from a clone names its commit: main moves between releases.
+          version:
+            source === null
+              ? app.getVersion()
+              : `${app.getVersion()} (${source.commit.slice(0, 7)})`
+        },
         { name: "Electron", version: process.versions.electron },
         { name: "Chromium", version: process.versions.chrome }
       ]
@@ -1024,11 +1046,59 @@ if (cliArgs !== null) {
         platform: process.platform,
         packaged: app.isPackaged,
         env: process.env,
-        execPath: process.execPath
+        execPath: process.execPath,
+        fromSource: source !== null
       }),
       // Loaded only for a copy that updates itself, at its first check: a
       // helper start (ADR-0039) or another copy never loads it.
       createUpdater: async (kind) => {
+        if (kind === "source" && source !== null) {
+          const script = installScript(source);
+          const env = () => scriptEnv(source, process.env, host.gitPath(), path.delimiter);
+          const made = createSourceUpdater({
+            source,
+            version: app.getVersion(),
+            target: installedCopy(process.platform, process.execPath),
+            pid: process.pid,
+            run: (args) =>
+              new Promise<ScriptResult>((resolve) => {
+                childProcess.execFile(
+                  source.node,
+                  [script, ...args],
+                  {
+                    cwd: source.checkout,
+                    env: env(),
+                    maxBuffer: 64 * 1024 * 1024,
+                    windowsHide: true
+                  },
+                  (error, stdout, stderr) => {
+                    const code =
+                      error === null ? 0 : typeof error.code === "number" ? error.code : 1;
+                    resolve({ code, stdout, stderr: stderr || (error?.message ?? "") });
+                  }
+                );
+              }),
+            startDetached: (args) =>
+              new Promise<void>((resolve, reject) => {
+                const child = childProcess.spawn(source.node, [script, ...args], {
+                  cwd: source.checkout,
+                  env: env(),
+                  detached: true,
+                  stdio: "ignore",
+                  windowsHide: true
+                });
+                child.once("error", reject);
+                child.once("spawn", () => {
+                  child.unref();
+                  resolve();
+                });
+              }),
+            quit: () => app.quit(),
+            log: (message) => logger.log(message)
+          });
+          sourceUpdater = made;
+          return made;
+        }
         const { AppImageUpdater, NsisUpdater } = await import("electron-updater");
         return kind === "nsis" ? new NsisUpdater() : new AppImageUpdater();
       },
