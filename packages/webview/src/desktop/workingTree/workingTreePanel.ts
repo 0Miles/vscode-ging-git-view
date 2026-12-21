@@ -20,7 +20,10 @@ import type {
 import { childRebaseProgressText } from "@ging/webview/childRebaseProgress";
 import { conflictOpenItems } from "@ging/webview/desktop/conflictOpen/conflictMenu";
 import { postToHost } from "@ging/webview/desktop/postToHost";
-import { isSideViewLayoutMessage } from "@ging/webview/desktop/sideViews/protocol";
+import {
+  isSideViewLayoutMessage,
+  type SideViewRequest
+} from "@ging/webview/desktop/sideViews/protocol";
 import { escapeHtml } from "@ging/webview/utils/html";
 import { svgIcons } from "@ging/webview/utils/icons";
 
@@ -174,6 +177,7 @@ const LETTERS: Record<WorkingTreeFile["change"], string> = {
 };
 
 const post: (message: WorkingTreeRequest) => void = postToHost;
+const postToColumn: (message: SideViewRequest) => void = postToHost;
 
 /** The paths that name `file` in the index: a staged rename by both its ends. */
 function pathsOf(file: WorkingTreeFile): string[] {
@@ -439,9 +443,14 @@ export function startWorkingTreePanel(
    *  Control View does, as VS Code's focuses its input. */
   let focusBox = false;
 
+  /** Open or close the view, the user's word on it: the app's from now on,
+   *  so a new Tab and the next launch open it so, as the column's other
+   *  views (`sideViewSectionOpen`). */
   const setOpen = (open: boolean) => {
+    const was = view.classList.contains("open");
     view.classList.toggle("open", open);
     titleButton.setAttribute("aria-expanded", String(open));
+    if (open !== was) postToColumn({ command: "sideViewSectionOpen", section: "changes", open });
     lookAgain();
   };
 

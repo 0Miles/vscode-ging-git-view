@@ -204,7 +204,11 @@ describe("the working tree panel", () => {
 
     expect(isOpen()).toBe(true);
     expect(panel().querySelector(".sideViewTitle")!.getAttribute("aria-expanded")).toBe("true");
-    expect(mock.sentMessages).toEqual([{ command: "workingTreeLoad" }]);
+    expect(mock.sentMessages).toEqual([
+      // Opened: the app's from now on (the panel's open state, below).
+      { command: "sideViewSectionOpen", section: "changes", open: true },
+      { command: "workingTreeLoad" }
+    ]);
   });
 
   it("reads the working tree at once when it starts in sight, and has no tree's role", async () => {
@@ -748,11 +752,18 @@ describe("the working tree panel", () => {
 
     expect(isOpen()).toBe(false);
     expect(chevron.getAttribute("aria-expanded")).toBe("false");
-    expect(mock.sentMessages).toEqual([]);
+    // Nothing read; the closing kept (the panel's open state, below).
+    expect(mock.sentMessages).toEqual([
+      { command: "sideViewSectionOpen", section: "changes", open: false }
+    ]);
+    mock.sentMessages.length = 0;
 
     chevron.click();
     expect(isOpen()).toBe(true);
-    expect(mock.sentMessages).toEqual([{ command: "workingTreeLoad" }]);
+    expect(mock.sentMessages).toEqual([
+      { command: "sideViewSectionOpen", section: "changes", open: true },
+      { command: "workingTreeLoad" }
+    ]);
   });
 });
 
@@ -762,6 +773,38 @@ const press = (target: Element, key: string) =>
 
 // A file's diff (#460): a row of the staged or unstaged list opens it in the
 // diff viewer, where its hunks are staged or unstaged (#406).
+// The view's open state is the app's, as the column's other views' are: a new
+// Tab and the next launch open it as the user last left it.
+/** What `mock`'s page told the host of the views' open state. */
+const remembered = (mock: { sentMessages: unknown[] }) =>
+  mock.sentMessages.filter((msg) => (msg as { command: string }).command === "sideViewSectionOpen");
+
+describe("the working tree panel's open state", () => {
+  it("tells the host each time its heading's chevron opens or closes it", async () => {
+    const mock = await load(true);
+    const title = panel().querySelector<HTMLElement>(".sideViewTitle")!;
+
+    title.click();
+    title.click();
+
+    expect(remembered(mock)).toEqual([
+      { command: "sideViewSectionOpen", section: "changes", open: false },
+      { command: "sideViewSectionOpen", section: "changes", open: true }
+    ]);
+  });
+
+  it("tells the host when Open Source Control View opens it, and not when it is open already", async () => {
+    const mock = await load(false);
+    hear({ command: "workingTreeShow" });
+    hear(answer("workingTreeLoad"));
+    hear({ command: "workingTreeShow" });
+
+    expect(remembered(mock)).toEqual([
+      { command: "sideViewSectionOpen", section: "changes", open: true }
+    ]);
+  });
+});
+
 /** A tree's worth of changes: folders to compact, sort and act on. */
 const TREE_STATUS: WorkingTreeStatus = {
   branch: "main",

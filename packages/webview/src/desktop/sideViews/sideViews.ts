@@ -156,8 +156,9 @@ export function startSideViews(
   const aside = document.createElement("aside");
   aside.id = "sideViews";
   aside.innerHTML =
-    // Open, as VS Code's Changes view is.
-    sectionHtml("changesView", true) +
+    // Open, as VS Code's Changes view is, unless the user closed it; the
+    // working tree panel's chevron says so (workingTreePanel.ts).
+    sectionHtml("changesView", sections.changes ?? true) +
     sectionHtml("branchesView", sections.branches ?? true) +
     sectionHtml("remotesView", sections.remotes ?? false /* VS Code's too */) +
     sectionHtml("stashView", sections.stashes ?? true) +

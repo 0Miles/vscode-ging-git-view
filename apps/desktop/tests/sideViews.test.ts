@@ -760,14 +760,16 @@ describe("the desktop side views' host half", () => {
 
     await views.receive({ command: "sideViewSectionOpen", section: "remotes", open: true });
     await views.receive({ command: "sideViewSectionOpen", section: "stashes", open: false });
-    expect(layout.getSections()).toEqual({ remotes: true, stashes: false });
+    await views.receive({ command: "sideViewSectionOpen", section: "changes", open: false });
+    expect(layout.getSections()).toEqual({ remotes: true, stashes: false, changes: false });
 
     // A Tab already open keeps its views as its user left them.
     expect(posted.filter((m) => m.command === "sideViewLayout")).toHaveLength(layoutsBefore);
     // What a Tab opened later reads.
     expect(createSideViewLayoutStore(layoutStorage.open().global).getSections()).toEqual({
       remotes: true,
-      stashes: false
+      stashes: false,
+      changes: false
     });
   });
 

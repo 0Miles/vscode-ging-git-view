@@ -60,12 +60,18 @@ export type SideViewLayout = { width: number; shown: boolean };
 export const DEFAULT_SIDE_VIEW_LAYOUT: SideViewLayout = { width: SIDE_VIEW_WIDTH, shown: true };
 
 /** The column's views, top to bottom. */
-export const SIDE_VIEW_SECTIONS = ["branches", "remotes", "stashes", "worktrees"] as const;
+export const SIDE_VIEW_SECTIONS = [
+  "changes",
+  "branches",
+  "remotes",
+  "stashes",
+  "worktrees"
+] as const;
 export type SideViewSection = (typeof SIDE_VIEW_SECTIONS)[number];
 
 /** Which views the user last left open or closed: the app's, as the layout
  *  is, so a new Tab and the next launch open them so. A view not in it opens
- *  as it does until the user says otherwise — Branches and Stash open,
+ *  as it does until the user says otherwise — Changes, Branches and Stash open,
  *  Remotes closed, Worktrees as its listing says (worktreesView.ts). Not sent
  *  to a page already open: each page keeps the views as its user left them. */
 export type SideViewSectionsOpen = Partial<Record<SideViewSection, boolean>>;

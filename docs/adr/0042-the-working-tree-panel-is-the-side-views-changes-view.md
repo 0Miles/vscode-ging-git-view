@@ -9,7 +9,7 @@ status: accepted
 **桌面版照這個排法：面板改成側檢視欄(ADR-0033)的第一個區段 `#changesView`,標題是「變更」,下面才是分支、遠端、Stash、Worktrees。** 右側直欄拿掉。
 
 - **區段由側檢視做，內容由面板填。** [sideViews.ts](../../packages/webview/src/desktop/sideViews/sideViews.ts) 的 `startSideViews` 在欄位最上面做出 `changesView`(預設展開)並把它交回去;桌面入口把它交給 `startWorkingTreePanel(view, options)`([workingTreePanel.ts](../../packages/webview/src/desktop/workingTree/workingTreePanel.ts))。面板負責區段裡的一切：標題文字、標題列的 Commit(✓)與重新整理按鈕、標題的展開 / 折疊、內文。側檢視只管它在欄裡的位置與份量(`#changesView.open` 依內容長高，最多佔欄的一半，其餘留給下面的檢視)。
-- **只在看得到時讀 status。** 區段展開、欄位顯示時才算「看得到」:啟動時看得到就讀一次;`refresh` 時看得到才讀;折疊後再展開、或欄位從隱藏變顯示(面板也聽 `sideViewLayout`)時再讀。區段的展開狀態不記，與其他側檢視一樣每次預設展開。`ging.workingTree.open` 不再使用。
+- **只在看得到時讀 status。** 區段展開、欄位顯示時才算「看得到」:啟動時看得到就讀一次;`refresh` 時看得到才讀;折疊後再展開、或欄位從隱藏變顯示(面板也聽 `sideViewLayout`)時再讀。區段的展開狀態與其他側檢視一樣記在 app 的全域設定(#744 的 `sideViewSectionOpen`,區段名 `changes`):使用者用標題的 chevron 折疊或展開、或 Open Source Control View 把折疊的它打開時，面板告訴宿主;新 Tab 與下次啟動照最後的狀態，沒有記錄時預設展開。已經開著的 Tab 不跟著變。`ging.workingTree.open` 不再使用。
 - **Open Source Control View 打開它。** 宿主的 `openScmView` 先 `sideViewLayout.setShown(true)`(欄位被 View 選單藏起來時顯示回來，每個 Tab 一起，選單的勾選跟著更新),再送 `workingTreeShow`;面板展開區段、重讀一次 status,畫好之後把焦點給訊息框 —— VS Code 打開原始檔控制時焦點也在輸入框。
 - **群組照 VS Code 的資源群組畫。** 合併衝突、已暫存的變更、變更各有一列標題：左邊的箭頭折疊它，右邊是檔案數，「全部暫存」/「全部取消暫存」在滑鼠或焦點到那一列時才出現。折疊狀態只留在這一頁。
 - **清單或樹狀，照 VS Code 的切換。** 標題列第一顆鈕在清單與樹狀之間切換(圖示與提示是「另一種」),選擇記在頁面的 `localStorage`(`ging.changes.viewMode`),讀寫失敗就當成清單。樹狀時資料夾在前、檔案在後，各依名稱排;只裝一個資料夾、沒有檔案的資料夾跟它合成一列(`a/b`),與 VS Code 的 compact folders 相同。資料夾可以點、Enter、Space 或左右鍵展開折疊，折疊狀態只留在這一頁。
