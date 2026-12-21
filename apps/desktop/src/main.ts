@@ -1339,7 +1339,9 @@ if (cliArgs !== null) {
             l10n: strings,
             nonce: getNonce(),
             // The column opens as the app last left it (#459).
-            sideViewLayout: host.sideViewLayout.get()
+            sideViewLayout: host.sideViewLayout.get(),
+            // Its views open as the user last left them.
+            sideViewSections: host.sideViewLayout.getSections()
           }
         }),
         instance,

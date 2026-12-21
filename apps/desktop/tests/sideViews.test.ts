@@ -752,6 +752,25 @@ describe("the desktop side views' host half", () => {
     });
   });
 
+  it("keeps the views the page's user opened or closed, for a Tab opened later, and tells no Tab", async () => {
+    const { views, posted, layout, layoutStorage, settled } = setUp();
+    views.receive({ command: "sideViewReady" });
+    await settled();
+    const layoutsBefore = posted.filter((m) => m.command === "sideViewLayout").length;
+
+    await views.receive({ command: "sideViewSectionOpen", section: "remotes", open: true });
+    await views.receive({ command: "sideViewSectionOpen", section: "stashes", open: false });
+    expect(layout.getSections()).toEqual({ remotes: true, stashes: false });
+
+    // A Tab already open keeps its views as its user left them.
+    expect(posted.filter((m) => m.command === "sideViewLayout")).toHaveLength(layoutsBefore);
+    // What a Tab opened later reads.
+    expect(createSideViewLayoutStore(layoutStorage.open().global).getSections()).toEqual({
+      remotes: true,
+      stashes: false
+    });
+  });
+
   it("says why a batch action had nothing left to act on", () => {
     const { views, told } = setUp();
 

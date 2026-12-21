@@ -100,16 +100,20 @@ export function createWorktreesView(
   deps: {
     post(message: SideViewRequest): void;
     showContextMenu: (e: Event, items: ContextMenuElement[], source: HTMLElement) => void;
-  }
+  },
+  /** Whether the view opens as the user last left it, in this Tab or another
+   *  before it: then the listing leaves it so. */
+  remembered = false
 ): WorktreesView {
   const body = view.querySelector<HTMLElement>(".sideViewBody")!;
   const title = view.querySelector<HTMLElement>(".sideViewTitle")!;
   let state: SideViewStateMessage | null = null;
   /** The row holding the tree's tab stop, by key. */
   let focusKey: string | null = null;
-  /** Whether the user opened or closed the view on this page: from then on
-   *  it stays as they left it, whatever the listing. */
-  let userToggled = false;
+  /** Whether the user opened or closed the view, on this page or as the app
+   *  remembers it: from then on it stays as they left it, whatever the
+   *  listing. */
+  let userToggled = remembered;
 
   const worktrees = (): SideViewWorktree[] => state?.worktrees ?? [];
   const worktreeOf = (path: string | undefined) =>
