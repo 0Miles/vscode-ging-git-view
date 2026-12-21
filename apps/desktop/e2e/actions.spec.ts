@@ -724,14 +724,15 @@ test("every message the dispatch handles finishes, and the webview reports no fa
         await noErrorDialog();
       }
     }),
-    // No longer a stub (#403): the working tree panel beside the graph opens,
-    // and reads the working tree; nothing is said, nothing opens outside.
+    // No longer a stub (#403): the working tree panel — the side views'
+    // Changes view — opens, and reads the working tree; nothing is said,
+    // nothing opens outside.
     step("openScmView", () => ({}), {
       answer: (msg) => (msg.command as string) === "workingTreeStatus",
       check: async (answer, outside) => {
         expect(answer).toMatchObject({ request: "workingTreeLoad", error: null });
         expect(outside).toEqual([]);
-        await expect(page.locator("#workingTree")).toBeVisible();
+        await expect(page.locator("#changesView")).toBeVisible();
         await noErrorDialog();
       }
     }),

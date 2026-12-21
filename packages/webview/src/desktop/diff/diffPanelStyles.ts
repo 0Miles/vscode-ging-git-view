@@ -5,9 +5,9 @@
  * (`apps/desktop/tests/theme.test.ts`).
  *
  * The viewer covers the graph's area and nothing else: the side-view column
- * (#399) and the working tree column (#403) each say how wide they are in
- * the variable named for them, on `<html>` or `<body>`, and the viewer leaves
- * them that much room. The file history column (#408), over the graph's area
+ * (#399), the working tree panel's too (#403), says how wide it is in the
+ * variable named for it, on `<html>`, and the viewer leaves it that much
+ * room. The file history column (#408), over the graph's area
  * at its left, does the same in its own variable, and the viewer opens to
  * its right, the list it was opened from still in view. Between the graph's
  * floating layers (300) and the graph's dialog backing (400): a dialog the
@@ -24,7 +24,7 @@ export const DIFF_PANEL_STYLES = `
   top: 0;
   bottom: 0;
   left: calc(var(--ging-side-view-width, 0px) + var(--ging-file-history-width, 0px));
-  right: var(--ging-working-tree-width, 0px);
+  right: 0;
   z-index: 350;
   display: flex;
   flex-direction: column;

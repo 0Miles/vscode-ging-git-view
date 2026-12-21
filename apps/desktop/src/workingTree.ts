@@ -1,4 +1,4 @@
-/* A Tab's working tree panel (#403), as the main process answers it: each of
+/* A Tab's working tree panel (#403) — its side views' Changes view — as the main process answers it: each of
  * the panel's requests handed to core's working tree service, and its answer
  * put back in the panel's words. Apart from Electron, so the tests drive it
  * as the page does. */
@@ -22,7 +22,8 @@ export function workingTreeStrings(
   const t = (key: string, ...args: string[]) => l10n.t(`desktop.workingTree.${key}`, ...args);
   return {
     title: t("title"),
-    close: t("close"),
+    // The column's other views' Refresh, in the same words.
+    refresh: l10n.t("desktop.sideView.refresh"),
     message: t("message", platform === "darwin" ? "⌘Enter" : "Ctrl+Enter"),
     commit: t("commit"),
     staged: t("staged"),
@@ -83,7 +84,19 @@ export function workingTreeStrings(
       remaining: l10n.t("conflict.childRebase.remaining", "{0}")
     },
     continue: l10n.t("conflict.continue"),
-    abort: l10n.t("conflict.abort")
+    abort: l10n.t("conflict.abort"),
+    openFile: t("openFile"),
+    discard: t("discard"),
+    discardAll: t("discardAll"),
+    // Filled in by the panel, which knows the file or the count.
+    discardOne: t("discardOne", "{0}"),
+    deleteOne: t("deleteOne", "{0}"),
+    discardMany: t("discardMany", "{0}"),
+    discardManyUntracked: t("discardManyUntracked", "{0}"),
+    discardConfirm: t("discardConfirm"),
+    deleteConfirm: t("deleteConfirm"),
+    viewAsTree: t("viewAsTree"),
+    viewAsList: t("viewAsList")
   };
 }
 
@@ -92,6 +105,9 @@ export function workingTreeStrings(
  *  question before one still holding markers is marked resolved. */
 export type WorkingTreeConflicts = Pick<ConflictCommands, "confirmResolve"> & {
   openConflict(file: string, using?: ConflictOpener): Promise<void>;
+  /** Open the working tree's `file`, by its path in the repository, as the
+   *  graph's Open File does (`Opener.openFile`); rejects when it could not. */
+  openFile(file: string): PromiseLike<unknown>;
 };
 
 /** Answer one of the panel's requests: the working tree after it, why it
@@ -114,6 +130,17 @@ export async function answerWorkingTree(
         return service.stage(request.paths);
       case "workingTreeUnstage":
         return service.unstage(request.paths);
+      // Asked about in the panel, which knows which are untracked.
+      case "workingTreeDiscard":
+        return service.discard(request.paths);
+      case "workingTreeOpenFile": {
+        const failed = await Promise.resolve(conflicts.openFile(request.path)).then(
+          () => null,
+          (e: unknown) => (e instanceof Error ? e.message : String(e))
+        );
+        const read = await service.status();
+        return failed === null ? read : { ...read, error: failed };
+      }
       case "workingTreeCommit":
         return service.commit({
           message: request.message,

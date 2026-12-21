@@ -77,12 +77,9 @@ describe("the side views served the user's last word on each view", () => {
 
   it("opens each view as the defaults say without one", async () => {
     await load(undefined);
-    expect(["branchesView", "remotesView", "stashView", "worktreesView"].map(isOpen)).toEqual([
-      true,
-      false,
-      true,
-      false
-    ]);
+    expect(
+      ["changesView", "branchesView", "remotesView", "stashView", "worktreesView"].map(isOpen)
+    ).toEqual([true, true, false, true, false]);
   });
 
   it("opens or closes each view as it was left, its heading saying so", async () => {
@@ -92,6 +89,12 @@ describe("the side views served the user's last word on each view", () => {
     expect(isOpen("remotesView")).toBe(true);
     expect(expanded("remotesView")).toBe("true");
     expect(isOpen("stashView")).toBe(false);
+  });
+
+  it("keeps the Changes view closed as it was left", async () => {
+    await load({ changes: false });
+    expect(isOpen("changesView")).toBe(false);
+    expect(expanded("changesView")).toBe("false");
   });
 
   it("keeps the Worktrees view as it was left, whatever the listing", async () => {

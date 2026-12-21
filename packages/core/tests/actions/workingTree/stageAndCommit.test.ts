@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   commitChanges,
+  discardFiles,
   resolveFiles,
   stageFiles,
   unstageFiles
@@ -91,6 +92,45 @@ describe("stageFiles", () => {
     await stageFiles(simpleGit(r), ["[ab].txt"]);
 
     expect(short(r)).toBe(["A  [ab].txt", "?? a.txt", "?? b.txt"].join("\n"));
+  });
+});
+
+describe("discardFiles", () => {
+  it("puts tracked files back as the index has them, deletes untracked ones, and leaves the rest", async () => {
+    const r = repo();
+    for (const name of ["g", "staged"]) fs.writeFileSync(path.join(r, name), name);
+    git(["add", "g", "staged"], r);
+    git(["commit", "-qm", "g and staged"], r);
+    fs.writeFileSync(path.join(r, "f"), "changed");
+    fs.rmSync(path.join(r, "g"));
+    fs.writeFileSync(path.join(r, "staged"), "staged change");
+    git(["add", "staged"], r);
+    fs.writeFileSync(path.join(r, "staged"), "staged change, then more");
+    fs.mkdirSync(path.join(r, "dir"));
+    fs.writeFileSync(path.join(r, "dir", "new"), "new");
+    fs.writeFileSync(path.join(r, "left"), "left alone");
+
+    await discardFiles(simpleGit(r), ["f", "g", "staged", "dir/new"]);
+
+    expect(short(r)).toBe(["M  staged", "?? left"].join("\n"));
+    expect(fs.readFileSync(path.join(r, "f"), "utf8")).toBe("x");
+    expect(fs.readFileSync(path.join(r, "staged"), "utf8")).toBe("staged change");
+    expect(fs.existsSync(path.join(r, "dir", "new"))).toBe(false);
+  });
+
+  it("takes each path as written, and leaves a conflicted file alone", async () => {
+    const r = makeMergeConflict(["a.txt"]);
+    cleanUp.push(r);
+    fs.writeFileSync(path.join(r, "[ab].txt"), "new");
+    fs.writeFileSync(path.join(r, "b.txt"), "new too");
+    const conflicted = fs.readFileSync(path.join(r, "a.txt"), "utf8");
+
+    await discardFiles(simpleGit(r), ["[ab].txt", "a.txt"]);
+
+    expect(fs.existsSync(path.join(r, "[ab].txt"))).toBe(false);
+    expect(fs.existsSync(path.join(r, "b.txt"))).toBe(true);
+    expect(fs.readFileSync(path.join(r, "a.txt"), "utf8")).toBe(conflicted);
+    expect(rawOut(r, "diff", "--name-only", "--diff-filter=U").trim()).toBe("a.txt");
   });
 });
 

@@ -59,16 +59,22 @@ export type SideViewLayout = { width: number; shown: boolean };
 
 export const DEFAULT_SIDE_VIEW_LAYOUT: SideViewLayout = { width: SIDE_VIEW_WIDTH, shown: true };
 
-/** The column's views, top to bottom. */
+/** The column's own views, top to bottom: the ones it draws, under the
+ *  Changes view the working tree panel draws (ADR-0042). */
 export const SIDE_VIEW_SECTIONS = ["branches", "remotes", "stashes", "worktrees"] as const;
 export type SideViewSection = (typeof SIDE_VIEW_SECTIONS)[number];
 
+/** Every view in the column, top to bottom: the Changes view and the
+ *  column's own. Each opens and closes alike, and is kept alike. */
+export const SIDE_VIEW_OPENABLE_SECTIONS = ["changes", ...SIDE_VIEW_SECTIONS] as const;
+export type SideViewOpenableSection = (typeof SIDE_VIEW_OPENABLE_SECTIONS)[number];
+
 /** Which views the user last left open or closed: the app's, as the layout
  *  is, so a new Tab and the next launch open them so. A view not in it opens
- *  as it does until the user says otherwise — Branches and Stash open,
+ *  as it does until the user says otherwise — Changes, Branches and Stash open,
  *  Remotes closed, Worktrees as its listing says (worktreesView.ts). Not sent
  *  to a page already open: each page keeps the views as its user left them. */
-export type SideViewSectionsOpen = Partial<Record<SideViewSection, boolean>>;
+export type SideViewSectionsOpen = Partial<Record<SideViewOpenableSection, boolean>>;
 
 /** What of the side views the user expanded on a Tab's page, and how far each
  *  is scrolled. The Tab keeps it and serves the next page it loads with it —
@@ -349,7 +355,7 @@ export type SideViewRequest =
    *  `seq` counts the page's resizes, from 1 at each load. */
   | { command: "sideViewResize"; width: number; seq: number }
   /** The user opened or closed `section`: the app's, from now on. */
-  | { command: "sideViewSectionOpen"; section: SideViewSection; open: boolean };
+  | { command: "sideViewSectionOpen"; section: SideViewOpenableSection; open: boolean };
 
 /** Page → Tab: the side views as the user left them now (`SideViewUi`),
  *  posted whenever that changes. Not a `SideViewRequest`: the Tab keeps it,
@@ -417,9 +423,10 @@ export function isSideViewLayout(value: unknown): value is SideViewLayout {
   );
 }
 
-/** Whether `value` names one of the column's views. */
-export const isSideViewSection = (value: unknown): value is SideViewSection =>
-  typeof value === "string" && (SIDE_VIEW_SECTIONS as readonly string[]).includes(value);
+/** Whether `value` names one of the column's views, the Changes view among
+ *  them. */
+export const isSideViewOpenableSection = (value: unknown): value is SideViewOpenableSection =>
+  typeof value === "string" && (SIDE_VIEW_OPENABLE_SECTIONS as readonly string[]).includes(value);
 
 /** `value` as the views' open state, keeping only what names a view and says
  *  open or closed: a later version's, or a hand-edited file's, is read as far
@@ -427,7 +434,7 @@ export const isSideViewSection = (value: unknown): value is SideViewSection =>
 export function sideViewSectionsOpenOf(value: unknown): SideViewSectionsOpen {
   const sections: SideViewSectionsOpen = {};
   if (!isRecord(value)) return sections;
-  for (const section of SIDE_VIEW_SECTIONS) {
+  for (const section of SIDE_VIEW_OPENABLE_SECTIONS) {
     const open = value[section];
     if (typeof open === "boolean") sections[section] = open;
   }
@@ -499,7 +506,7 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
         Number.isFinite(data.seq)
       );
     case "sideViewSectionOpen":
-      return isSideViewSection(data.section) && typeof data.open === "boolean";
+      return isSideViewOpenableSection(data.section) && typeof data.open === "boolean";
     case "sideViewToggle":
       return typeof data.field === "string" && TOGGLE_FIELDS.includes(data.field);
     case "sideViewSetFilter":

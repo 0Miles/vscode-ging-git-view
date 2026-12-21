@@ -8,12 +8,11 @@
  * which measures the window's scroll — keeps the document's scroll and loses
  * only the column's width. The two things of the graph's that span the window
  * (the docked Commit Details View and `#scrollShadow`) give up the same width
- * on their left; their right edges are the working tree's (#403). The scroll
- * shadow is the one place the two columns meet: the working tree sizes it by
- * `width`, which would carry it past the panel once its left edge moves, so
- * with both columns out it is pinned by its two edges instead. */
-
-import { WORKING_TREE_WIDTH } from "@ging/webview/desktop/workingTree/workingTreePanel";
+ * on their left. The scroll shadow is pinned by its two edges, the window's
+ * right one its right.
+ *
+ * The column's first view is Changes, the working tree panel's (#403), as
+ * VS Code's Changes view heads its Source Control side bar. */
 
 import { SIDE_VIEW_WIDTH } from "./protocol";
 
@@ -26,7 +25,6 @@ export const SIDE_VIEW_STYLES = `
 body.gingSideViews { padding-left: var(--ging-side-view-width); }
 body.gingSideViews #commitDetails.docked { left: var(--ging-side-view-width); }
 body.gingSideViews #scrollShadow.active { left: var(--ging-side-view-width); right: 0; width: auto; }
-body.gingSideViews.workingTreeOpen #scrollShadow.active { right: ${WORKING_TREE_WIDTH}px; width: auto; }
 #sideViews {
   position: fixed; top: 0; bottom: 0; left: 0; width: var(--ging-side-view-width); box-sizing: border-box;
   display: flex; flex-direction: column; overflow: hidden; z-index: 10;
@@ -47,6 +45,9 @@ body.gingSideViews.workingTreeOpen #scrollShadow.active { right: ${WORKING_TREE_
 }
 body.sideViewResizing { cursor: col-resize; user-select: none; }
 .sideView { display: flex; flex-direction: column; min-height: 0; flex: 0 0 auto; border-bottom: 1px solid var(--vscode-panel-border); }
+/* As tall as what it lists, up to half the column: the views under it keep
+   the rest. */
+#changesView.open { flex: 0 1 auto; max-height: 50%; }
 #branchesView.open { flex: 2 1 0; }
 #remotesView.open { flex: 1 1 0; }
 #stashView.open { flex: 1 1 0; }

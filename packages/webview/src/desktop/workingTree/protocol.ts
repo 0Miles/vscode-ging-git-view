@@ -1,6 +1,6 @@
 /* What the desktop host and a Tab's working tree panel say to each other
- * (#403). The panel is a desktop-only screen beside the graph, in the same
- * page, so its messages share the page's `message` event and the host's
+ * (#403). The panel is a desktop-only screen, the Changes view of the side
+ * views' column beside the graph, in the same page, so its messages share the page's `message` event and the host's
  * channel with the graph's, and stay out of `RequestMessage` /
  * `ResponseMessage` (ADR-0031). */
 
@@ -25,8 +25,10 @@ import {
 /** The panel's words, in the host's language: they come with every status,
  *  so the panel needs none of the graph's strings. */
 export type WorkingTreeStrings = {
+  /** The view's heading in the side views' column. */
   title: string;
-  close: string;
+  /** Its heading's button that reads the working tree anew. */
+  refresh: string;
   /** The commit message box's placeholder, naming the platform's shortcut. */
   message: string;
   commit: string;
@@ -75,6 +77,27 @@ export type WorkingTreeStrings = {
   childRebase: ChildRebaseProgressStrings;
   continue: string;
   abort: string;
+  /** A row's button that opens the working tree's file. */
+  openFile: string;
+  /** Discard Changes: a row's, a folder's, and the unstaged group's
+   *  (`discardAll`). */
+  discard: string;
+  discardAll: string;
+  /** Asked before discarding (filled in by the panel): one tracked file's,
+   *  `{0}` its name; one untracked file's, deleted; several files', `{0}`
+   *  how many, and how many of them are untracked, `{0}` too. */
+  discardOne: string;
+  deleteOne: string;
+  discardMany: string;
+  discardManyUntracked: string;
+  /** The buttons that go on with it: discarding, or deleting the one
+   *  untracked file. */
+  discardConfirm: string;
+  deleteConfirm: string;
+  /** The heading's button switching the lists to a tree of folders, and
+   *  back. */
+  viewAsTree: string;
+  viewAsList: string;
 };
 
 /** A commit, or an amend of HEAD (#407). Each flag is sent only when set, so
@@ -96,6 +119,12 @@ export type WorkingTreeRequest =
    *  "everything", which would take in the conflicted ones too. */
   | { command: "workingTreeStage"; paths: string[] }
   | { command: "workingTreeUnstage"; paths: string[] }
+  /** Their unstaged changes thrown away, an untracked file deleted, once the
+   *  user said so in the panel. Never a conflicted file. */
+  | { command: "workingTreeDiscard"; paths: string[] }
+  /** The working tree's file opened, as the graph's Open File opens one;
+   *  answered with the status as it is. */
+  | { command: "workingTreeOpenFile"; path: string }
   | WorkingTreeCommitRequest
   /** A conflicted file opened (#411): `using` the merge editor or the merge
    *  tool configured for git (#410), or without it the host's default way —
@@ -126,7 +155,8 @@ export type WorkingTreeShowDiffRequest = {
 
 /** Host → page. */
 export type WorkingTreeMessage =
-  /** Show the panel: what the graph's Open Source Control View opens. */
+  /** Show the panel — its view opened, the message box given the keyboard:
+   *  what the graph's Open Source Control View opens. */
   | { command: "workingTreeShow" }
   /** The answer to each request: the working tree as it is after it, and why
    *  it failed, if it did. */
@@ -168,8 +198,11 @@ export function isWorkingTreeRequest(data: unknown): data is WorkingTreeRequest 
       return true;
     case "workingTreeStage":
     case "workingTreeUnstage":
+    case "workingTreeDiscard":
     case "workingTreeResolve":
       return isStringArray(data.paths);
+    case "workingTreeOpenFile":
+      return typeof data.path === "string";
     case "workingTreeOpenConflict":
       return (
         typeof data.path === "string" && (data.using === undefined || isConflictOpener(data.using))

@@ -4,7 +4,8 @@
  * (ADR-0031). Today: the graph view with its Branches and Remotes side views
  * (#399), the marker, the host prompt overlay (#390), the settings page
  * (#397), the window's own page — the tab strip (#393) — and a new tab's
- * Welcome page (#501), the working tree panel (#403), the diff viewer (#404),
+ * Welcome page (#501), the working tree panel (#403) — the side views'
+ * Changes view — the diff viewer (#404),
  * which shows a file read-only too (#405) with its blame (#409) and a
  * conflicted file in the merge editor (#707), the file history panel
  * (#408), every page's scrollbars (#500), the worktree items of the graph's
@@ -199,16 +200,21 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
         // When it draws its first commit row, for the host's log (#490).
         reportFirstCommitRow(document, postToHost);
         // The side views sit beside the graph, in this page (#399).
-        startSideViews(graph, servedSideViewLayout(), servedSideViewSections(), servedSideViewUi());
+        const column = startSideViews(
+          graph,
+          servedSideViewLayout(),
+          servedSideViewSections(),
+          servedSideViewUi()
+        );
         // A graph page is one with a host instance behind it, and the instance
         // is what asks (#390). The settings page has none, so asks nothing.
         listenForHostPrompts();
-        // Beside the graph, on its repository (#403), asking in the graph's own
-        // dialog before it rewrites pushed history (#407).
+        // The column's Changes view, on the graph's repository (#403), asking
+        // in the graph's own dialog before it rewrites pushed history (#407).
         // Its files' diffs open in the diff viewer, by the host (#460).
         // A conflicted file's menu, of the ways to open it (#411), is the
         // graph's own context menu.
-        startWorkingTreePanel({
+        startWorkingTreePanel(column.changesView, {
           confirm: askInGraphDialog,
           contextMenu: graph.showContextMenu,
           showDiff: (file, area) =>

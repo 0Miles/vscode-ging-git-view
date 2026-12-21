@@ -1930,6 +1930,17 @@ describe("a graph instance", () => {
     expect(page.asked).toEqual([]);
   });
 
+  it("shows the side views' column first when it is hidden: the panel is its Changes view", async () => {
+    const { shared, repos, open } = setUp();
+    shared.sideViewLayout.setShown(false);
+    const page = open(repos[0]);
+
+    await page.receive({ command: "openScmView" });
+
+    expect(shared.sideViewLayout.get().shown).toBe(true);
+    expect(page.posted.at(-1)).toEqual({ command: "workingTreeShow" });
+  });
+
   it("stages and commits for its working tree panel, past the dispatch, and refreshes the graph", async () => {
     const { repos, open, logged } = setUp();
     const page = open(repos[0]);
@@ -1966,6 +1977,36 @@ describe("a graph instance", () => {
     ).toBe("From the panel");
     // The graph redrawn after each change, not after the read.
     expect(sentOf(page.posted, "refresh")).toHaveLength(2);
+    expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
+  });
+
+  it("discards its working tree panel's changes and opens its files, past the dispatch", async () => {
+    const { repos, open, opened, logged } = setUp();
+    const page = open(repos[0]);
+    fs.writeFileSync(path.join(repos[0], "f"), "changed");
+    fs.writeFileSync(path.join(repos[0], "new.txt"), "untracked");
+    const fromPanel = (request: WorkingTreeRequest) =>
+      page.receive(request as unknown as RequestMessage);
+    const answers = () =>
+      page.posted.filter((msg) => (msg.command as string) === "workingTreeStatus");
+
+    const newTxt = fs.realpathSync.native(path.join(repos[0], "new.txt"));
+    // A text file opens; one with no extension is only shown in its folder.
+    await fromPanel({ command: "workingTreeOpenFile", path: "new.txt" });
+    await fromPanel({ command: "workingTreeDiscard", paths: ["f", "new.txt"] });
+
+    expect(opened).toEqual([["openPath", newTxt]]);
+    expect(answers()).toEqual([
+      expect.objectContaining({ request: "workingTreeOpenFile", error: null }),
+      expect.objectContaining({
+        request: "workingTreeDiscard",
+        status: expect.objectContaining({ staged: [], unstaged: [] }),
+        error: null
+      })
+    ]);
+    expect(fs.existsSync(path.join(repos[0], "new.txt"))).toBe(false);
+    // The graph redrawn after the discard, a change; not after the open.
+    expect(sentOf(page.posted, "refresh")).toHaveLength(1);
     expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
   });
 

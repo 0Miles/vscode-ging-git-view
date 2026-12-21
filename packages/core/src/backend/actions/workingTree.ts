@@ -66,6 +66,10 @@ async function onNamed(git: SimpleGit, args: string[], named: WholeFiles): Promi
   }
 }
 
+/** How many paths one `git clean` names on its command line: it takes no
+ *  `--pathspec-from-file`, and Windows holds about 32k characters. */
+const CLEAN_BATCH = 100;
+
 /**
  * Stage `paths` whole, as they are in the working tree: a change, a new file,
  * or a deletion (`add -A`, which `add` alone would refuse for a path that is
@@ -102,6 +106,45 @@ export async function unstageFiles(git: SimpleGit, paths: WholeFiles): Promise<v
   // why it serves here rather than `restore --staged`, which needs a HEAD.
   // With paths, it leaves MERGE_HEAD and the like alone.
   await onPaths(git, ["reset", "-q"], paths);
+}
+
+/**
+ * Throw away what the working tree has of `paths` that the index does not
+ * (#403's Discard Changes, as VS Code's): a tracked file is put back as it is
+ * in the index (`checkout -- <paths>`), a deletion included; an untracked
+ * file is deleted (`clean -f`). What is staged stays staged. A conflicted
+ * path is left alone, as by every whole-file change here (`onPaths`); a
+ * directory is never named, only the files the panel lists.
+ */
+export async function discardFiles(git: SimpleGit, paths: WholeFiles): Promise<void> {
+  const conflicted = new Set(await unmergedFiles(git));
+  const named = paths.filter((p) => !conflicted.has(p));
+  if (named.length === 0) return;
+  // Which of them are untracked, to be deleted: as the panel lists them
+  // (`--untracked-files=all`, ignored files left out). `ls-files` takes no
+  // pathspec file, so every untracked file is listed, and the named picked.
+  const others = new Set(
+    (await git.raw(["ls-files", "-z", "--others", "--exclude-standard"]))
+      .split("\0")
+      .filter((p) => p !== "")
+  );
+  const untracked = named.filter((p) => others.has(p));
+  await onNamed(
+    git,
+    ["checkout", "-q"],
+    named.filter((p) => !others.has(p))
+  );
+  for (let at = 0; at < untracked.length; at += CLEAN_BATCH) {
+    // eslint-disable-next-line no-await-in-loop -- one git at a time on the same working tree
+    await git.raw([
+      "--literal-pathspecs",
+      "clean",
+      "-f",
+      "-q",
+      "--",
+      ...untracked.slice(at, at + CLEAN_BATCH)
+    ]);
+  }
 }
 
 export type CommitInput = {

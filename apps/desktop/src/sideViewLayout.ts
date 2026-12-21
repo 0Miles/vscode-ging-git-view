@@ -13,7 +13,7 @@ import {
   clampSideViewWidth,
   DEFAULT_SIDE_VIEW_LAYOUT,
   type SideViewLayout,
-  type SideViewSection,
+  type SideViewOpenableSection,
   type SideViewSectionsOpen,
   sideViewSectionsOpenOf
 } from "@ging/webview/desktop/sideViews/protocol";
@@ -33,7 +33,7 @@ export type SideViewLayoutStore = {
   getSections(): SideViewSectionsOpen;
   /** Keep `section` open or closed. Heard by no listener: a Tab already open
    *  keeps its views as its user left them. */
-  setSectionOpen(section: SideViewSection, open: boolean): void;
+  setSectionOpen(section: SideViewOpenableSection, open: boolean): void;
   /** Heard after each change that moved something: every Tab follows. */
   onDidChange(listener: (layout: SideViewLayout) => void): { dispose(): void };
 };

@@ -66,12 +66,16 @@ test("a file changed, staged whole and committed from the working tree panel sho
   const rows = page.locator("#commitTable tr.commit");
   await expect(rows).toHaveCount(repo.commits.length);
 
-  // The graph's Open Source Control View, on its uncommitted changes row.
-  const panel = page.locator("#workingTree");
-  await expect(panel).toBeHidden();
+  // The side views' Changes view, in sight from the start (#403); collapsed,
+  // the graph's Open Source Control View, on its uncommitted changes row,
+  // opens it again.
+  const panel = page.locator("#changesView");
+  await expect(panel.locator(".sideViewBody")).toBeVisible();
+  await panel.locator(".sideViewTitle").click();
+  await expect(panel.locator(".sideViewBody")).toBeHidden();
   await page.locator("#commitTable tr.unsavedChanges").click({ button: "right" });
   await page.locator("#contextMenu").getByText("Open Source Control View").click();
-  await expect(panel).toBeVisible();
+  await expect(panel.locator(".sideViewBody")).toBeVisible();
 
   const unstaged = panel.locator('.wtFile[data-area="unstaged"]');
   const staged = panel.locator('.wtFile[data-area="staged"]');
@@ -168,7 +172,7 @@ test("the last commit, already pushed, amended with a sign-off from the working 
 
   await page.locator("#commitTable tr.unsavedChanges").click({ button: "right" });
   await page.locator("#contextMenu").getByText("Open Source Control View").click();
-  const panel = page.locator("#workingTree");
+  const panel = page.locator("#changesView");
   await expect(panel.locator('.wtFile[data-area="unstaged"]')).toHaveCount(1);
 
   // Amend starts from the last commit's message.
