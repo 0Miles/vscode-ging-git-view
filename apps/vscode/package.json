@@ -410,15 +410,15 @@
           "contextualTitle": "%view.branches%"
         },
         {
+          "id": "ging-git-view.stash",
+          "name": "%view.stash%",
+          "contextualTitle": "%view.stash%"
+        },
+        {
           "id": "ging-git-view.remotes",
           "name": "%view.remotes%",
           "contextualTitle": "%view.remotes%",
           "visibility": "collapsed"
-        },
-        {
-          "id": "ging-git-view.stash",
-          "name": "%view.stash%",
-          "contextualTitle": "%view.stash%"
         }
       ]
     },
