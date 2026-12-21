@@ -341,3 +341,76 @@ test("the Tab in front is brought back whole as the strip narrows or a Tab befor
   await twoFrames(page);
   expect(await list.evaluate((el) => el.scrollLeft)).toBe(0);
 });
+
+/** Press the strip's Tab named `title`, move the pointer `by` pixels along the
+ *  strip in small steps, as a hand does, and keep it pressed. Returns where
+ *  the press began. */
+async function dragTab(page: Page, title: string, by: number): Promise<[number, number]> {
+  const box = (await page.locator("#tabStrip .tab", { hasText: title }).boundingBox())!;
+  const y = box.y + box.height / 2;
+  const x = box.x + box.width / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + by, y, { steps: 20 });
+  return [x, y];
+}
+
+test("a Tab dragged past several others in one press lands where it is let go", async ({
+  page
+}) => {
+  await hostSays(
+    page,
+    windowState([tab(1, "alpha", true), tab(2, "beta"), tab(3, "gamma"), tab(4, "delta")])
+  );
+  const width = (await page.locator("#tabStrip .tab").first().boundingBox())!.width;
+
+  // Past the middles of beta and gamma, short of delta's.
+  await dragTab(page, "alpha", width * 2.2);
+  // Still dragging, and seen to be: the Tab follows the pointer, lifted.
+  const alpha = page.locator("#tabStrip .tab", { hasText: "alpha" });
+  await expect(alpha).toHaveClass(/dragging/);
+  await page.mouse.up();
+
+  expect(await posted(page, "moveTab")).toEqual([{ command: "moveTab", id: 1, index: 2 }]);
+});
+
+test("a Tab dragged back to where it was, or called off with Escape, asks nothing", async ({
+  page
+}) => {
+  await hostSays(page, windowState([tab(1, "alpha", true), tab(2, "beta"), tab(3, "gamma")]));
+  const width = (await page.locator("#tabStrip .tab").first().boundingBox())!.width;
+
+  // Called off: the Tab goes back, and the release that follows asks nothing.
+  await dragTab(page, "alpha", width * 1.5);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#tabStrip .tab.dragging")).toHaveCount(0);
+  await page.mouse.up();
+  await expect(page.locator("#tabStrip .tab.settling")).toHaveCount(0);
+  // Dragged past alpha and back again before the release.
+  const [x, y] = await dragTab(page, "beta", -width);
+  await page.mouse.move(x, y, { steps: 10 });
+  await page.mouse.up();
+
+  expect(await posted(page, "moveTab")).toEqual([]);
+  expect(
+    await page.locator("#tabStrip .tabTitle").evaluateAll((els) => els.map((el) => el.textContent))
+  ).toEqual(["alpha", "beta", "gamma"]);
+});
+
+test("a Tab held at the strip's end scrolls the Tabs along, and lands past those it scrolled to", async ({
+  page
+}) => {
+  await hostSays(page, windowState(manyTabs(12, 1)));
+  const list = page.locator("#tabList");
+  const box = (await list.boundingBox())!;
+
+  await dragTab(page, "repository-1-", box.width - 160);
+  await page.mouse.move(box.x + box.width - 4, box.y + box.height / 2, { steps: 5 });
+  // Scrolled all the way while the pointer is held there.
+  await expect
+    .poll(() => list.evaluate((el) => el.scrollLeft + el.clientWidth - el.scrollWidth))
+    .toBeGreaterThanOrEqual(-1);
+  await page.mouse.up();
+
+  expect(await posted(page, "moveTab")).toEqual([{ command: "moveTab", id: 1, index: 11 }]);
+});
