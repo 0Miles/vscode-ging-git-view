@@ -76,10 +76,6 @@ const STYLES = `
 #changesView .wtIcon.twisty { width: 12px; height: 12px; }
 ${ROW_ICON_STYLES}
 #changesView .wtCommit[hidden] { display: none; }
-#changesView .sideViewTitle .wtBranch {
-  margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-weight: normal; text-transform: none; color: var(--vscode-descriptionForeground);
-}
 #changesView .sideViewActions button[aria-disabled="true"] { color: var(--vscode-disabledForeground); cursor: default; }
 #changesView .sideViewActions button[aria-disabled="true"]:hover { background-color: transparent; }
 #changesView .wtIconButton {
@@ -359,9 +355,6 @@ export function startWorkingTreePanel(
   const panel = view.querySelector<HTMLElement>(".sideViewBody")!;
   // Not a tree, as the column's other views are: a form, and lists.
   panel.removeAttribute("role");
-  const branchName = document.createElement("span");
-  branchName.className = "wtBranch";
-  titleButton.appendChild(branchName);
   /** The panel's frame: the message box, which is never taken out of the
    *  page, and around it the parts each draw writes anew. Taking the box out
    *  would blur it (the keyboard lost mid-sentence, an IME composition cut
@@ -738,7 +731,6 @@ export function startWorkingTreePanel(
                 iconButton("stageAll", s.stageAll, "+", busy)
             );
     titleText.textContent = s.title;
-    branchName.textContent = status?.branch ?? "";
     actions.innerHTML =
       // The other way to show the lists, as VS Code's names it.
       (viewMode === "list"
