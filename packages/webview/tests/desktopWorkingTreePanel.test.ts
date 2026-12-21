@@ -30,6 +30,7 @@ const STRINGS: WorkingTreeStrings = {
   unstageAll: "Unstage All",
   clean: "No changes.",
   more: "{0} more files",
+  moreActions: "More Actions…",
   submodule: "A submodule.",
   changes: {
     added: "Added",
@@ -322,7 +323,8 @@ describe("the working tree panel", () => {
     expect(rows("unstaged")[1].querySelector(".wtLetter")!.textContent).toBe("U");
     expect(rows("unstaged")[2].querySelector("button")).toBeNull();
     expect(rows("unstaged")[2].title).toBe("vendor/lib\nA submodule.");
-    expect(panel().querySelector(".wtBranch")!.textContent).toBe("main");
+    // The branch is the graph's to say, not the heading's: no room for it.
+    expect(panel().querySelector(".sideViewTitle")!.textContent).toBe("Changes");
   });
 
   it("asks to stage and unstage whole files, each named: a rename by both its paths, no submodule, no conflict", async () => {

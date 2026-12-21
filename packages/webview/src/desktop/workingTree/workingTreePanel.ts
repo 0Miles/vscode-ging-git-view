@@ -21,6 +21,11 @@ import { childRebaseProgressText } from "@ging/webview/childRebaseProgress";
 import { conflictOpenItems } from "@ging/webview/desktop/conflictOpen/conflictMenu";
 import { postToHost } from "@ging/webview/desktop/postToHost";
 import {
+  fitSideViewHeader,
+  overflowedItems,
+  watchSideViewHeader
+} from "@ging/webview/desktop/sideViews/headerFit";
+import {
   isSideViewLayoutMessage,
   type SideViewRequest
 } from "@ging/webview/desktop/sideViews/protocol";
@@ -76,10 +81,6 @@ const STYLES = `
 #changesView .wtIcon.twisty { width: 12px; height: 12px; }
 ${ROW_ICON_STYLES}
 #changesView .wtCommit[hidden] { display: none; }
-#changesView .sideViewTitle .wtBranch {
-  margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-weight: normal; text-transform: none; color: var(--vscode-descriptionForeground);
-}
 #changesView .sideViewActions button[aria-disabled="true"] { color: var(--vscode-disabledForeground); cursor: default; }
 #changesView .sideViewActions button[aria-disabled="true"]:hover { background-color: transparent; }
 #changesView .wtIconButton {
@@ -353,15 +354,13 @@ export function startWorkingTreePanel(
   style.textContent = STYLES;
   document.head.appendChild(style);
 
+  const header = view.querySelector<HTMLElement>(".sideViewHeader")!;
   const titleButton = view.querySelector<HTMLElement>(".sideViewTitle")!;
   const titleText = view.querySelector<HTMLElement>(".sideViewTitleText")!;
   const actions = view.querySelector<HTMLElement>(".sideViewActions")!;
   const panel = view.querySelector<HTMLElement>(".sideViewBody")!;
   // Not a tree, as the column's other views are: a form, and lists.
   panel.removeAttribute("role");
-  const branchName = document.createElement("span");
-  branchName.className = "wtBranch";
-  titleButton.appendChild(branchName);
   /** The panel's frame: the message box, which is never taken out of the
    *  page, and around it the parts each draw writes anew. Taking the box out
    *  would blur it (the keyboard lost mid-sentence, an IME composition cut
@@ -479,6 +478,13 @@ export function startWorkingTreePanel(
    *  draw theirs (sideViews.ts); `aria-disabled` for the reason above. */
   const headingButton = (action: string, label: string, icon: string, off: boolean) =>
     `<button type="button" data-action="${action}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"${off ? ' aria-disabled="true"' : ""}>${icon}</button>`;
+
+  /** The heading on one line, as the column's others: the buttons with no
+   *  room beside the title in a "…" of its own (headerFit.ts). */
+  const fitHeader = () => {
+    if (strings !== null) fitSideViewHeader(header, strings.moreActions, svgIcons.ellipsis);
+  };
+  watchSideViewHeader(header, fitHeader);
 
   /** The buttons on a file's row, as VS Code's: Open File, Discard Changes
    *  and Stage on an unstaged one, Open File and Unstage on a staged one; a
@@ -738,7 +744,6 @@ export function startWorkingTreePanel(
                 iconButton("stageAll", s.stageAll, "+", busy)
             );
     titleText.textContent = s.title;
-    branchName.textContent = status?.branch ?? "";
     actions.innerHTML =
       // The other way to show the lists, as VS Code's names it.
       (viewMode === "list"
@@ -746,6 +751,7 @@ export function startWorkingTreePanel(
         : headingButton("viewMode", s.viewAsList, svgIcons.fileListView, false)) +
       headingButton("commit", amend ? s.amendCommit : s.commit, svgIcons.check, cannotCommit()) +
       headingButton("refresh", s.refresh, svgIcons.refresh, busy);
+    fitHeader();
     commitPart.innerHTML = `${tickBoxes(s)}<button class="wtCommitButton" id="wtCommitButton" type="button" data-action="commit"${
       cannotCommit() ? ' aria-disabled="true"' : ""
     }>${svgIcons.check}<span>${escapeHtml(amend ? s.amendCommit : s.commit)}</span></button><div class="wtError" role="alert">${escapeHtml(error?.text ?? "")}</div>`;
@@ -873,6 +879,12 @@ export function startWorkingTreePanel(
       switch (button.dataset.action) {
         case "refresh":
           load();
+          break;
+        // The heading's "…", of the buttons with no room beside its title.
+        case "more":
+          if (strings !== null) {
+            options.contextMenu?.(event, overflowedItems(actions, false), button);
+          }
           break;
         case "viewMode":
           setViewMode(viewMode === "list" ? "tree" : "list");

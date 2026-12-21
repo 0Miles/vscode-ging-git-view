@@ -158,6 +158,10 @@ export type SideViewWorktree = {
 /** The side views' own words. The branch actions' labels are the graph's
  *  (the page's `l10n`): the same actions, under the same names. */
 export type SideViewStrings = {
+  /** The Changes view's heading: the working tree panel's words for it,
+   *  written by the column, so a view collapsed from the start — whose panel
+   *  has read nothing yet — is titled all the same. */
+  changes: string;
   branches: string;
   remotes: string;
   groupRemote: string;

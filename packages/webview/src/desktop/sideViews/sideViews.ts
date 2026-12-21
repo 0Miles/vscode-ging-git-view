@@ -55,6 +55,7 @@ import {
   singleActionApplies,
   singleBranchMenu
 } from "./branchMenu";
+import { fitSideViewHeader, overflowedItems, watchSideViewHeader } from "./headerFit";
 import {
   clampSideViewWidth,
   DEFAULT_SIDE_VIEW_LAYOUT,
@@ -197,6 +198,7 @@ export function startSideViews(
   document.body.insertBefore(resizer, document.body.firstChild);
   document.body.insertBefore(aside, resizer);
 
+  const changesView = aside.querySelector<HTMLElement>("#changesView")!;
   const branchesView = aside.querySelector<HTMLElement>("#branchesView")!;
   const remotesView = aside.querySelector<HTMLElement>("#remotesView")!;
   const branchesBody = branchesView.querySelector<HTMLElement>(".sideViewBody")!;
@@ -625,6 +627,7 @@ export function startSideViews(
     const words = JSON.stringify([strings, bars.map(([, html]) => html)]);
     if (words === headerWords) return;
     headerWords = words;
+    setTitle(changesView, strings.changes);
     setTitle(branchesView, strings.branches);
     setTitle(remotesView, strings.remotes);
     setTitle(stashView, strings.stashes);
@@ -642,10 +645,24 @@ export function startSideViews(
           ? document.activeElement.dataset.action
           : undefined;
       bar.innerHTML = html;
+      // Fitted before the keyboard goes back: to a "…" of the fitting's own,
+      // if that is where it was.
+      fitHeader(view);
       if (focused !== undefined) {
         bar.querySelector<HTMLElement>(`button[data-action="${focused}"]`)?.focus();
       }
     }
+  };
+
+  /** `view`'s heading on one line: what does not fit beside its title in
+   *  its "…" menu (headerFit.ts). */
+  const fitHeader = (view: HTMLElement) => {
+    if (state === null) return;
+    fitSideViewHeader(
+      view.querySelector<HTMLElement>(".sideViewHeader")!,
+      state.strings.more,
+      svgIcons.ellipsis
+    );
   };
 
   const render = () => {
@@ -945,6 +962,7 @@ export function startSideViews(
   };
 
   for (const [view, name] of TITLE_VIEWS) {
+    watchSideViewHeader(view.querySelector<HTMLElement>(".sideViewHeader")!, () => fitHeader(view));
     view.querySelector(".sideViewTitle")!.addEventListener("click", () => {
       const open = view.classList.toggle("open");
       view.querySelector(".sideViewTitle")!.setAttribute("aria-expanded", String(open));
@@ -961,12 +979,14 @@ export function startSideViews(
       if (button.disabled) return;
       const action = button.dataset.action!;
       if (action === "more") {
+        const declared = titleMenu(name, state.strings, state.branches?.toggles, {
+          run: (plain) => titleHandlers[plain](),
+          flip: flipToggle
+        });
+        // The buttons with no room beside the title first, as they sat.
         graph.showContextMenu(
           e,
-          titleMenu(name, state.strings, state.branches?.toggles, {
-            run: (plain) => titleHandlers[plain](),
-            flip: flipToggle
-          }),
+          [...overflowedItems(e.currentTarget as HTMLElement, declared.length > 0), ...declared],
           button
         );
         return;
@@ -1025,7 +1045,7 @@ export function startSideViews(
     restoreScroll();
   });
   post({ command: "sideViewReady" });
-  return { changesView: aside.querySelector<HTMLElement>("#changesView")! };
+  return { changesView };
 }
 
 /** The id of the Branches tree's row at `at` of its rows (#535). */
