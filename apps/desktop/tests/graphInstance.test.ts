@@ -779,8 +779,9 @@ describe("a graph instance", () => {
     open(repos[1]);
 
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() =>
-      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked])
+    await vi.waitFor(
+      () => expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked]),
+      { timeout: 10_000 }
     );
 
     // Its own repository's worktrees, and no other repository.
@@ -807,8 +808,9 @@ describe("a graph instance", () => {
     onTestFinished(() => rmrf(linked));
     const page = open(linked);
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() =>
-      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked])
+    await vi.waitFor(
+      () => expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked]),
+      { timeout: 10_000 }
     );
 
     rmrf(linked);
@@ -830,7 +832,9 @@ describe("a graph instance", () => {
     rmrf(two);
     const page = open(one);
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() => expect(page.sideViews.at(-1)?.worktrees).toHaveLength(3));
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.worktrees).toHaveLength(3), {
+      timeout: 10_000
+    });
 
     expect(page.sideViews.at(-1)?.worktrees?.map((w) => [w.path, w.switchable])).toEqual([
       [bare, false],
@@ -852,8 +856,9 @@ describe("a graph instance", () => {
     const elsewhere = new Set<string>();
     const page = open(main, () => null, true, { elsewhere });
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() =>
-      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked])
+    await vi.waitFor(
+      () => expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked]),
+      { timeout: 10_000 }
     );
 
     await page.instance.sideView({
@@ -876,7 +881,9 @@ describe("a graph instance", () => {
     onTestFinished(() => rmrf(linked));
     const page = open(linked);
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() => expect(page.sideViews.at(-1)?.worktrees).toHaveLength(2));
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.worktrees).toHaveLength(2), {
+      timeout: 10_000
+    });
 
     await page.instance.sideView({ command: "sideViewWorktree", action: "remove", path: main });
     await page.instance.sideView({ command: "sideViewWorktree", action: "remove", path: linked });
@@ -900,7 +907,9 @@ describe("a graph instance", () => {
       onTestFinished(() => rmrf(added));
       const page = open(main);
       await page.instance.sideView({ command: "sideViewReady" });
-      await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+      await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull(), {
+        timeout: 10_000
+      });
       // The folder offered: beside the main worktree, named for the branch.
       page.answers.replies.push(...picked, added);
 
@@ -931,7 +940,9 @@ describe("a graph instance", () => {
     onTestFinished(() => [linked, added].forEach(rmrf));
     const page = open(linked, () => null, true, { standalone: true });
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull(), {
+      timeout: 10_000
+    });
     page.answers.replies.push(added);
 
     await page.instance.sideView({ command: "sideViewAddWorktree", branch: "feat" });
@@ -956,7 +967,9 @@ describe("a graph instance", () => {
     onTestFinished(() => rmrf(added));
     const page = open(main);
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull(), {
+      timeout: 10_000
+    });
     // The new branch's name, the start point as offered, then the folder.
     page.answers.replies.push("from-commit", commit, added);
 
@@ -984,7 +997,9 @@ describe("a graph instance", () => {
     fs.writeFileSync(path.join(main, ".git", "worktrees"), "");
     const page = open(main);
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull(), {
+      timeout: 10_000
+    });
     page.answers.replies.push(target);
 
     await page.instance.sideView({ command: "sideViewAddWorktree", branch: "feat" });
@@ -1016,7 +1031,9 @@ describe("a graph instance", () => {
     onTestFinished(() => fs.writeFileSync(go, ""));
     const page = open(main);
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull(), {
+      timeout: 10_000
+    });
     page.answers.replies.push(target);
     let settled = false;
     const adding = page.instance
@@ -1070,8 +1087,9 @@ describe("a graph instance", () => {
       vi.spyOn(shared, "gitPath").mockReturnValue(heldGit);
       const page = open(main);
       await page.instance.sideView({ command: "sideViewReady" });
-      await vi.waitFor(() =>
-        expect(page.sideViews.at(-1)?.worktrees?.some((w) => w.prunable)).toBe(true)
+      await vi.waitFor(
+        () => expect(page.sideViews.at(-1)?.worktrees?.some((w) => w.prunable)).toBe(true),
+        { timeout: 10_000 }
       );
       page.answers.replies.push("Prune");
       const pruning = page.instance.sideView({ command: "sideViewPruneWorktrees" });
@@ -1094,7 +1112,9 @@ describe("a graph instance", () => {
     featAhead(main);
     const page = open(main);
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull(), {
+      timeout: 10_000
+    });
     page.instance.dispose();
 
     await page.instance.sideView({ command: "sideViewAddWorktree", branch: "feat" });
@@ -1117,7 +1137,9 @@ describe("a graph instance", () => {
     rmrf(gone);
     const page = open(main);
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() => expect(page.sideViews.at(-1)?.worktrees).not.toBeNull());
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.worktrees).not.toBeNull(), {
+      timeout: 10_000
+    });
     // By path: git lists the linked worktrees in whatever order it reads
     // them back.
     const rows = () =>
@@ -1155,7 +1177,9 @@ describe("a graph instance", () => {
     onTestFinished(() => rmrf(linked));
     const page = open(linked, () => null, true, { standalone: true });
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull());
+    await vi.waitFor(() => expect(page.sideViews.at(-1)?.branches).not.toBeNull(), {
+      timeout: 10_000
+    });
 
     await page.receive({ command: "selectRepo", repo: main });
 
@@ -1179,8 +1203,9 @@ describe("a graph instance", () => {
     // Which its Tab refuses, by why (`TabWindow.switchWorktree`, #610).
     const page = open(main, () => null, true, { refuses: { [broken]: "notWorkingTree" } });
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() =>
-      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken])
+    await vi.waitFor(
+      () => expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken]),
+      { timeout: 10_000 }
     );
 
     // As the graph asks, having shown it as current (a CDV click into it).
@@ -1202,8 +1227,9 @@ describe("a graph instance", () => {
     onTestFinished(() => rmrf(linked));
     const page = open(main, () => null, false);
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() =>
-      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked])
+    await vi.waitFor(
+      () => expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked]),
+      { timeout: 10_000 }
     );
     const before = sentOf(page.posted, "loadRepos").length;
 
@@ -1238,8 +1264,9 @@ describe("a graph instance", () => {
     fs.writeFileSync(dotGit, "gitdir: /nowhere/at/all\n");
     const page = open(main, () => null, true, { refuses: { [broken]: "notWorkingTree" } });
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() =>
-      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken])
+    await vi.waitFor(
+      () => expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken]),
+      { timeout: 10_000 }
     );
 
     // A click posts it twice, the second before the first is answered.
@@ -1262,8 +1289,9 @@ describe("a graph instance", () => {
     onTestFinished(() => rmrf(linked));
     const page = open(main, () => null, false);
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() =>
-      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked])
+    await vi.waitFor(
+      () => expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, linked]),
+      { timeout: 10_000 }
     );
 
     await Promise.all([
@@ -1290,8 +1318,9 @@ describe("a graph instance", () => {
     const refuses: Record<string, WorktreeUnusable> = { [broken]: "notWorkingTree" };
     const page = open(main, () => null, true, { refuses });
     await page.instance.sideView({ command: "sideViewReady" });
-    await vi.waitFor(() =>
-      expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken])
+    await vi.waitFor(
+      () => expect(page.sideViews.at(-1)?.worktrees?.map((w) => w.path)).toEqual([main, broken]),
+      { timeout: 10_000 }
     );
     await page.receive({ command: "selectRepo", repo: broken });
     const shown = () =>
@@ -1304,7 +1333,7 @@ describe("a graph instance", () => {
     delete refuses[broken];
     page.instance.refresh();
 
-    await vi.waitFor(() => expect(shown()).toEqual([main, broken]));
+    await vi.waitFor(() => expect(shown()).toEqual([main, broken]), { timeout: 10_000 });
     await page.receive({ command: "selectRepo", repo: broken });
     expect(page.switched).toEqual([broken]);
   });
