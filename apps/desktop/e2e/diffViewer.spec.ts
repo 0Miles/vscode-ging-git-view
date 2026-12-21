@@ -228,8 +228,8 @@ test("a file at a commit against the working tree is decoded as the setting says
   });
   const page = await focusedTabPage(electronApp);
   const errors = pageErrors(page);
-  // The working tree panel open, as the graph's Open Source Control View
-  // opens it.
+  // The working tree panel open — the side views' Changes view — as the
+  // graph's Open Source Control View opens it.
   await expect(page.locator("#commitTable tr.commit").first()).toBeVisible();
   await page.evaluate(() =>
     (globalThis as unknown as { acquireVsCodeApi(): { postMessage(m: unknown): void } })
@@ -246,12 +246,13 @@ test("a file at a commit against the working tree is decoded as the setting says
 
   await diffShown(page);
   const viewer = page.locator("#diffViewer");
-  // Over the graph's area only: the working tree panel (#403), open beside
-  // the graph, stays in view beside the diff.
-  const panel = page.locator("#workingTree");
+  // Over the graph's area only: the working tree panel (#403), the side
+  // views' Changes view, stays in view beside the diff.
+  const panel = page.locator("#changesView");
   await expect(panel).toBeVisible();
-  const [viewerBox, panelBox] = [(await viewer.boundingBox())!, (await panel.boundingBox())!];
-  expect(Math.round(viewerBox.x + viewerBox.width)).toBe(Math.round(panelBox.x));
+  const column = page.locator("#sideViews");
+  const [viewerBox, columnBox] = [(await viewer.boundingBox())!, (await column.boundingBox())!];
+  expect(Math.round(viewerBox.x)).toBe(Math.round(columnBox.x + columnBox.width));
   await expect(viewer.locator(".diffViewerTitle")).toContainText("legacy.txt (");
   await expect(viewer.locator(".diffViewerTitle")).toContainText("Working Tree)");
   await expect(side(page, "original")).toContainText("café");

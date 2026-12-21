@@ -1,11 +1,14 @@
-/* The working tree panel (#403): the desktop graph page's right-hand column
- * (ADR-0031's layout), listing what is staged, what is not and what is in
- * conflict, staging and unstaging whole files, and committing what is staged
- * or amending the last commit, signed off or not (#407); in a conflict
- * (#410), opening a file in the merge tool or the merge editor (#411),
- * marking it resolved, and continuing or aborting the operation in progress. Every change is the
- * host's to make; the panel only asks, and draws the status each answer
- * brings back. */
+/* The working tree panel (#403): the Changes view at the top of the side
+ * views' column, as VS Code's Changes view sits at the top of its Source
+ * Control side bar above the Branches, Remotes and Stash views (ADR-0042) —
+ * a section of the column (sideViews.ts makes it, and places it), which this
+ * module fills and answers for. It lists what is staged, what is not and what is in
+ * conflict, staging and unstaging whole files, and commits what is staged
+ * or amends the last commit, signed off or not (#407); in a conflict
+ * (#410), it opens a file in the merge tool or the merge editor (#411),
+ * marks it resolved, and continues or aborts the operation in progress.
+ * Every change is the host's to make; the panel only asks, and draws the
+ * status each answer brings back. */
 
 import type {
   AmendBasis,
@@ -17,6 +20,7 @@ import type {
 import { childRebaseProgressText } from "@ging/webview/childRebaseProgress";
 import { conflictOpenItems } from "@ging/webview/desktop/conflictOpen/conflictMenu";
 import { postToHost } from "@ging/webview/desktop/postToHost";
+import { isSideViewLayoutMessage } from "@ging/webview/desktop/sideViews/protocol";
 import { escapeHtml } from "@ging/webview/utils/html";
 import { svgIcons } from "@ging/webview/utils/icons";
 
@@ -28,105 +32,95 @@ import {
   type WorkingTreeStrings
 } from "./protocol";
 
-/** The column's width, which `body` gives up on its right while it is open. */
-export const WORKING_TREE_WIDTH = 320;
-
 /** The most rows a list draws; the rest are counted under it. "Stage All" still
  *  names them all. A folder of build output nobody ignored can list thousands. */
 const MAX_ROWS = 500;
 
-/** Whether the panel was open, kept per viewer across reloads and restarts. */
-const OPEN_KEY = "ging.workingTree.open";
-
 /** Only the desktop bundle carries these, so they live here rather than in
- *  `media/main.css`, which ships in the extension too (ADR-0031). The column
- *  owns `body`'s right padding; the docked Commit Details View, the scroll
- *  shadow and the find widget step back from it, and the diff viewer by the
- *  width it is given in `--ging-working-tree-width` (#404, ADR-0031). */
+ *  `media/main.css`, which ships in the extension too (ADR-0031). The
+ *  section's frame — its heading, its collapsing, its share of the column —
+ *  is the side views' (sideViews/styles.ts); these draw what is in it. */
 const STYLES = `
-body.workingTreeOpen { padding-right: ${WORKING_TREE_WIDTH}px; --ging-working-tree-width: ${WORKING_TREE_WIDTH}px; }
-body.workingTreeOpen #commitDetails.docked { right: ${WORKING_TREE_WIDTH}px; }
-body.workingTreeOpen #scrollShadow.active { width: calc(100% - ${WORKING_TREE_WIDTH}px); }
-body.workingTreeOpen #findWidget { right: ${WORKING_TREE_WIDTH + 14}px; }
-#workingTree {
-  position: fixed; top: 0; right: 0; bottom: 0; width: ${WORKING_TREE_WIDTH}px; box-sizing: border-box;
-  display: flex; flex-direction: column; z-index: 90;
-  background: var(--vscode-editorWidget-background); color: var(--vscode-foreground);
-  border-left: 1px solid var(--vscode-panel-border);
-  font-family: var(--vscode-font-family); font-size: var(--vscode-font-size);
+#changesView .wtPart { display: contents; }
+#changesView .wtCommit[hidden] { display: none; }
+#changesView .sideViewTitle .wtBranch {
+  margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: normal; text-transform: none; color: var(--vscode-descriptionForeground);
 }
-#workingTree[hidden] { display: none; }
-#workingTree .wtPart { display: contents; }
-#workingTree .wtCommit[hidden] { display: none; }
-#workingTree .wtHeader {
-  display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 12px; flex: 0 0 auto;
-  font-weight: 600; text-transform: uppercase; font-size: 11px;
-}
-#workingTree .wtTitle { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#workingTree .wtBranch { font-weight: normal; text-transform: none; color: var(--vscode-descriptionForeground); }
-#workingTree .wtIconButton {
+#changesView .sideViewActions button[aria-disabled="true"] { color: var(--vscode-disabledForeground); cursor: default; }
+#changesView .sideViewActions button[aria-disabled="true"]:hover { background-color: transparent; }
+#changesView .wtIconButton {
   display: flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 4px;
   border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; flex: 0 0 auto;
   font: inherit; font-weight: normal; text-transform: none;
 }
-#workingTree .wtIconButton svg { fill: currentColor; width: 12px; height: 12px; }
-#workingTree .wtIconButton:hover:not([aria-disabled="true"]) { background: var(--vscode-toolbar-hoverBackground); }
-#workingTree .wtIconButton[aria-disabled="true"] { color: var(--vscode-disabledForeground); cursor: default; }
-#workingTree button:focus-visible, #workingTree textarea:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
-#workingTree .wtCommit { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 8px; flex: 0 0 auto; }
-#workingTree textarea {
+#changesView .wtIconButton svg { fill: currentColor; width: 12px; height: 12px; }
+#changesView .wtIconButton:hover:not([aria-disabled="true"]) { background: var(--vscode-toolbar-hoverBackground); }
+#changesView .wtIconButton[aria-disabled="true"] { color: var(--vscode-disabledForeground); cursor: default; }
+#changesView button:focus-visible, #changesView textarea:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+#changesView .wtCommit { display: flex; flex-direction: column; gap: 6px; padding: 2px 8px 8px 12px; }
+#changesView textarea {
   resize: vertical; min-height: 54px; box-sizing: border-box; width: 100%; padding: 4px 6px;
   font: inherit; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, transparent); border-radius: 2px;
+  border: 1px solid var(--vscode-input-border, transparent); border-radius: 2px; user-select: text;
 }
-#workingTree textarea::placeholder { color: var(--vscode-input-placeholderForeground); }
-#workingTree .wtOptions { display: flex; flex-wrap: wrap; gap: 2px 12px; }
-#workingTree .wtOption { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
-#workingTree .wtOption input { margin: 0; accent-color: var(--vscode-focusBorder); cursor: inherit; }
-#workingTree .wtOption:has(input:disabled) { color: var(--vscode-disabledForeground); cursor: default; }
-#workingTree .wtCommitButton {
-  padding: 4px 8px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 2px;
+#changesView textarea::placeholder { color: var(--vscode-input-placeholderForeground); }
+#changesView .wtOptions { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+#changesView .wtOption { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+#changesView .wtOption input { margin: 0; accent-color: var(--vscode-focusBorder); cursor: inherit; }
+#changesView .wtOption:has(input:disabled) { color: var(--vscode-disabledForeground); cursor: default; }
+#changesView .wtCommitButton {
+  display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; padding: 4px 8px;
+  border: 1px solid var(--vscode-button-border, transparent); border-radius: 2px;
   color: var(--vscode-button-foreground); background: var(--vscode-button-background); cursor: pointer; font: inherit;
 }
-#workingTree .wtCommitButton:hover:not([aria-disabled="true"]) { background: var(--vscode-button-hoverBackground); }
-#workingTree .wtCommitButton[aria-disabled="true"] { opacity: 0.5; cursor: default; }
-#workingTree .wtError { color: var(--vscode-errorForeground); white-space: pre-wrap; overflow-wrap: anywhere; }
-#workingTree .wtError:empty { display: none; }
-#workingTree .wtLists { flex: 1 1 auto; overflow: auto; padding-bottom: 8px; }
-#workingTree .wtGroupHeader {
-  display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 12px; font-weight: 600; font-size: 11px;
-  text-transform: uppercase;
+#changesView .wtCommitButton svg { fill: currentColor; width: 14px; height: 14px; }
+#changesView .wtCommitButton:hover:not([aria-disabled="true"]) { background: var(--vscode-button-hoverBackground); }
+#changesView .wtCommitButton[aria-disabled="true"] { opacity: 0.5; cursor: default; }
+#changesView .wtError { color: var(--vscode-errorForeground); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+#changesView .wtError:empty { display: none; }
+#changesView .wtLists { padding-bottom: 4px; }
+#changesView .wtGroupHeader { display: flex; align-items: center; gap: 2px; height: 22px; padding-right: 8px; }
+#changesView .wtGroupHeader:hover { background: var(--vscode-list-hoverBackground); }
+#changesView .wtGroupToggle {
+  display: flex; align-items: center; gap: 2px; flex: 1 1 auto; min-width: 0; height: 100%; padding: 0 0 0 2px;
+  border: 0; background: transparent; color: inherit; font: inherit; font-size: 11px; font-weight: 600;
+  text-transform: uppercase; text-align: left; cursor: pointer;
 }
-#workingTree .wtGroupTitle { flex: 1 1 auto; }
-#workingTree .wtCount { color: var(--vscode-descriptionForeground); font-weight: normal; }
-#workingTree .wtFile { display: flex; align-items: center; gap: 6px; padding: 1px 6px 1px 20px; line-height: 22px; }
-#workingTree .wtFile:hover { background: var(--vscode-list-hoverBackground); }
-#workingTree .wtFile.opensDiff { cursor: pointer; }
-#workingTree .wtFile:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
-#workingTree .wtName { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#workingTree .wtDir { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vscode-descriptionForeground); font-size: 0.9em; }
-#workingTree .wtFile .wtIconButton { opacity: 0; }
-#workingTree .wtFile:hover .wtIconButton, #workingTree .wtFile:focus-within .wtIconButton { opacity: 1; }
-#workingTree .wtFile.submodule .wtName { font-style: italic; }
-#workingTree .wtMore { padding: 1px 6px 1px 20px; line-height: 22px; color: var(--vscode-descriptionForeground); }
-#workingTree .wtLetter { flex: 0 0 auto; width: 12px; text-align: center; font-weight: 600; }
-#workingTree .wtLetter.added, #workingTree .wtLetter.copied { color: var(--vscode-gitDecoration-addedResourceForeground); }
-#workingTree .wtLetter.modified, #workingTree .wtLetter.renamed, #workingTree .wtLetter.typeChanged { color: var(--vscode-gitDecoration-modifiedResourceForeground); }
-#workingTree .wtLetter.deleted { color: var(--vscode-gitDecoration-deletedResourceForeground); }
-#workingTree .wtLetter.untracked { color: var(--vscode-gitDecoration-untrackedResourceForeground); }
-#workingTree .wtLetter.conflicted { color: var(--vscode-errorForeground); }
-#workingTree .wtClean { padding: 4px 12px; color: var(--vscode-descriptionForeground); }
-#workingTree .wtOperation { display: flex; align-items: center; gap: 6px; padding: 0 12px 8px; flex: 0 0 auto; }
-#workingTree .wtOperationText { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
-#workingTree .wtOperationTitle, #workingTree .wtOperationDetail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#workingTree .wtOperationTitle { font-weight: 600; }
-#workingTree .wtOperationDetail { color: var(--vscode-descriptionForeground); }
-#workingTree .wtTextButton {
+#changesView .wtGroupToggle svg { flex: 0 0 auto; width: 16px; fill: currentColor; transition: transform 0.1s; }
+#changesView .wtGroupToggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
+#changesView .wtGroupTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#changesView .wtGroupHeader .wtIconButton { opacity: 0; }
+#changesView .wtGroupHeader:hover .wtIconButton, #changesView .wtGroupHeader:focus-within .wtIconButton { opacity: 1; }
+#changesView .wtCount { flex: 0 0 auto; padding-left: 4px; color: var(--vscode-descriptionForeground); font-size: 12px; }
+#changesView .wtFile { display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px 0 24px; cursor: default; }
+#changesView .wtFile:hover { background: var(--vscode-list-hoverBackground); }
+#changesView .wtFile.opensDiff { cursor: pointer; }
+#changesView .wtFile:focus-visible { outline: 1px solid var(--vscode-list-focusOutline); outline-offset: -1px; }
+#changesView .wtName { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#changesView .wtDir { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+#changesView .wtFile .wtIconButton { opacity: 0; }
+#changesView .wtFile:hover .wtIconButton, #changesView .wtFile:focus-within .wtIconButton { opacity: 1; }
+#changesView .wtFile.submodule .wtName { font-style: italic; }
+#changesView .wtMore { height: 22px; line-height: 22px; padding: 0 8px 0 24px; color: var(--vscode-descriptionForeground); }
+#changesView .wtLetter { flex: 0 0 auto; width: 12px; text-align: center; font-weight: 600; }
+#changesView .wtLetter.added, #changesView .wtLetter.copied { color: var(--vscode-gitDecoration-addedResourceForeground); }
+#changesView .wtLetter.modified, #changesView .wtLetter.renamed, #changesView .wtLetter.typeChanged { color: var(--vscode-gitDecoration-modifiedResourceForeground); }
+#changesView .wtLetter.deleted { color: var(--vscode-gitDecoration-deletedResourceForeground); }
+#changesView .wtLetter.untracked { color: var(--vscode-gitDecoration-untrackedResourceForeground); }
+#changesView .wtLetter.conflicted { color: var(--vscode-errorForeground); }
+#changesView .wtClean { padding: 4px 12px; color: var(--vscode-descriptionForeground); white-space: normal; }
+#changesView .wtOperation { display: flex; align-items: center; gap: 6px; padding: 0 8px 8px 12px; }
+#changesView .wtOperationText { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+#changesView .wtOperationTitle, #changesView .wtOperationDetail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#changesView .wtOperationTitle { font-weight: 600; }
+#changesView .wtOperationDetail { color: var(--vscode-descriptionForeground); }
+#changesView .wtTextButton {
   flex: 0 0 auto; padding: 2px 8px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 2px;
   color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); cursor: pointer; font: inherit;
 }
-#workingTree .wtTextButton:hover:not([aria-disabled="true"]) { background: var(--vscode-button-secondaryHoverBackground); }
-#workingTree .wtTextButton[aria-disabled="true"] { opacity: 0.5; cursor: default; }
+#changesView .wtTextButton:hover:not([aria-disabled="true"]) { background: var(--vscode-button-secondaryHoverBackground); }
+#changesView .wtTextButton[aria-disabled="true"] { opacity: 0.5; cursor: default; }
 `;
 
 /** The letter each change is drawn as, as `git status --short` writes it. */
@@ -146,22 +140,6 @@ const post: (message: WorkingTreeRequest) => void = postToHost;
 /** The paths that name `file` in the index: a staged rename by both its ends. */
 function pathsOf(file: WorkingTreeFile): string[] {
   return file.oldPath === undefined ? [file.path] : [file.path, file.oldPath];
-}
-
-function readOpen(): boolean {
-  try {
-    return localStorage.getItem(OPEN_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
-function writeOpen(open: boolean): void {
-  try {
-    localStorage.setItem(OPEN_KEY, String(open));
-  } catch {
-    // Only a convenience: the panel opens closed next time.
-  }
 }
 
 type Area = "staged" | "unstaged" | "conflicted";
@@ -223,18 +201,29 @@ function pushedWarning(
 }
 
 /**
- * Start the panel on a graph page: closed or open as the viewer last left it,
- * opened by the host (`workingTreeShow`, the graph's Open Source Control View),
- * read anew whenever the graph is told to refresh.
+ * Start the panel in `view`, the side views' Changes section on a graph page
+ * (`startSideViews`): open or collapsed as the section is, its heading's
+ * chevron opening and collapsing it; opened by the host (`workingTreeShow`,
+ * the graph's Open Source Control View); read whenever it comes into sight,
+ * and anew whenever the graph is told to refresh while it is in sight.
  */
-export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): void {
+export function startWorkingTreePanel(
+  view: HTMLElement,
+  options: WorkingTreePanelOptions = {}
+): void {
   const style = document.createElement("style");
   style.textContent = STYLES;
   document.head.appendChild(style);
 
-  const panel = document.createElement("aside");
-  panel.id = "workingTree";
-  panel.hidden = true;
+  const titleButton = view.querySelector<HTMLElement>(".sideViewTitle")!;
+  const titleText = view.querySelector<HTMLElement>(".sideViewTitleText")!;
+  const actions = view.querySelector<HTMLElement>(".sideViewActions")!;
+  const panel = view.querySelector<HTMLElement>(".sideViewBody")!;
+  // Not a tree, as the column's other views are: a form, and lists.
+  panel.removeAttribute("role");
+  const branchName = document.createElement("span");
+  branchName.className = "wtBranch";
+  titleButton.appendChild(branchName);
   /** The panel's frame: the message box, which is never taken out of the
    *  page, and around it the parts each draw writes anew. Taking the box out
    *  would blur it (the keyboard lost mid-sentence, an IME composition cut
@@ -243,7 +232,6 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
    *  is the panel's children as before. The commit area stays hidden until
    *  the first draw brings the box its words. */
   const frame = {
-    header: part(),
     commitArea: document.createElement("div"),
     box: document.createElement("textarea"),
     commitPart: part(),
@@ -252,8 +240,7 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
   frame.commitArea.className = "wtCommit";
   frame.commitArea.hidden = true;
   frame.commitArea.append(frame.box, frame.commitPart);
-  panel.append(frame.header, frame.commitArea, frame.body);
-  document.body.appendChild(panel);
+  panel.replaceChildren(frame.commitArea, frame.body);
 
   let strings: WorkingTreeStrings | null = null;
   let status: WorkingTreeStatus | null = null;
@@ -297,11 +284,25 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
     else send({ command: "workingTreeLoad" });
   };
 
+  /** Whether the view is in sight: its section open, in a column shown. */
+  const showing = () => view.classList.contains("open") && view.closest("[hidden]") === null;
+  /** Whether it was when last looked: coming into sight, it reads itself. */
+  let shown = showing();
+  const lookAgain = () => {
+    const now = showing();
+    if (now && !shown) load();
+    shown = now;
+  };
+  /** The groups the user collapsed, as VS Code's are, by their chevron. */
+  const collapsed = new Set<Area>();
+  /** Give the message box the keyboard once it is drawn: what Open Source
+   *  Control View does, as VS Code's focuses its input. */
+  let focusBox = false;
+
   const setOpen = (open: boolean) => {
-    panel.hidden = !open;
-    document.body.classList.toggle("workingTreeOpen", open);
-    writeOpen(open);
-    if (open) load();
+    view.classList.toggle("open", open);
+    titleButton.setAttribute("aria-expanded", String(open));
+    lookAgain();
   };
 
   /** The files of `area` its "all" button names: every one listed but the
@@ -324,6 +325,11 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
    *  keyboard's focus off it while a request is out. */
   const iconButton = (action: string, label: string, text: string, off: boolean) =>
     `<button class="wtIconButton" type="button" data-action="${action}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"${off ? ' aria-disabled="true"' : ""}>${text}</button>`;
+
+  /** A button of the view's heading, drawn as the column's other headings
+   *  draw theirs (sideViews.ts); `aria-disabled` for the reason above. */
+  const headingButton = (action: string, label: string, icon: string, off: boolean) =>
+    `<button type="button" data-action="${action}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"${off ? ' aria-disabled="true"' : ""}>${icon}</button>`;
 
   /** The rows of `area`, each with its button — a conflict with two: opening
    *  it the default way, and marking it resolved — and a submodule with none;
@@ -356,18 +362,24 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
       ? `<div class="wtMore">${escapeHtml(s.more.replace("{0}", String(files.length - MAX_ROWS)))}</div>`
       : "");
 
+  /** A group of `files` under its heading — VS Code's resource group: its
+   *  chevron collapsing it, its "all" button shown as the pointer or the
+   *  keyboard comes to it, and how many it holds. None when it holds none. */
   const group = (
     area: Area,
     title: string,
     files: WorkingTreeFile[],
     all: { action: string; label: string; text: string } | null,
     s: WorkingTreeStrings
-  ) =>
-    files.length === 0
-      ? ""
-      : `<div class="wtGroup" data-area="${area}"><div class="wtGroupHeader"><span class="wtGroupTitle">${escapeHtml(title)} <span class="wtCount">${files.length}</span></span>${
-          all === null ? "" : iconButton(all.action, all.label, all.text, busy)
-        }</div><div role="list">${fileRows(files, area, s)}</div></div>`;
+  ) => {
+    if (files.length === 0) return "";
+    const open = !collapsed.has(area);
+    return `<div class="wtGroup" data-area="${area}"><div class="wtGroupHeader"><button class="wtGroupToggle" type="button" data-action="toggleGroup" aria-expanded="${open}">${svgIcons.chevronDown}<span class="wtGroupTitle">${escapeHtml(title)}</span></button>${
+      all === null ? "" : iconButton(all.action, all.label, all.text, busy)
+    }<span class="wtCount">${files.length}</span></div>${
+      open ? `<div role="list">${fileRows(files, area, s)}</div>` : ""
+    }</div>`;
+  };
 
   /** Nothing to commit, or nothing to commit with. An amend needs nothing
    *  staged: it may change the message alone. */
@@ -436,13 +448,21 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
     )}${textButton("abort", s.abort, busy)}</div>`;
   };
 
-  /** Where the keyboard is in the panel, so a redraw can put it back. */
-  type FocusAt = { action: string; area: string | null; path: string | null; index: number };
+  /** Where the keyboard is in the view — its heading's buttons or its body —
+   *  so a redraw can put it back. */
+  type FocusAt = {
+    inHeading: boolean;
+    action: string;
+    area: string | null;
+    path: string | null;
+    index: number;
+  };
   const focusAt = (): FocusAt | null => {
     const active = document.activeElement;
-    if (!(active instanceof HTMLElement) || !panel.contains(active)) return null;
+    if (!(active instanceof HTMLElement) || !view.contains(active)) return null;
     const row = active.closest<HTMLElement>(".wtFile");
     return {
+      inHeading: actions.contains(active),
       action: active.dataset.action ?? (row === active ? "row" : ""),
       area: active.closest<HTMLElement>("[data-area]")?.dataset.area ?? null,
       path: row?.dataset.path ?? null,
@@ -454,6 +474,10 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
    *  that took its place, or the list's own; failing those, the first
    *  button left in the lists. */
   const refocus = (at: FocusAt) => {
+    if (at.inHeading) {
+      actions.querySelector<HTMLElement>(`[data-action="${at.action}"]`)?.focus();
+      return;
+    }
     const inArea = (selector: string) =>
       Array.from(panel.querySelectorAll<HTMLElement>(`[data-area="${at.area}"] ${selector}`));
     const onRow = (row: HTMLElement | undefined) =>
@@ -482,7 +506,7 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
     const s = strings;
     if (s === null) return;
     const at = focusAt();
-    const { header, box, commitArea, commitPart, body } = frame;
+    const { box, commitArea, commitPart, body } = frame;
     commitArea.hidden = false;
     box.placeholder = s.message;
     box.setAttribute("aria-label", s.message);
@@ -507,16 +531,23 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
               { action: "stageAll", label: s.stageAll, text: "+" },
               s
             );
-    header.innerHTML = `<div class="wtHeader"><span class="wtTitle">${escapeHtml(s.title)}${
-      status?.branch ? ` <span class="wtBranch">${escapeHtml(status.branch)}</span>` : ""
-    }</span>${iconButton("close", s.close, svgIcons.close, false)}</div>`;
+    titleText.textContent = s.title;
+    branchName.textContent = status?.branch ?? "";
+    actions.innerHTML =
+      headingButton("commit", amend ? s.amendCommit : s.commit, svgIcons.check, cannotCommit()) +
+      headingButton("refresh", s.refresh, svgIcons.refresh, busy);
     commitPart.innerHTML = `${tickBoxes(s)}<button class="wtCommitButton" id="wtCommitButton" type="button" data-action="commit"${
       cannotCommit() ? ' aria-disabled="true"' : ""
-    }>${escapeHtml(amend ? s.amendCommit : s.commit)}</button><div class="wtError" role="alert">${escapeHtml(error?.text ?? "")}</div>`;
+    }>${svgIcons.check}<span>${escapeHtml(amend ? s.amendCommit : s.commit)}</span></button><div class="wtError" role="alert">${escapeHtml(error?.text ?? "")}</div>`;
     body.innerHTML = `${operationBar(s)}<div class="wtLists">${lists}</div>`;
     // Only what the draw took away is given the keyboard back: the message
     // box, never taken away, keeps it, its caret and selection untouched.
-    if (at !== null && !panel.contains(document.activeElement)) refocus(at);
+    if (at !== null && !view.contains(document.activeElement)) refocus(at);
+    // Once: not on some later draw, the user gone elsewhere by then.
+    if (focusBox) {
+      focusBox = false;
+      if (showing()) box.focus();
+    }
   }
 
   const commit = () => {
@@ -562,17 +593,30 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
     if (paths.length > 0) send({ command, paths });
   };
 
-  panel.addEventListener("click", (event) => {
+  view.addEventListener("click", (event) => {
     const target = event.target instanceof Element ? event.target : null;
+    // The heading's chevron, as each of the column's views has.
+    if ((target?.closest(".sideViewTitle") ?? null) !== null) {
+      setOpen(!view.classList.contains("open"));
+      return;
+    }
     const button = target?.closest<HTMLButtonElement>("button[data-action]") ?? null;
     if (button !== null) {
+      // Not the section's heading's: the chevron's click is the heading's.
+      event.stopPropagation();
       if (button.getAttribute("aria-disabled") === "true") return;
       const row = button.closest<HTMLElement>(".wtFile");
       const file = row === null ? null : fileOf(row);
       switch (button.dataset.action) {
-        case "close":
-          setOpen(false);
+        case "refresh":
+          load();
           break;
+        case "toggleGroup": {
+          const area = button.closest<HTMLElement>("[data-area]")?.dataset.area as Area;
+          if (!collapsed.delete(area)) collapsed.add(area);
+          render();
+          break;
+        }
         case "commit":
           commit();
           break;
@@ -640,14 +684,15 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
   panel.addEventListener("input", (event) => {
     if (!(event.target instanceof HTMLTextAreaElement)) return;
     message = event.target.value;
-    const button = panel.querySelector<HTMLButtonElement>(".wtCommitButton");
-    if (button === null) return;
-    if (cannotCommit()) button.setAttribute("aria-disabled", "true");
-    else button.removeAttribute("aria-disabled");
+    // The commit button under the box, and the heading's.
+    view.querySelectorAll<HTMLElement>('[data-action="commit"]').forEach((button) => {
+      if (cannotCommit()) button.setAttribute("aria-disabled", "true");
+      else button.removeAttribute("aria-disabled");
+    });
   });
-  // The panel's keys are its own: the graph's document listener would take
+  // The view's keys are its own: the graph's document listener would take
   // the arrows, Enter and Space for its rows.
-  panel.addEventListener("keydown", (event) => {
+  view.addEventListener("keydown", (event) => {
     event.stopPropagation();
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
       event.preventDefault();
@@ -675,13 +720,30 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
     const data: unknown = event.data;
     // The graph is told to refresh after every change to the repository, its
     // own or the panel's, and when the file watcher sees one.
+    // Out of sight, it is read once it comes back into sight instead.
     if ((data as { command?: unknown } | null)?.command === "refresh") {
-      if (!panel.hidden) load();
+      if (showing()) load();
+      else shown = false;
+      return;
+    }
+    // The column shown or hidden: the side views laid it out first, having
+    // heard this before this listener did.
+    if (isSideViewLayoutMessage(data)) {
+      lookAgain();
       return;
     }
     if (!isWorkingTreeMessage(data)) return;
     if (data.command === "workingTreeShow") {
-      if (panel.hidden) setOpen(true);
+      // The host shows the column first. Opened, the view reads itself as it
+      // comes into sight; in sight already, it reads itself anew all the
+      // same: asked for, it shows the working tree as it is now — unless a
+      // request is out, whose answer brings that. The box takes the keyboard
+      // once it is drawn: now, if it has been.
+      focusBox = true;
+      const inSight = showing();
+      setOpen(true);
+      if (inSight && !busy) load();
+      render();
       return;
     }
     answered(data);
@@ -738,5 +800,6 @@ export function startWorkingTreePanel(options: WorkingTreePanelOptions = {}): vo
     }
   }
 
-  if (readOpen()) setOpen(true);
+  // In sight from the start, as the column and its sections open: read now.
+  if (shown) load();
 }

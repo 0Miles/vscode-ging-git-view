@@ -1,6 +1,6 @@
 /* What the desktop host and a Tab's working tree panel say to each other
- * (#403). The panel is a desktop-only screen beside the graph, in the same
- * page, so its messages share the page's `message` event and the host's
+ * (#403). The panel is a desktop-only screen, the Changes view of the side
+ * views' column beside the graph, in the same page, so its messages share the page's `message` event and the host's
  * channel with the graph's, and stay out of `RequestMessage` /
  * `ResponseMessage` (ADR-0031). */
 
@@ -25,8 +25,10 @@ import {
 /** The panel's words, in the host's language: they come with every status,
  *  so the panel needs none of the graph's strings. */
 export type WorkingTreeStrings = {
+  /** The view's heading in the side views' column. */
   title: string;
-  close: string;
+  /** Its heading's button that reads the working tree anew. */
+  refresh: string;
   /** The commit message box's placeholder, naming the platform's shortcut. */
   message: string;
   commit: string;
@@ -126,7 +128,8 @@ export type WorkingTreeShowDiffRequest = {
 
 /** Host → page. */
 export type WorkingTreeMessage =
-  /** Show the panel: what the graph's Open Source Control View opens. */
+  /** Show the panel — its view opened, the message box given the keyboard:
+   *  what the graph's Open Source Control View opens. */
   | { command: "workingTreeShow" }
   /** The answer to each request: the working tree as it is after it, and why
    *  it failed, if it did. */

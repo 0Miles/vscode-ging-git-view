@@ -1930,6 +1930,17 @@ describe("a graph instance", () => {
     expect(page.asked).toEqual([]);
   });
 
+  it("shows the side views' column first when it is hidden: the panel is its Changes view", async () => {
+    const { shared, repos, open } = setUp();
+    shared.sideViewLayout.setShown(false);
+    const page = open(repos[0]);
+
+    await page.receive({ command: "openScmView" });
+
+    expect(shared.sideViewLayout.get().shown).toBe(true);
+    expect(page.posted.at(-1)).toEqual({ command: "workingTreeShow" });
+  });
+
   it("stages and commits for its working tree panel, past the dispatch, and refreshes the graph", async () => {
     const { repos, open, logged } = setUp();
     const page = open(repos[0]);

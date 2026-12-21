@@ -88,13 +88,13 @@ async function launch(repoPath: string): Promise<Page> {
   // The working tree panel, from the graph's Open Source Control View.
   await page.locator("#commitTable tr.unsavedChanges").click({ button: "right" });
   await page.locator("#contextMenu").getByText("Open Source Control View").click();
-  await expect(page.locator("#workingTree")).toBeVisible();
+  await expect(page.locator("#changesView")).toBeVisible();
   return page;
 }
 
 /** `numbers.txt`'s row in the panel's `area` list. */
 const row = (page: Page, area: "staged" | "unstaged") =>
-  page.locator(`#workingTree .wtFile[data-area="${area}"][data-path="numbers.txt"]`);
+  page.locator(`#changesView .wtFile[data-area="${area}"][data-path="numbers.txt"]`);
 /** The diff viewer's hunk buttons, in the order of the file's lines. */
 const hunkButtons = (page: Page) => page.locator("#diffViewer .diffViewerHunk button");
 

@@ -1,7 +1,10 @@
 /* The desktop host's Branches and Remotes side views (#399): VS Code's two
  * TreeViews, drawn in the Tab's own page beside its graph, with the Stash
  * view under them (stashView.ts, #400) and the Worktrees view under that
- * (worktreesView.ts, #506). What is listed, and
+ * (worktreesView.ts, #506). Above them all sits the Changes view, as VS
+ * Code's heads its Source Control side bar: its section is made here, and
+ * the working tree panel fills it and answers for it (workingTreePanel.ts,
+ * #403, ADR-0042). What is listed, and
  * how each branch is marked, the host reads through core (`branchSideView`),
  * as VS Code's side view does; this module only draws it and answers the
  * user's gestures.
@@ -128,13 +131,20 @@ function setTitle(view: HTMLElement, text: string) {
  *  not, as in VS Code's side view. */
 const expandedByDefault = (node: BranchTreeNode) => node.type === "group";
 
+/** What the column hands the page's other screens. */
+export type SideViewsColumn = {
+  /** The Changes view's section, empty: the working tree panel's to fill
+   *  (`startWorkingTreePanel`), its heading's chevron included. */
+  changesView: HTMLElement;
+};
+
 /** Start the side views in this page, beside `graph`, laid out as `layout`
  *  says — the app's, which the host served the page with (#459). Once per
  *  page. */
 export function startSideViews(
   graph: GraphInPage,
   initialLayout: SideViewLayout = DEFAULT_SIDE_VIEW_LAYOUT
-): void {
+): SideViewsColumn {
   let layout = initialLayout;
   const style = document.createElement("style");
   style.textContent = SIDE_VIEW_STYLES;
@@ -143,6 +153,8 @@ export function startSideViews(
   const aside = document.createElement("aside");
   aside.id = "sideViews";
   aside.innerHTML =
+    // Open, as VS Code's Changes view is.
+    sectionHtml("changesView", true) +
     sectionHtml("branchesView", true) +
     sectionHtml("remotesView", false /* VS Code's too */) +
     sectionHtml("stashView", true) +
@@ -941,12 +953,15 @@ export function startSideViews(
     render();
   });
   post({ command: "sideViewReady" });
+  return { changesView: aside.querySelector<HTMLElement>("#changesView")! };
 }
 
 /** The id of the Branches tree's row at `at` of its rows (#535). */
 const branchRowId = (at: number) => `sideViewBranchRow${at}`;
 
-function sectionHtml(id: string, open: boolean): string {
+/** A view's section of the column, `open` or collapsed: its heading's
+ *  chevron and title, its buttons, and its body. */
+export function sectionHtml(id: string, open: boolean): string {
   return `<section class="sideView${open ? " open" : ""}" id="${id}"><div class="sideViewHeader"><button type="button" class="sideViewTitle" aria-expanded="${open}">${svgIcons.chevronDown}<span class="sideViewTitleText"></span></button><span class="sideViewActions"></span></div><div class="sideViewBody" role="tree"${
     id === "branchesView" ? ' aria-multiselectable="true"' : ""
   }></div></section>`;

@@ -34,10 +34,17 @@ describe("workingTreeStrings", () => {
     }
   });
 
-  it("titles the panel apart from its list of changes, and leaves the count to the panel", () => {
-    for (const locale of ["en", "zh-tw", "zh-cn"]) {
+  it("titles the panel as VS Code titles its Changes view, and leaves the count to the panel", () => {
+    // The side views' Changes view (#403), named in each language as VS
+    // Code's own is — the same word as its unstaged group's, as there.
+    for (const [locale, title] of [
+      ["en", "Changes"],
+      ["zh-tw", "變更"],
+      ["zh-cn", "更改"]
+    ]) {
       const strings = workingTreeStrings(createDesktopL10n(locale), "linux");
-      expect(strings.title, locale).not.toBe(strings.unstaged);
+      expect(strings.title, locale).toBe(title);
+      expect(strings.refresh, locale).toBe(createDesktopL10n(locale).t("desktop.sideView.refresh"));
       expect(strings.more, locale).toContain("{0}");
     }
   });

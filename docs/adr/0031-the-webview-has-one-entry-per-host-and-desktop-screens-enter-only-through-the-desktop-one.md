@@ -103,7 +103,7 @@ webview 原本只有一個入口 `packages/webview/src/main.ts`,而且它是載�
 
 ## 補記(2026-11-17,#403)
 
-**working tree 區由 working tree 面板填上:圖形頁上一個 `<aside id="workingTree">`,寬 `WORKING_TREE_WIDTH`(320px)、與視窗等高的 `position: fixed` 右側直欄。** 它在 [workingTreePanel.ts](../../packages/webview/src/desktop/workingTree/workingTreePanel.ts),只從桌面入口的 `graph` 頁啟動。
+**working tree 區由 working tree 面板填上:圖形頁上一個 `<aside id="workingTree">`,寬 `WORKING_TREE_WIDTH`(320px)、與視窗等高的 `position: fixed` 右側直欄。** 它在 [workingTreePanel.ts](../../packages/webview/src/desktop/workingTree/workingTreePanel.ts),只從桌面入口的 `graph` 頁啟動。(2026-12-21:右側直欄由 ADR-0042 取代，面板改為側檢視欄的「變更」區段 `#changesView`;下面「`workingTreeOpen`」與「預設關著」兩條隨之失效。)
 
 - **開著時 `body` 帶 `workingTreeOpen`,`padding-right` 讓出它的寬度。** 上面「後果」最後一條要 #403 處理的 docked Commit Details View 與 `#scrollShadow`,連同同樣 fixed 在右上角的 find widget,都在這個 class 底下讓出右緣。樣式照「補記(#397)」的做法由模組自己插進一個 `<style>`,只用 `theme.ts` 已經提供的 `--vscode-*` 變數。版面由 [workingTree.spec.ts](../../e2e/webview/workingTree.spec.ts)(webview E2E)驗:直欄貼右、等高,圖形、控制列與 find widget 的右緣都在它左邊,關掉後寬度還給圖形。
 - **預設關著,開關記在頁面的 `localStorage`(`ging.workingTree.open`)。** 這只是每位使用者的便利:讀寫失敗就當成關著。打開它的入口是圖形自己的 Open Source Control View(uncommitted changes 那一列的選單),也就是 `openScmView` hook(ADR-0027 的同日補記);宿主送 `workingTreeShow`,面板打開並讀一次 status。`GraphInstance.showWorkingTree()` 送的是同一則訊息,留給應用程式選單(#396)接。
@@ -137,7 +137,7 @@ webview 原本只有一個入口 `packages/webview/src/main.ts`,而且它是載�
 
 **側檢視區已經填上:`<aside id="sideViews">`,由桌面入口在圖形頁啟動圖形之後建立,插在 `<body>` 的第一個位置。**它照上面骨架的約定:視窗左緣、與視窗等高、`position: fixed`,寬度是 `--ging-side-view-width`(260px,[styles.ts](../../packages/webview/src/desktop/sideViews/styles.ts) 的 `SIDE_VIEW_WIDTH`);`body.gingSideViews` 擁有 `padding-left`。「後果」最後一條要 #399 做的那一半也做了:docked Commit Details View 與 `#scrollShadow.active` 的左緣讓出欄寬,右緣不動,留給 #403。
 
-- **「誰先合併都只動自己那一邊」在 `#scrollShadow` 上守不住,所以兩欄都在時多一條規則。**#403 用 `width: calc(100% - 欄寬)` 讓出右邊;左緣一移,同一個寬度會讓它伸進 working tree 的欄位裡。側檢視的樣式因此在兩個 class 都在時(`body.gingSideViews.workingTreeOpen`)改用左右兩緣定位,右緣讀 #403 的 `WORKING_TREE_WIDTH`。docked CDV 用的是 `left` / `right`,兩邊本來就各管各的。[sideViews.spec.ts](../../e2e/webview/sideViews.spec.ts) 在兩欄都在時驗兩者都落在兩欄之間。
+- (2026-12-21:ADR-0042 拿掉右側直欄，這一條不再適用。)**「誰先合併都只動自己那一邊」在 `#scrollShadow` 上守不住,所以兩欄都在時多一條規則。**#403 用 `width: calc(100% - 欄寬)` 讓出右邊;左緣一移,同一個寬度會讓它伸進 working tree 的欄位裡。側檢視的樣式因此在兩個 class 都在時(`body.gingSideViews.workingTreeOpen`)改用左右兩緣定位,右緣讀 #403 的 `WORKING_TREE_WIDTH`。docked CDV 用的是 `left` / `right`,兩邊本來就各管各的。[sideViews.spec.ts](../../e2e/webview/sideViews.spec.ts) 在兩欄都在時驗兩者都落在兩欄之間。
 
 - **樣式由側檢視模組在啟動時插進一個 `<style>`**,理由同 #397、#393 的補記;只用 `theme.ts` 已經提供的 `--vscode-*` 變數。[sideViews.spec.ts](../../e2e/webview/sideViews.spec.ts) 在真的瀏覽器裡驗欄位的位置與尺寸、`body` 的 padding、frozen header 從欄位右緣開始、捲動時欄位不動,以及 docked CDV 與 scroll shadow 的左緣。
 - **元素在 `<body>` 裡,所以圖形的 `#dialog` 開著時它跟著被標成 `inert`。**這是要的:圖形的對話框是 modal,側檢視不該在它背後還能按。host prompt overlay 仍在它之上(#390 的補記)。

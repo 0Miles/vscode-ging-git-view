@@ -89,7 +89,7 @@ async function launch(fixture: FixtureRepo): Promise<Page> {
 
 /** The graph's Open Source Control View, on its uncommitted changes row. */
 async function openPanel(page: Page) {
-  const panel = page.locator("#workingTree");
+  const panel = page.locator("#changesView");
   await page.locator("#commitTable tr.unsavedChanges").click({ button: "right" });
   await page.locator("#contextMenu").getByText("Open Source Control View").click();
   await expect(panel).toBeVisible();

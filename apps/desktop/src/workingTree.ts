@@ -1,4 +1,4 @@
-/* A Tab's working tree panel (#403), as the main process answers it: each of
+/* A Tab's working tree panel (#403) — its side views' Changes view — as the main process answers it: each of
  * the panel's requests handed to core's working tree service, and its answer
  * put back in the panel's words. Apart from Electron, so the tests drive it
  * as the page does. */
@@ -22,7 +22,8 @@ export function workingTreeStrings(
   const t = (key: string, ...args: string[]) => l10n.t(`desktop.workingTree.${key}`, ...args);
   return {
     title: t("title"),
-    close: t("close"),
+    // The column's other views' Refresh, in the same words.
+    refresh: l10n.t("desktop.sideView.refresh"),
     message: t("message", platform === "darwin" ? "⌘Enter" : "Ctrl+Enter"),
     commit: t("commit"),
     staged: t("staged"),

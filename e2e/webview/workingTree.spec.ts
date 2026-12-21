@@ -11,16 +11,14 @@ import {
 } from "./harness";
 
 // The working tree panel of the desktop entry (#403), in a real browser: the
-// right-hand column ADR-0031 lays out, beside the graph rather than over it.
+// side views' Changes view, first in their column as VS Code's Changes view
+// heads its Source Control side bar, beside the graph rather than over it.
 // The host's half is played here, by posting its messages to the page as the
 // desktop preload does.
 
-/** WORKING_TREE_WIDTH in packages/webview/src/desktop/workingTree/workingTreePanel.ts. */
-const WIDTH = 320;
-
 const STRINGS = {
   title: "Changes",
-  close: "Close",
+  refresh: "Refresh",
   message: "Commit message",
   commit: "Commit",
   staged: "Staged Changes",
@@ -100,25 +98,27 @@ test.afterEach(() => {
   expect(errors).toEqual([]);
 });
 
-test("the panel is a column on the right, as tall as the window, and the graph gives up its width", async ({
+test("the panel is the column's first view, as wide as the column, and the graph keeps the rest of the window", async ({
   page
 }) => {
   const viewport = page.viewportSize()!;
-  const panel = await page.locator("#workingTree").boundingBox();
-  expect(panel).toEqual({ x: viewport.width - WIDTH, y: 0, width: WIDTH, height: viewport.height });
+  const column = (await page.locator("#sideViews").boundingBox())!;
+  const panel = (await page.locator("#changesView").boundingBox())!;
+  expect(panel.x).toBe(column.x);
+  expect(panel.y).toBe(0);
+  // Within the column's border.
+  expect(panel.width).toBeGreaterThan(column.width - 2);
+  expect(panel.width).toBeLessThanOrEqual(column.width);
+  await expect(page.locator("#changesView .sideViewTitleText")).toHaveText("Changes");
 
-  // The graph ends where the panel starts.
-  const table = await page.locator("#commitTable").boundingBox();
-  expect(table!.x + table!.width).toBeLessThanOrEqual(viewport.width - WIDTH);
-  const controls = await page.locator("#controls").boundingBox();
-  expect(controls!.x + controls!.width).toBeLessThanOrEqual(viewport.width - WIDTH);
-});
+  // The column's other views under it.
+  const branches = (await page.locator("#branchesView").boundingBox())!;
+  expect(branches.y).toBeGreaterThanOrEqual(panel.y + panel.height);
 
-test("the find widget opens beside the panel, not under it", async ({ page }) => {
-  await page.keyboard.press("Control+f");
-  await expect(page.locator("#findWidget")).toBeVisible();
-  const find = await page.locator("#findWidget").boundingBox();
-  expect(find!.x + find!.width).toBeLessThanOrEqual(page.viewportSize()!.width - WIDTH);
+  // The graph starts where the column ends, and runs to the window's edge.
+  const table = (await page.locator("#commitTable").boundingBox())!;
+  expect(table.x).toBeGreaterThanOrEqual(column.x + column.width);
+  expect(table.x + table.width).toBeGreaterThan(viewport.width - 40);
 });
 
 test("a long name is cut short, and its row's button stays in the panel", async ({ page }) => {
@@ -126,7 +126,7 @@ test("a long name is cut short, and its row's button stays in the panel", async 
   await row.hover();
   const stage = row.getByRole("button", { name: "Stage" });
   await expect(stage).toBeVisible();
-  const panel = (await page.locator("#workingTree").boundingBox())!;
+  const panel = (await page.locator("#changesView").boundingBox())!;
   const button = (await stage.boundingBox())!;
   expect(button.x + button.width).toBeLessThanOrEqual(panel.x + panel.width);
   expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -135,7 +135,8 @@ test("a long name is cut short, and its row's button stays in the panel", async 
 test("a pushed commit's amend is asked in the graph's own dialog, the panel out of reach behind it", async ({
   page
 }) => {
-  const panel = page.locator("#workingTree");
+  const panel = page.locator("#changesView");
+  const column = page.locator("#sideViews");
   const commit = panel.locator("#wtCommitButton");
   const dialog = page.locator("#dialog.active");
   /** The panel's commit requests, as the page sent them to the host. */
@@ -156,13 +157,13 @@ test("a pushed commit's amend is asked in the graph's own dialog, the panel out 
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("The last commit is already on origin/main.");
   await expect(dialog.locator("b")).toHaveText("origin/main");
-  await expect(panel).toHaveAttribute("inert", "");
+  await expect(column).toHaveAttribute("inert", "");
 
   // Walked away from: nothing more asked of the host, the keyboard back on
   // the button that asked.
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
-  await expect(panel).not.toHaveAttribute("inert", "");
+  await expect(column).not.toHaveAttribute("inert", "");
   await expect(commit).toBeFocused();
   expect(await commitsSent()).toEqual([
     { command: "workingTreeCommit", message: HEAD_MESSAGE, amend: true }
@@ -202,7 +203,7 @@ test("a conflict's two buttons, and the operation's, stay in the panel beside a 
     error: null,
     strings: { ...STRINGS, inProgress: `{0} in progress, ${LONG}` }
   });
-  const panel = (await page.locator("#workingTree").boundingBox())!;
+  const panel = (await page.locator("#changesView").boundingBox())!;
   const inPanel = async (selector: ReturnType<Page["locator"]>) => {
     await expect(selector).toBeVisible();
     const box = (await selector.boundingBox())!;
@@ -216,22 +217,25 @@ test("a conflict's two buttons, and the operation's, stay in the panel beside a 
   await inPanel(row.getByRole("button", { name: "Mark Resolved" }));
   expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 
-  const operation = page.locator("#workingTree .wtOperation");
+  const operation = page.locator("#changesView .wtOperation");
   await inPanel(operation.getByRole("button", { name: "Continue" }));
   await inPanel(operation.getByRole("button", { name: "Abort" }));
   expect(await operation.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
-test("closed, it hands the width back to the graph", async ({ page }) => {
-  await page.locator("#workingTree").getByRole("button", { name: "Close" }).click();
+test("collapsed by its heading's chevron, it gives its height to the views under it", async ({
+  page
+}) => {
+  const before = (await page.locator("#branchesView").boundingBox())!;
+  await page.locator("#changesView .sideViewTitle").click();
 
-  await expect(page.locator("#workingTree")).toBeHidden();
-  const table = await page.locator("#commitTable").boundingBox();
-  expect(table!.x + table!.width).toBeGreaterThan(page.viewportSize()!.width - WIDTH);
+  await expect(page.locator("#changesView .sideViewBody")).toBeHidden();
+  const after = (await page.locator("#branchesView").boundingBox())!;
+  expect(after.y).toBeLessThan(before.y);
 });
 
 test(
-  "a list of changes longer than the panel scrolls on the desktop's thin scrollbar (#500)",
+  "a list of changes longer than the view scrolls on the desktop's thin scrollbar (#500)",
   DRAWS_SCROLLBARS,
   async ({ page }) => {
     const unstaged = Array.from({ length: 80 }, (_, n) => ({
@@ -239,8 +243,10 @@ test(
       change: "modified"
     }));
     await hostSays(page, answer("workingTreeLoad", { status: { ...STATUS, unstaged } }));
-    await expect(page.locator('#workingTree .wtFile[data-area="unstaged"]')).toHaveCount(80);
-    const lists = page.locator("#workingTree .wtLists");
+    await expect(page.locator('#changesView .wtFile[data-area="unstaged"]')).toHaveCount(80);
+    // Half the column at most: the view's body scrolls, its message box with
+    // its lists, as VS Code's does.
+    const lists = page.locator("#changesView .sideViewBody");
     expect(await lists.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
 
     expect(await scrollbarsOf(lists)).toEqual({ foot: 0, side: DESKTOP_SCROLLBAR });

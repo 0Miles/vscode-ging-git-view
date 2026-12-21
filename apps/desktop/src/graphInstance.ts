@@ -830,9 +830,14 @@ export function createGraphInstance(
       showAllBranches: async (requested) => sideViews.showAll(requested),
       // Core's own Manage Pull Request Providers (#398), asked in this page.
       configurePullRequestProvider: (host) => void appCommands.managePullRequestProviders(host),
-      // The host's own source control view is the working tree panel beside
-      // the graph, in the same page (#403).
-      openScmView: () => postPastType({ command: "workingTreeShow" }),
+      // The host's own source control view is the working tree panel, the
+      // Changes view of the side views' column in the same page (#403): the
+      // column shown first, in every Tab as its View menu's Side Views
+      // shows it, then the view opened.
+      openScmView: () => {
+        shared.sideViewLayout.setShown(true);
+        postPastType({ command: "workingTreeShow" });
+      },
       // One setting for every repository here (`RESOURCE_SETTINGS_AS_GLOBAL`).
       fileCodec: () => fileCodec(config.fileEncoding())
     }

@@ -535,7 +535,6 @@ if (cliArgs !== null) {
       toggleSideViews: () => {
         if (shared === null) return;
         shared.sideViewLayout.setShown(!shared.sideViewLayout.get().shown);
-        syncMenu();
       },
       hideApp: () => app.hide(),
       // #710's, macOS only: the shim in the app's resources linked in
@@ -1085,6 +1084,15 @@ if (cliArgs !== null) {
     });
     followSystemTheme((theme) => {
       for (const tab of tabList()) tab.content.view.setBackgroundColor(theme.background);
+    });
+    // The View menu's Side Views ticked as the column is: the menu's own
+    // toggle, and a graph's Open Source Control View, which shows it (#403).
+    // Not built anew for a width dragged.
+    let sideViewsShown = host.sideViewLayout.get().shown;
+    host.sideViewLayout.onDidChange(({ shown }) => {
+      if (shown === sideViewsShown) return;
+      sideViewsShown = shown;
+      syncMenu();
     });
     // A Tab's title is its repository's custom name, when it has one; and the
     // recent list is the known set (#394).

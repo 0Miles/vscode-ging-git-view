@@ -9,15 +9,16 @@ import type { WorkingTreePanelOptions } from "@ging/webview/desktop/workingTree/
 
 import { createVscodeMock, hear } from "./setup";
 
-// The working tree panel on a desktop graph page (#403): opened by the host,
-// drawing the status each answer brings, asking the host to stage, unstage and
+// The working tree panel on a desktop graph page (#403), the side views'
+// Changes view: read while in sight, opened by the host, drawing the status
+// each answer brings, asking the host to stage, unstage and
 // commit, and reading itself anew when the graph is told to refresh. The
 // desktop Electron E2E (apps/desktop/e2e/workingTree.spec.ts) drives it with
 // real git behind it.
 
 const STRINGS: WorkingTreeStrings = {
-  title: "Source Control",
-  close: "Close",
+  title: "Changes",
+  refresh: "Refresh",
   message: "Commit message",
   commit: "Commit",
   staged: "Staged Changes",
@@ -94,19 +95,26 @@ async function load(
     confirm?: boolean;
     showDiff?: WorkingTreePanelOptions["showDiff"];
     contextMenu?: WorkingTreePanelOptions["contextMenu"];
-  } = { confirm: true }
+  } = { confirm: true },
+  columnShown = true
 ) {
   vi.resetModules();
-  localStorage.clear();
-  if (open) localStorage.setItem("ging.workingTree.open", "true");
   document.head.innerHTML = "";
   document.body.innerHTML = "";
   document.body.className = "";
   const mock = createVscodeMock();
   const asked: Asked[] = [];
+  const { sectionHtml } = await import("@ging/webview/desktop/sideViews/sideViews");
   const { startWorkingTreePanel } =
     await import("@ging/webview/desktop/workingTree/workingTreePanel");
-  startWorkingTreePanel({
+  // The side views' column with its Changes section, as `startSideViews`
+  // makes it.
+  const column = document.createElement("aside");
+  column.id = "sideViews";
+  column.hidden = !columnShown;
+  column.innerHTML = sectionHtml("changesView", open);
+  document.body.appendChild(column);
+  startWorkingTreePanel(column.querySelector<HTMLElement>("#changesView")!, {
     ...(options.confirm === true && {
       confirm: (html: string, actionName: string, confirmed: () => void) =>
         asked.push({ html, actionName, confirmed })
@@ -114,10 +122,8 @@ async function load(
     ...(options.showDiff !== undefined && { showDiff: options.showDiff }),
     ...(options.contextMenu !== undefined && { contextMenu: options.contextMenu })
   });
-  return Object.assign(mock, { asked });
+  return Object.assign(mock, { asked, column });
 }
-
-afterEach(() => localStorage.clear());
 
 const answer = (
   request: WorkingTreeStatusMessage["request"],
@@ -134,7 +140,8 @@ const answer = (
   ...more
 });
 
-const panel = () => document.getElementById("workingTree")!;
+const panel = () => document.getElementById("changesView")!;
+const isOpen = () => panel().classList.contains("open");
 const rows = (area: string) =>
   Array.from(panel().querySelectorAll<HTMLElement>(`.wtFile[data-area="${area}"]`));
 const button = (selector: string) => panel().querySelector<HTMLButtonElement>(selector)!;
@@ -145,23 +152,112 @@ const type = (text: string) => {
 };
 
 describe("the working tree panel", () => {
-  it("stays closed until the host opens it, then reads the working tree", async () => {
+  it("reads nothing while collapsed, until the host opens it, then reads the working tree", async () => {
     const mock = await load();
-    expect(panel().hidden).toBe(true);
+    expect(isOpen()).toBe(false);
+    hear({ command: "refresh" });
     expect(mock.sentMessages).toEqual([]);
 
     hear({ command: "workingTreeShow" });
 
-    expect(panel().hidden).toBe(false);
-    expect(document.body.classList.contains("workingTreeOpen")).toBe(true);
+    expect(isOpen()).toBe(true);
+    expect(panel().querySelector(".sideViewTitle")!.getAttribute("aria-expanded")).toBe("true");
     expect(mock.sentMessages).toEqual([{ command: "workingTreeLoad" }]);
   });
 
-  it("opens as the viewer left it", async () => {
+  it("reads the working tree at once when it starts in sight, and has no tree's role", async () => {
     const mock = await load(true);
 
-    expect(panel().hidden).toBe(false);
     expect(mock.sentMessages).toEqual([{ command: "workingTreeLoad" }]);
+    expect(panel().querySelector(".sideViewBody")!.hasAttribute("role")).toBe(false);
+  });
+
+  it("reads anew when the host opens it while it is in sight already", async () => {
+    const mock = await load(true);
+    hear(answer("workingTreeLoad"));
+    mock.sentMessages.length = 0;
+
+    hear({ command: "workingTreeShow" });
+
+    expect(isOpen()).toBe(true);
+    expect(mock.sentMessages).toEqual([{ command: "workingTreeLoad" }]);
+
+    // Not again while that read is out: its answer is the working tree now.
+    hear({ command: "workingTreeShow" });
+    hear(answer("workingTreeLoad"));
+    expect(mock.sentMessages).toEqual([{ command: "workingTreeLoad" }]);
+  });
+
+  it("reads nothing while the column is hidden, and reads once it is shown again", async () => {
+    const mock = await load(true, { confirm: true }, false);
+    hear({ command: "refresh" });
+    expect(mock.sentMessages).toEqual([]);
+
+    // The side views lay the column out, then the panel hears the same.
+    mock.column.hidden = false;
+    hear({ command: "sideViewLayout", layout: { width: 260, shown: true } });
+
+    expect(mock.sentMessages).toEqual([{ command: "workingTreeLoad" }]);
+  });
+
+  it("gives the message box the keyboard when the host opens it, once it is drawn", async () => {
+    await load();
+    hear({ command: "workingTreeShow" });
+    expect(document.activeElement).toBe(document.body);
+
+    hear(answer("workingTreeLoad"));
+
+    expect(document.activeElement).toBe(box());
+  });
+
+  it("titles its heading, the branch beside it, with Commit and Refresh as its buttons", async () => {
+    const mock = await load(true);
+    hear(answer("workingTreeLoad"));
+    mock.sentMessages.length = 0;
+    const heading = (action: string) =>
+      panel().querySelector<HTMLButtonElement>(`.sideViewActions [data-action=${action}]`)!;
+
+    expect(panel().querySelector(".sideViewTitleText")!.textContent).toBe("Changes");
+    expect(heading("commit").title).toBe("Commit");
+    expect(heading("refresh").title).toBe("Refresh");
+
+    // Commit there as under the box: only with a message.
+    expect(heading("commit").getAttribute("aria-disabled")).toBe("true");
+    type("From the heading");
+    expect(heading("commit").hasAttribute("aria-disabled")).toBe(false);
+    heading("commit").click();
+    expect(mock.sentMessages).toEqual([
+      { command: "workingTreeCommit", message: "From the heading" }
+    ]);
+
+    hear(answer("workingTreeCommit"));
+    mock.sentMessages.length = 0;
+    heading("refresh").click();
+    expect(mock.sentMessages).toEqual([{ command: "workingTreeLoad" }]);
+  });
+
+  it("collapses a group by its chevron, keeping its heading and count", async () => {
+    await load(true);
+    hear(answer("workingTreeLoad"));
+    const toggle = () =>
+      panel().querySelector<HTMLButtonElement>(
+        '[data-area="unstaged"] [data-action="toggleGroup"]'
+      )!;
+
+    toggle().focus();
+    toggle().click();
+
+    expect(rows("unstaged")).toEqual([]);
+    expect(rows("staged")).toHaveLength(1);
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(panel().querySelector('[data-area="unstaged"] .wtCount')!.textContent).toBe("3");
+    expect(document.activeElement).toBe(toggle());
+
+    // Collapsed through the redraws that follow, until opened again.
+    hear(answer("workingTreeLoad"));
+    expect(rows("unstaged")).toEqual([]);
+    toggle().click();
+    expect(rows("unstaged")).toHaveLength(3);
   });
 
   it("draws each list from the status, a submodule with no button of its own", async () => {
@@ -599,18 +695,22 @@ describe("the working tree panel", () => {
     expect(panel().querySelector(".wtOperation")).toBeNull();
   });
 
-  it("closes, gives back the graph's width, and stays closed", async () => {
+  it("collapses by its heading's chevron, reads nothing while collapsed, and reads anew once opened", async () => {
     const mock = await load(true);
     hear(answer("workingTreeLoad"));
     mock.sentMessages.length = 0;
+    const chevron = panel().querySelector<HTMLButtonElement>(".sideViewTitle")!;
 
-    button("[data-action=close]").click();
+    chevron.click();
     hear({ command: "refresh" });
 
-    expect(panel().hidden).toBe(true);
-    expect(document.body.classList.contains("workingTreeOpen")).toBe(false);
-    expect(localStorage.getItem("ging.workingTree.open")).toBe("false");
+    expect(isOpen()).toBe(false);
+    expect(chevron.getAttribute("aria-expanded")).toBe("false");
     expect(mock.sentMessages).toEqual([]);
+
+    chevron.click();
+    expect(isOpen()).toBe(true);
+    expect(mock.sentMessages).toEqual([{ command: "workingTreeLoad" }]);
   });
 });
 
