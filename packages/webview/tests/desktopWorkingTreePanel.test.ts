@@ -100,6 +100,31 @@ const STATUS: WorkingTreeStatus = {
 /** What the panel asked in the page's dialog, and how to answer it. */
 type Asked = { html: string; actionName: string; confirmed: () => void };
 
+/** What the last panel started listens to on the window and the document:
+ *  taken away as the next starts. Left there, every panel a test before
+ *  started would draw each message again into its own detached view — 503
+ *  rows each, by the long list's test. */
+let lastPanelListeners: (() => void)[] = [];
+
+/** Runs `start`, keeping what it listens to on the window and the document
+ *  to take away later. */
+function keepingListeners(start: () => void) {
+  lastPanelListeners.forEach((remove) => remove());
+  lastPanelListeners = [];
+  const spies = ([window, document] as EventTarget[]).map((target) => {
+    const add = target.addEventListener.bind(target);
+    return vi.spyOn(target, "addEventListener").mockImplementation((type, listener, opts) => {
+      add(type, listener, opts);
+      lastPanelListeners.push(() => target.removeEventListener(type, listener, opts));
+    });
+  });
+  try {
+    start();
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+}
+
 async function load(
   open = false,
   options: {
@@ -129,14 +154,16 @@ async function load(
   column.hidden = !columnShown;
   column.innerHTML = sectionHtml("changesView", open);
   document.body.appendChild(column);
-  startWorkingTreePanel(column.querySelector<HTMLElement>("#changesView")!, {
-    ...(options.confirm === true && {
-      confirm: (html: string, actionName: string, confirmed: () => void) =>
-        asked.push({ html, actionName, confirmed })
-    }),
-    ...(options.showDiff !== undefined && { showDiff: options.showDiff }),
-    ...(options.contextMenu !== undefined && { contextMenu: options.contextMenu })
-  });
+  keepingListeners(() =>
+    startWorkingTreePanel(column.querySelector<HTMLElement>("#changesView")!, {
+      ...(options.confirm === true && {
+        confirm: (html: string, actionName: string, confirmed: () => void) =>
+          asked.push({ html, actionName, confirmed })
+      }),
+      ...(options.showDiff !== undefined && { showDiff: options.showDiff }),
+      ...(options.contextMenu !== undefined && { contextMenu: options.contextMenu })
+    })
+  );
   return Object.assign(mock, { asked, column });
 }
 
