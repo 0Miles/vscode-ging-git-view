@@ -224,7 +224,7 @@ export type TabWindow<V, P extends TabPageLike, W extends TabPageLike = P> = {
    *  `into` is no empty new tab for `emptyNewTab`, and the Tab in front now
    *  is what tells whether the user has moved on, as `openRepo` asked now
    *  would. */
-  ask(into?: number): AskedOpen<V, P>;
+  ask(into?: number, options?: { background?: boolean }): AskedOpen<V, P>;
   /** A new tab with nothing under way in it (`TabPageLike.busy`) and no
    *  repository asked to open into it (`ask`, `openRepo`'s `into`, #502), focused:
    *  the focused Tab when it is one, else the first such along the strip,
@@ -250,6 +250,12 @@ export type TabWindow<V, P extends TabPageLike, W extends TabPageLike = P> = {
    *  is closed; false when it stays — the user kept it, or it was asked
    *  about already — or it closed otherwise meanwhile. */
   close(id: number): Promise<boolean>;
+  /** Close the Tabs the strip's context menu on Tab `id` names (`TabsToClose`),
+   *  one after another, each as `close` closes it: a busy one only once the
+   *  user says to let it go. Closing the others or those to its right brings
+   *  Tab `id` to the front first, as a browser's tab strip does. Settles once
+   *  every one has been closed or kept. */
+  closeMany(id: number, which: TabsToClose): Promise<void>;
   /** Switch Tab `id` to `worktree`, another of its repository's worktrees,
    *  in the same Tab — once it is told one of them to show now
    *  (`TabWindowDeps.unusable`, #610): one that is not is refused, the Tab
@@ -285,6 +291,25 @@ export type TabWindow<V, P extends TabPageLike, W extends TabPageLike = P> = {
    *  window is never empty, a restore that failed included. */
   restore(): Promise<void>;
 };
+
+/** Which Tabs a close from the strip's context menu on one Tab takes: the
+ *  others, those after it along the strip, or all of them. */
+export type TabsToClose = "others" | "right" | "all";
+
+/** The ids of the Tabs in `list`, in its order, that closing `which` from
+ *  Tab `id`'s context menu closes; none when no Tab is `id`. */
+export function tabsToClose(
+  list: readonly { id: number }[],
+  id: number,
+  which: TabsToClose
+): number[] {
+  const index = list.findIndex((tab) => tab.id === id);
+  if (index === -1) return [];
+  const ids = list.map((tab) => tab.id);
+  if (which === "all") return ids;
+  if (which === "right") return ids.slice(index + 1);
+  return ids.filter((other) => other !== id);
+}
 
 /** Where Tab views go in a window whose content is `width` × `height`: below
  *  the strip, the focused one alone in the window (the others are taken out
@@ -1013,6 +1038,18 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     return true;
   };
 
+  const closeMany = async (id: number, which: TabsToClose): Promise<void> => {
+    const closing = tabsToClose(tabs.list(), id, which);
+    if (closing.length === 0) return;
+    const front = focusedId();
+    if (which !== "all" && (which === "others" || (front !== null && closing.includes(front)))) {
+      tabs.focus(id);
+    }
+    // One by one, each asked about as the strip's x asks: a busy Tab the user
+    // keeps stays, and the rest go all the same.
+    for (const next of closing) await close(next); // eslint-disable-line no-await-in-loop -- one question at a time
+  };
+
   const switchWorktree = (id: number, worktree: string) =>
     inTurn(async (): Promise<TabSwitch> => {
       const tab = repoTabs().find((t) => t.id === id);
@@ -1385,11 +1422,13 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     tabs,
     resolve,
     openRepo,
-    ask: (into?: number) => ask(into),
+    ask: (into?: number, options?: { background?: boolean }) =>
+      ask(into, options?.background ?? false),
     emptyNewTab,
     focusedEmptyNewTab,
     askInEmptyNewTab,
     close,
+    closeMany,
     switchWorktree,
     openStandalone,
     settled,

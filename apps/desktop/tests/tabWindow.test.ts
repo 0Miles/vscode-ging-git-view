@@ -25,6 +25,7 @@ import {
   type TabRepoIdentity,
   type TabWindowDeps,
   tabStripEntries,
+  tabsToClose,
   type WorktreeRefusal
 } from "@ging/desktop/tabWindow";
 
@@ -510,6 +511,89 @@ describe("closing a Tab as the user asks", () => {
     // What the user agreed to close is that Tab, idle now.
     expect(await closing).toBe(true);
     expect(shown()).toEqual([{ repo: null, page: "new tab", focused: true }]);
+  });
+});
+
+describe("closing several Tabs from a Tab's context menu", () => {
+  /** Tabs on four repositories, the last in front. */
+  const four = async () => {
+    const h = setUp();
+    const repos = [h.folder(), h.folder(), h.folder(), h.folder()];
+    const { window, shown } = h.session();
+    const tabs = [];
+    // eslint-disable-next-line no-await-in-loop -- opened in order
+    for (const repo of repos) tabs.push(await window.openRepo(repo));
+    return { ...h, repos, window, shown, tabs };
+  };
+
+  it("closes the others, the Tab it was opened on brought to the front", async () => {
+    const { window, shown, tabs, repos } = await four();
+
+    await window.closeMany(tabs[1].id, "others");
+
+    expect(shown()).toEqual([{ repo: repos[1], page: "graph", focused: true }]);
+    expect(tabs.filter((_, i) => i !== 1).every((tab) => tab.content.page.disposed)).toBe(true);
+  });
+
+  it("closes those to its right, and brings it to the front only when the one in front goes", async () => {
+    const { window, shown, tabs, repos } = await four();
+    window.tabs.focus(tabs[0].id);
+
+    await window.closeMany(tabs[2].id, "right");
+    expect(shown()).toEqual([
+      { repo: repos[0], page: "graph", focused: true },
+      { repo: repos[1], page: "graph", focused: false },
+      { repo: repos[2], page: "graph", focused: false }
+    ]);
+
+    window.tabs.focus(tabs[2].id);
+    await window.closeMany(tabs[0].id, "right");
+    expect(shown()).toEqual([{ repo: repos[0], page: "graph", focused: true }]);
+  });
+
+  it("closes all of them, a new tab taking their place", async () => {
+    const { window, shown, tabs } = await four();
+
+    await window.closeMany(tabs[2].id, "all");
+
+    expect(shown()).toEqual([{ repo: null, page: "new tab", focused: true }]);
+  });
+
+  it("asks about each busy one as its x would, keeps the ones the user keeps, and closes the rest", async () => {
+    const { window, shown, tabs, repos, leaveAsked } = await four();
+    tabs[0].content.page.working = true;
+
+    await window.closeMany(tabs[3].id, "others");
+
+    expect(leaveAsked).toEqual([null]);
+    expect(shown()).toEqual([
+      { repo: repos[0], page: "graph", focused: false },
+      { repo: repos[3], page: "graph", focused: true }
+    ]);
+  });
+
+  it("closes nothing for a Tab that is not there", async () => {
+    const { window, tabs } = await four();
+    const before = window.tabs.list();
+
+    await window.closeMany(tabs[3].id + 100, "others");
+
+    expect(window.tabs.list()).toEqual(before);
+  });
+});
+
+describe("tabsToClose", () => {
+  const list = [{ id: 1 }, { id: 2 }, { id: 3 }];
+
+  it("names the others, those to the right, or all, in the strip's order", () => {
+    expect(tabsToClose(list, 2, "others")).toEqual([1, 3]);
+    expect(tabsToClose(list, 2, "right")).toEqual([3]);
+    expect(tabsToClose(list, 3, "right")).toEqual([]);
+    expect(tabsToClose(list, 2, "all")).toEqual([1, 2, 3]);
+  });
+
+  it("names none for a Tab not on the strip", () => {
+    expect(tabsToClose(list, 9, "all")).toEqual([]);
   });
 });
 

@@ -69,6 +69,8 @@ body.windowPage { margin: 0; padding: 0; overflow: hidden; }
 .tabClose svg { fill: currentColor; width: 12px; height: 12px; }
 .tabClose:hover { background: var(--vscode-toolbar-hoverBackground); }
 #tabStrip { z-index: 1; }
+#tabList.draggingTab, #tabList.draggingTab .tab { cursor: grabbing; }
+.tab.dragging { opacity: 0.75; background: var(--vscode-toolbar-hoverBackground); }
 `;
 
 const post: (message: WindowRequest) => void = postToHost;
@@ -212,6 +214,128 @@ function entryRequest(target: EventTarget | null): WindowRequest | null {
   return id === null ? null : { command: "focusTab", id };
 }
 
+/** How far, in pixels, a press on a Tab's entry moves along the strip before
+ *  it is a drag rather than a click. */
+const DRAG_THRESHOLD = 5;
+/** How close to either end of the tab list, in pixels, a dragged Tab scrolls
+ *  the list along, and by how much each time the pointer moves there. */
+const DRAG_EDGE = 24;
+const DRAG_SCROLL_STEP = 12;
+
+/** Where, among the entries of `list` other than `dragged`, an entry dropped
+ *  at `x` goes: before the first whose middle is right of `x`. */
+function dropIndex(list: HTMLElement, dragged: HTMLElement, x: number): number {
+  const others = Array.from(list.querySelectorAll<HTMLElement>(".tab[data-tab-id]")).filter(
+    (entry) => entry !== dragged
+  );
+  const index = others.findIndex((entry) => {
+    const box = entry.getBoundingClientRect();
+    return x < box.left + box.width / 2;
+  });
+  return index === -1 ? others.length : index;
+}
+
+/** What dragging Tabs along the strip needs of the page. */
+type Dragging = {
+  /** Whether a drag is under way: the host's state waits until it ends, so
+   *  the entry under the pointer is not put back meanwhile. */
+  active(): boolean;
+  /** Whether the click that ends a press was the end of a drag, not a click. */
+  swallowClick(): boolean;
+};
+
+/**
+ * Let the user drag a Tab's entry along `list` to move it: the entry moves
+ * among the others as the pointer passes their middles, the list scrolls
+ * along near its ends, and on release the host is asked to move the Tab
+ * (`moveTab`) — the strip as the host then sends it is the order that holds.
+ * A press that moves less than `DRAG_THRESHOLD` is a click, as before; one on
+ * a Tab's close button never drags. `settled` is told whenever a drag ends.
+ */
+function startDragging(list: HTMLElement, settled: (moved: boolean) => void): Dragging {
+  let pressed: { entry: HTMLElement; id: number; x: number; pointer: number } | null = null;
+  let dragging: { from: number } | null = null;
+  let endedDrag = false;
+
+  const indexOf = (entry: HTMLElement) =>
+    Array.from(list.querySelectorAll(".tab[data-tab-id]")).indexOf(entry);
+
+  const end = (drop: boolean) => {
+    const press = pressed;
+    const drag = dragging;
+    pressed = null;
+    dragging = null;
+    if (press === null || drag === null) return;
+    endedDrag = true;
+    press.entry.classList.remove("dragging");
+    list.classList.remove("draggingTab");
+    try {
+      press.entry.releasePointerCapture?.(press.pointer);
+    } catch {
+      // Released already: the pointer went away.
+    }
+    const index = indexOf(press.entry);
+    const moved = drop && index !== drag.from;
+    if (moved) {
+      post({ command: "moveTab", id: press.id, index });
+    } else if (index !== drag.from) {
+      // Called off: back where it was until the host says otherwise.
+      const entries = list.querySelectorAll(".tab[data-tab-id]");
+      const others = Array.from(entries).filter((entry) => entry !== press.entry);
+      list.insertBefore(press.entry, others[drag.from] ?? null);
+    }
+    settled(moved);
+  };
+
+  list.addEventListener("pointerdown", (event) => {
+    endedDrag = false;
+    if (event.button !== 0 || !(event.target instanceof Element)) return;
+    if (event.target.closest(".tabClose") !== null) return;
+    const entry = event.target.closest<HTMLElement>(".tab[data-tab-id]");
+    if (entry === null) return;
+    pressed = {
+      entry,
+      id: Number(entry.dataset.tabId),
+      x: event.clientX,
+      pointer: event.pointerId
+    };
+  });
+  list.addEventListener("pointermove", (event) => {
+    if (pressed === null) return;
+    if (dragging === null) {
+      if (Math.abs(event.clientX - pressed.x) < DRAG_THRESHOLD) return;
+      dragging = { from: indexOf(pressed.entry) };
+      pressed.entry.classList.add("dragging");
+      list.classList.add("draggingTab");
+      try {
+        pressed.entry.setPointerCapture?.(pressed.pointer);
+      } catch {
+        // No such pointer any more: the drag still follows the list's moves.
+      }
+    }
+    const box = list.getBoundingClientRect();
+    if (event.clientX < box.left + DRAG_EDGE) list.scrollLeft -= DRAG_SCROLL_STEP;
+    else if (event.clientX > box.right - DRAG_EDGE) list.scrollLeft += DRAG_SCROLL_STEP;
+    const index = dropIndex(list, pressed.entry, event.clientX);
+    const others = Array.from(list.querySelectorAll(".tab[data-tab-id]")).filter(
+      (entry) => entry !== pressed!.entry
+    );
+    const before = others[index] ?? null;
+    if (pressed.entry.nextElementSibling !== before) list.insertBefore(pressed.entry, before);
+  });
+  list.addEventListener("pointerup", () => end(true));
+  list.addEventListener("pointercancel", () => end(false));
+  list.addEventListener("lostpointercapture", () => end(true));
+  return {
+    active: () => dragging !== null,
+    swallowClick: () => {
+      const swallow = endedDrag;
+      endedDrag = false;
+      return swallow;
+    }
+  };
+}
+
 /** The strip's parts: the strip, its list of Tabs, and its + button (#502). */
 type StripParts = { strip: HTMLElement; list: HTMLElement; newTab: HTMLButtonElement };
 
@@ -249,8 +373,25 @@ export function startWindowPage(strip: HTMLElement): void {
   const parts = createStripParts(strip);
   const { list } = parts;
 
+  const keepFrontShown = frontKeeper(list);
+  /** The host's latest state while a drag held it back. */
+  let heldState: WindowStateMessage | null = null;
+  const draw = (state: WindowStateMessage) => {
+    render(parts, state);
+    keepFrontShown();
+    watchSizes();
+  };
+  const dragging = startDragging(list, (moved) => {
+    const held = heldState;
+    heldState = null;
+    // Moved, the host sends the strip anew, the move in it: what was held
+    // back is older than that.
+    if (!moved && held !== null) draw(held);
+  });
+
   parts.newTab.addEventListener("click", () => post({ command: "newTab" }));
   list.addEventListener("click", (event) => {
+    if (dragging.swallowClick()) return;
     const request = entryRequest(event.target);
     if (request === null) return;
     const closing = event.target instanceof Element && event.target.closest(".tabClose") !== null;
@@ -271,7 +412,6 @@ export function startWindowPage(strip: HTMLElement): void {
     },
     { passive: false }
   );
-  const keepFrontShown = frontKeeper(list);
   // The strip narrowed or widened, or a Tab: the window resized or zoomed, a
   // Tab's name grown (#626). Watched afresh after each drawing, so a Tab
   // taken out is no longer held.
@@ -287,6 +427,14 @@ export function startWindowPage(strip: HTMLElement): void {
     const id = tabIdOf(event.target);
     if (id !== null && event.button === 1) post({ command: "closeTab", id });
   });
+  // The Tab's menu, shown by the host: Close, Close Others, Close to the
+  // Right, Close All.
+  list.addEventListener("contextmenu", (event) => {
+    const id = tabIdOf(event.target);
+    if (id === null) return;
+    event.preventDefault();
+    post({ command: "tabMenu", id });
+  });
   list.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" && event.key !== " ") return;
     const request = entryRequest(event.target);
@@ -296,9 +444,11 @@ export function startWindowPage(strip: HTMLElement): void {
   });
   window.addEventListener("message", (event: MessageEvent) => {
     if (!isWindowStateMessage(event.data)) return;
-    render(parts, event.data);
-    keepFrontShown();
-    watchSizes();
+    if (dragging.active()) {
+      heldState = event.data;
+      return;
+    }
+    draw(event.data);
   });
   post({ command: "windowReady" });
 }
