@@ -60,7 +60,18 @@ const STRINGS = {
   inProgress: "{0} in progress",
   operations: { merge: "Merge", rebase: "Rebase", cherrypick: "Cherry-pick", revert: "Revert" },
   continue: "Continue",
-  abort: "Abort"
+  abort: "Abort",
+  openFile: "Open File",
+  discard: "Discard Changes",
+  discardAll: "Discard All Changes",
+  discardOne: "Discard the changes in {0}?",
+  deleteOne: "Delete {0}?",
+  discardMany: "Discard the changes in {0} files?",
+  discardManyUntracked: "{0} of them are untracked.",
+  discardConfirm: "Discard",
+  deleteConfirm: "Delete",
+  viewAsTree: "View as Tree",
+  viewAsList: "View as List"
 };
 
 const LONG = "a-file-name-long-enough-to-run-well-past-the-width-of-the-panel-it-is-listed-in.ts";
@@ -121,15 +132,50 @@ test("the panel is the column's first view, as wide as the column, and the graph
   expect(table.x + table.width).toBeGreaterThan(viewport.width - 40);
 });
 
-test("a long name is cut short, and its row's button stays in the panel", async ({ page }) => {
+test("a long name is cut short, and its row's buttons stay in the panel", async ({ page }) => {
   const row = page.locator('.wtFile[data-area="unstaged"]');
   await row.hover();
-  const stage = row.getByRole("button", { name: "Stage" });
-  await expect(stage).toBeVisible();
   const panel = (await page.locator("#changesView").boundingBox())!;
-  const button = (await stage.boundingBox())!;
-  expect(button.x + button.width).toBeLessThanOrEqual(panel.x + panel.width);
+  const names = ["Open File", "Discard Changes", "Stage"];
+  await Promise.all(names.map((name) => expect(row.getByRole("button", { name })).toBeVisible()));
+  const boxes = await Promise.all(
+    names.map((name) => row.getByRole("button", { name }).boundingBox())
+  );
+  for (const box of boxes) expect(box!.x + box!.width).toBeLessThanOrEqual(panel.x + panel.width);
   expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("as a tree, a deep folder's row and its buttons stay in the panel, its icons drawn", async ({
+  page
+}) => {
+  await page
+    .locator("#changesView .sideViewActions")
+    .getByRole("button", { name: "View as Tree" })
+    .click();
+  // `deep/folder`, compacted into one row.
+  const folder = page.locator('.wtFolder[data-area="unstaged"]');
+  await expect(folder).toHaveCount(1);
+  await expect(folder.locator(".wtName")).toHaveText("deep/folder");
+  await folder.hover();
+  const panel = (await page.locator("#changesView").boundingBox())!;
+  const boxes = await Promise.all(
+    ["Discard Changes", "Stage"].map((name) => folder.getByRole("button", { name }).boundingBox())
+  );
+  for (const box of boxes) expect(box!.x + box!.width).toBeLessThanOrEqual(panel.x + panel.width);
+  // The masked icons have a size and the row's colour to fill them.
+  const icon = await folder.locator(".wtFolderIcon .wtIcon").evaluate((el) => {
+    const style = globalThis.getComputedStyle(el);
+    return {
+      width: el.getBoundingClientRect().width,
+      mask: style.maskImage || style.webkitMaskImage
+    };
+  });
+  expect(icon.width).toBeGreaterThan(0);
+  expect(icon.mask).toContain("data:image/svg+xml");
+
+  // Collapsed, its file is not drawn.
+  await folder.click();
+  await expect(page.locator('.wtFile[data-area="unstaged"]')).toHaveCount(0);
 });
 
 test("a pushed commit's amend is asked in the graph's own dialog, the panel out of reach behind it", async ({

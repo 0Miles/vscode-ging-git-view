@@ -63,7 +63,18 @@ const STRINGS: WorkingTreeStrings = {
   operations: { merge: "Merge", rebase: "Rebase", cherrypick: "Cherry-pick", revert: "Revert" },
   childRebase: { progress: "Moving {0}, {1} left", remaining: "{0} left" },
   continue: "Continue",
-  abort: "Abort"
+  abort: "Abort",
+  openFile: "Open File",
+  discard: "Discard Changes",
+  discardAll: "Discard All Changes",
+  discardOne: "Discard the changes in {0}?",
+  deleteOne: "Delete {0}?",
+  discardMany: "Discard the changes in {0} files?",
+  discardManyUntracked: "{0} of them are untracked.",
+  discardConfirm: "Discard",
+  deleteConfirm: "Delete",
+  viewAsTree: "View as Tree",
+  viewAsList: "View as List"
 };
 
 /** An amend refused for HEAD, commit `head`, being on origin/main. */
@@ -96,9 +107,13 @@ async function load(
     showDiff?: WorkingTreePanelOptions["showDiff"];
     contextMenu?: WorkingTreePanelOptions["contextMenu"];
   } = { confirm: true },
-  columnShown = true
+  columnShown = true,
+  /** What the page's storage holds as it starts. */
+  stored: Record<string, string> = {}
 ) {
   vi.resetModules();
+  localStorage.clear();
+  for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
   document.head.innerHTML = "";
   document.body.innerHTML = "";
   document.body.className = "";
@@ -720,6 +735,180 @@ const press = (target: Element, key: string) =>
 
 // A file's diff (#460): a row of the staged or unstaged list opens it in the
 // diff viewer, where its hunks are staged or unstaged (#406).
+/** A tree's worth of changes: folders to compact, sort and act on. */
+const TREE_STATUS: WorkingTreeStatus = {
+  branch: "main",
+  staged: [{ path: "src/app/a.ts", change: "modified" }],
+  unstaged: [
+    { path: "z.txt", change: "modified" },
+    { path: "src/lib/deep/one.ts", change: "modified" },
+    { path: "src/lib/deep/two.ts", change: "untracked" },
+    { path: "src/b.ts", change: "deleted" },
+    { path: "docs/guide.md", change: "modified" }
+  ],
+  conflicted: []
+};
+
+const folderRow = (area: string, folder: string) =>
+  panel().querySelector<HTMLElement>(`.wtFolder[data-area="${area}"][data-folder="${folder}"]`)!;
+const heading = (action: string) =>
+  panel().querySelector<HTMLButtonElement>(`.sideViewActions [data-action=${action}]`)!;
+/** The actions of `row`'s buttons, in order. */
+const actions = (row: HTMLElement) =>
+  Array.from(row.querySelectorAll<HTMLElement>("button")).map((b) => b.dataset.action);
+/** What the unstaged list draws, in order: a folder as `name/`, a file by
+ *  its name. */
+const drawn = (area: string) =>
+  Array.from(
+    panel().querySelectorAll<HTMLElement>(
+      `[data-area="${area}"].wtFolder, [data-area="${area}"].wtFile`
+    )
+  ).map((row) =>
+    row.classList.contains("wtFolder")
+      ? `${row.querySelector(".wtName")!.textContent}/`
+      : row.querySelector(".wtName")!.textContent
+  );
+
+// The lists as VS Code's Changes view draws them: a list or a tree, with the
+// buttons it shows on a row, a folder and a group.
+describe("the working tree panel's tree and quick actions", () => {
+  it("switches to a tree of folders and back by its heading's button, and keeps the choice", async () => {
+    await load(true);
+    hear(answer("workingTreeLoad", TREE_STATUS));
+    expect(heading("viewMode").title).toBe("View as Tree");
+    expect(panel().querySelector(".wtFolder")).toBeNull();
+
+    heading("viewMode").click();
+
+    // Folders first, then files, each by name; a folder holding one folder
+    // and no file drawn with it, as VS Code compacts them.
+    expect(drawn("unstaged")).toEqual([
+      "docs/",
+      "guide.md",
+      "src/",
+      "lib/deep/",
+      "one.ts",
+      "two.ts",
+      "b.ts",
+      "z.txt"
+    ]);
+    // Named alone in the tree; its folder is the row above.
+    expect(rows("unstaged")[0].querySelector(".wtDir")!.textContent).toBe("");
+    expect(heading("viewMode").title).toBe("View as List");
+    expect(localStorage.getItem("ging.changes.viewMode")).toBe("tree");
+  });
+
+  it("starts as the tree the viewer left it, and collapses a folder by click or the keyboard", async () => {
+    await load(true, { confirm: true }, true, { "ging.changes.viewMode": "tree" });
+    hear(answer("workingTreeLoad", TREE_STATUS));
+
+    folderRow("unstaged", "src").click();
+    expect(folderRow("unstaged", "src").getAttribute("aria-expanded")).toBe("false");
+    expect(drawn("unstaged")).toEqual(["docs/", "guide.md", "src/", "z.txt"]);
+
+    folderRow("unstaged", "src").focus();
+    folderRow("unstaged", "src").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })
+    );
+    expect(drawn("unstaged")).toContain("one.ts");
+    expect(document.activeElement).toBe(folderRow("unstaged", "src"));
+  });
+
+  it("stages, unstages and discards a whole folder from its row", async () => {
+    const mock = await load(true);
+    hear(answer("workingTreeLoad", TREE_STATUS));
+    heading("viewMode").click();
+    mock.sentMessages.length = 0;
+    const act = (area: string, folder: string, action: string) =>
+      folderRow(area, folder).querySelector<HTMLButtonElement>(`[data-action=${action}]`)!.click();
+
+    act("unstaged", "src/lib/deep", "stage");
+    hear(answer("workingTreeStage", TREE_STATUS));
+    act("staged", "src/app", "unstage");
+    hear(answer("workingTreeUnstage", TREE_STATUS));
+    act("unstaged", "src", "discard");
+
+    expect(mock.sentMessages).toEqual([
+      { command: "workingTreeStage", paths: ["src/lib/deep/one.ts", "src/lib/deep/two.ts"] },
+      { command: "workingTreeUnstage", paths: ["src/app/a.ts"] }
+    ]);
+    // Asked first, how many files and how many of them untracked.
+    expect(mock.asked).toHaveLength(1);
+    expect(mock.asked[0].html).toBe("Discard the changes in 3 files? 1 of them are untracked.");
+    expect(mock.asked[0].actionName).toBe("Discard");
+    mock.asked[0].confirmed();
+    expect(mock.sentMessages.at(-1)).toEqual({
+      command: "workingTreeDiscard",
+      paths: ["src/lib/deep/one.ts", "src/lib/deep/two.ts", "src/b.ts"]
+    });
+  });
+
+  it("offers Open File, Discard and Stage on an unstaged row, Open File and Unstage on a staged one", async () => {
+    await load(true);
+    hear(answer("workingTreeLoad", TREE_STATUS));
+
+    expect(actions(rows("unstaged")[0])).toEqual(["openFile", "discard", "stage"]);
+    expect(actions(rows("staged")[0])).toEqual(["openFile", "unstage"]);
+    // Nothing to open of a file that is gone.
+    expect(actions(rows("unstaged").find((r) => r.dataset.path === "src/b.ts")!)).toEqual([
+      "discard",
+      "stage"
+    ]);
+    // The groups' own: Discard All and Stage All, Unstage All.
+    const groupActions = (area: string) =>
+      Array.from(
+        panel().querySelectorAll<HTMLElement>(`[data-area="${area}"] .wtGroupHeader [data-action]`)
+      ).map((b) => b.dataset.action);
+    expect(groupActions("unstaged")).toEqual(["toggleGroup", "discardAll", "stageAll"]);
+    expect(groupActions("staged")).toEqual(["toggleGroup", "unstageAll"]);
+  });
+
+  it("opens a file from its row's button, and nothing else", async () => {
+    const mock = await load(true);
+    hear(answer("workingTreeLoad", TREE_STATUS));
+    mock.sentMessages.length = 0;
+
+    rows("unstaged")[0].querySelector<HTMLButtonElement>("[data-action=openFile]")!.click();
+
+    expect(mock.sentMessages).toEqual([{ command: "workingTreeOpenFile", path: "z.txt" }]);
+  });
+
+  it("asks before discarding one file, deleting an untracked one, and every change, and does nothing unless told to", async () => {
+    const mock = await load(true);
+    hear(answer("workingTreeLoad", TREE_STATUS));
+    mock.sentMessages.length = 0;
+    const discardOf = (path: string) =>
+      rows("unstaged")
+        .find((r) => r.dataset.path === path)!
+        .querySelector<HTMLButtonElement>("[data-action=discard]")!;
+
+    discardOf("z.txt").click();
+    discardOf("src/lib/deep/two.ts").click();
+    button("[data-action=discardAll]").click();
+
+    expect(mock.asked.map(({ html, actionName }) => [html, actionName])).toEqual([
+      ["Discard the changes in <b>z.txt</b>?", "Discard"],
+      // Escaped as markup, as every name in the dialog is.
+      ["Delete <b>src&#x2F;lib&#x2F;deep&#x2F;two.ts</b>?", "Delete"],
+      ["Discard the changes in 5 files? 1 of them are untracked.", "Discard"]
+    ]);
+    // Not answered yes: nothing asked of the host.
+    expect(mock.sentMessages).toEqual([]);
+
+    mock.asked[1].confirmed();
+    expect(mock.sentMessages).toEqual([
+      { command: "workingTreeDiscard", paths: ["src/lib/deep/two.ts"] }
+    ]);
+  });
+
+  it("offers no Discard where there is no dialog to ask in", async () => {
+    await load(true, {});
+    hear(answer("workingTreeLoad", TREE_STATUS));
+
+    expect(panel().querySelector("[data-action=discard], [data-action=discardAll]")).toBeNull();
+  });
+});
+
 describe("the working tree panel's diffs", () => {
   async function opening() {
     const opened: [string, string][] = [];

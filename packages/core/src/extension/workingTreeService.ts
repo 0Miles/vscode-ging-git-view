@@ -12,6 +12,7 @@ import {
   type CommitInput,
   CommitRefusedError,
   commitChanges,
+  discardFiles,
   refuseCommit,
   resolveFiles,
   stageFiles,
@@ -88,6 +89,9 @@ export type WorkingTreeService = {
   stage(paths: WholeFiles): Promise<WorkingTreeAnswer>;
   /** Unstage these files whole; never an unmerged one. */
   unstage(paths: WholeFiles): Promise<WorkingTreeAnswer>;
+  /** Throw away these files' unstaged changes, an untracked one deleted;
+   *  never an unmerged one. Irreversible: the caller asks first. */
+  discard(paths: WholeFiles): Promise<WorkingTreeAnswer>;
   /** Commit what is staged, or amend HEAD (#407). An amend of a pushed HEAD
    *  is answered `refused: pushed` with that HEAD's commit, and made only
    *  once asked again with `rewritePushed` naming it. */
@@ -176,6 +180,7 @@ export function createWorkingTreeService(deps: WorkingTreeServiceDeps): WorkingT
     status: () => inTurn(() => read(null)),
     stage: (paths) => mutate((git) => stageFiles(git, paths)),
     unstage: (paths) => mutate((git) => unstageFiles(git, paths)),
+    discard: (paths) => mutate((git) => discardFiles(git, paths)),
     commit: (input) =>
       mutate(
         // Checked just before, outside the mutation: not asked twice.

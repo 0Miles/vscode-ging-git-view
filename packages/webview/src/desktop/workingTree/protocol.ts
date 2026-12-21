@@ -77,6 +77,27 @@ export type WorkingTreeStrings = {
   childRebase: ChildRebaseProgressStrings;
   continue: string;
   abort: string;
+  /** A row's button that opens the working tree's file. */
+  openFile: string;
+  /** Discard Changes: a row's, a folder's, and the unstaged group's
+   *  (`discardAll`). */
+  discard: string;
+  discardAll: string;
+  /** Asked before discarding (filled in by the panel): one tracked file's,
+   *  `{0}` its name; one untracked file's, deleted; several files', `{0}`
+   *  how many, and how many of them are untracked, `{0}` too. */
+  discardOne: string;
+  deleteOne: string;
+  discardMany: string;
+  discardManyUntracked: string;
+  /** The buttons that go on with it: discarding, or deleting the one
+   *  untracked file. */
+  discardConfirm: string;
+  deleteConfirm: string;
+  /** The heading's button switching the lists to a tree of folders, and
+   *  back. */
+  viewAsTree: string;
+  viewAsList: string;
 };
 
 /** A commit, or an amend of HEAD (#407). Each flag is sent only when set, so
@@ -98,6 +119,12 @@ export type WorkingTreeRequest =
    *  "everything", which would take in the conflicted ones too. */
   | { command: "workingTreeStage"; paths: string[] }
   | { command: "workingTreeUnstage"; paths: string[] }
+  /** Their unstaged changes thrown away, an untracked file deleted, once the
+   *  user said so in the panel. Never a conflicted file. */
+  | { command: "workingTreeDiscard"; paths: string[] }
+  /** The working tree's file opened, as the graph's Open File opens one;
+   *  answered with the status as it is. */
+  | { command: "workingTreeOpenFile"; path: string }
   | WorkingTreeCommitRequest
   /** A conflicted file opened (#411): `using` the merge editor or the merge
    *  tool configured for git (#410), or without it the host's default way —
@@ -171,8 +198,11 @@ export function isWorkingTreeRequest(data: unknown): data is WorkingTreeRequest 
       return true;
     case "workingTreeStage":
     case "workingTreeUnstage":
+    case "workingTreeDiscard":
     case "workingTreeResolve":
       return isStringArray(data.paths);
+    case "workingTreeOpenFile":
+      return typeof data.path === "string";
     case "workingTreeOpenConflict":
       return (
         typeof data.path === "string" && (data.using === undefined || isConflictOpener(data.using))

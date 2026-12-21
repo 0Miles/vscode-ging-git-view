@@ -461,7 +461,9 @@ export function createGraphInstance(
         workingTree,
         {
           confirmResolve: (files) => conflicts.confirmResolve(files),
-          openConflict: (file, using) => opener.openConflict(file, using)
+          openConflict: (file, using) => opener.openConflict(file, using),
+          // As the dispatch's Open File names a working tree file.
+          openFile: (file) => opener.openFile(`${repo}/${file}`)
         },
         panelStrings,
         request

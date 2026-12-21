@@ -1980,6 +1980,36 @@ describe("a graph instance", () => {
     expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
   });
 
+  it("discards its working tree panel's changes and opens its files, past the dispatch", async () => {
+    const { repos, open, opened, logged } = setUp();
+    const page = open(repos[0]);
+    fs.writeFileSync(path.join(repos[0], "f"), "changed");
+    fs.writeFileSync(path.join(repos[0], "new.txt"), "untracked");
+    const fromPanel = (request: WorkingTreeRequest) =>
+      page.receive(request as unknown as RequestMessage);
+    const answers = () =>
+      page.posted.filter((msg) => (msg.command as string) === "workingTreeStatus");
+
+    const newTxt = fs.realpathSync.native(path.join(repos[0], "new.txt"));
+    // A text file opens; one with no extension is only shown in its folder.
+    await fromPanel({ command: "workingTreeOpenFile", path: "new.txt" });
+    await fromPanel({ command: "workingTreeDiscard", paths: ["f", "new.txt"] });
+
+    expect(opened).toEqual([["openPath", newTxt]]);
+    expect(answers()).toEqual([
+      expect.objectContaining({ request: "workingTreeOpenFile", error: null }),
+      expect.objectContaining({
+        request: "workingTreeDiscard",
+        status: expect.objectContaining({ staged: [], unstaged: [] }),
+        error: null
+      })
+    ]);
+    expect(fs.existsSync(path.join(repos[0], "new.txt"))).toBe(false);
+    // The graph redrawn after the discard, a change; not after the open.
+    expect(sentOf(page.posted, "refresh")).toHaveLength(1);
+    expect(logged.filter((line) => line.startsWith("ERROR"))).toEqual([]);
+  });
+
   it("opens its working tree panel's file in its page's diff viewer, and stages a hunk of it there, past the dispatch (#460, #406)", async () => {
     const { repos, open, logged } = setUp();
     const page = open(repos[0]);
