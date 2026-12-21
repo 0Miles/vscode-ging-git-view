@@ -728,6 +728,7 @@
   "desktop.sideView.showAll": "显示所有 branch",
   "desktop.sideView.refresh": "刷新",
   "desktop.sideView.showRemoteBranches": "显示远程 branch",
+  "desktop.sideView.hideRemoteBranches": "隐藏远程 branch",
   "desktop.sideView.showInactive": "显示不活跃 branch",
   "desktop.sideView.showMerged": "显示已合并 branch",
   "desktop.sideView.collapseAll": "折叠全部 branch",

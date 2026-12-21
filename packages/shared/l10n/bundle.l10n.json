@@ -728,6 +728,7 @@
   "desktop.sideView.showAll": "Show All Branches",
   "desktop.sideView.refresh": "Refresh",
   "desktop.sideView.showRemoteBranches": "Show Remote Branches",
+  "desktop.sideView.hideRemoteBranches": "Hide Remote Branches",
   "desktop.sideView.showInactive": "Show Inactive Branches",
   "desktop.sideView.showMerged": "Show Merged Branches",
   "desktop.sideView.collapseAll": "Collapse Branches",
