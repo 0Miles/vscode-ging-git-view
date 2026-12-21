@@ -47,3 +47,17 @@ Stash 側檢視的選單項目由 `apps/vscode/src/extension/stashActions.ts` �
 ## 補記(2026-11-17,#399)
 
 **catalogue 多了第三個讀者:桌面版的側檢視選單,從它推導,而不是像 `package.json` 那樣手寫再由測試鎖住。**[branchMenu.ts](../../packages/webview/src/desktop/sideViews/branchMenu.ts) 讀 `refKinds`、`headGuard`、`needsRemotes`、`batch` 與 `cmvKey`;它的呈現表是 `Record<CatalogueRefAction, …>`,所以「後果」第一條說的新增動作要碰的檔案,在桌面版多這一個,而且一樣是編譯器逼你補。正文「head guard 在 host,不在 webview」在桌面版反過來,理由見 ADR-0033:桌面版沒有「先把面板叫到前景」那一步,而握著列的是頁面。
+
+## 補記(2026-12-21,側檢視標題列動作)
+
+**側檢視標題列的動作 —— 每個檢視標題上的按鈕與「…」選單 —— 也照本篇的方式單點宣告:一份兩邊共讀的宣告,桌面版從它推導,`package.json` 照舊手寫、由測試鎖住。本篇的決定不變。**
+
+宣告在 [sideViewTitleActions.ts](../../packages/shared/src/backend/utils/sideViewTitleActions.ts) 的 `SIDE_VIEW_TITLE_ACTIONS`:每個檢視(branches、remotes、stashes、worktrees)依序列出按鈕(VS Code 的 `navigation` 群組)與「…」選單的各群組(VS Code 的其他群組,依群組名排序,群組之間在桌面版畫分隔線)。每一項宣告 action id、VS Code command、codicon 名稱與桌面版的文字鍵;切換鈕另宣告它讀的 repo state 欄位、VS Code 的 context key,以及開與關兩個狀態各自的 command / icon / 文字(遠端分支:顯示中是 `hideRemoteBranches` 加雲,隱藏中是 `showRemoteBranches` 加斜線雲)。
+
+- **桌面版從它畫,漏一格編譯不過。**[titleActions.ts](../../packages/webview/src/desktop/sideViews/titleActions.ts) 的圖示對照表是 `Record<TitleIcon, SvgIconName>`:宣告了 `icons.ts` 沒有的圖示、或對照表少一格,都編譯不過;`sideViews.ts` 的 action→handler 表是 `Record<PlainTitleAction, …>`,文字鍵也必須是 `SideViewStrings` 的鍵。切換項沒有自己的 handler,一律送出 `sideViewToggle` 翻它宣告的欄位。「…」按鈕不在宣告裡:VS Code 只在有非 `navigation` 群組時自己畫它,桌面版照做,只在 `overflow` 非空時畫。
+- **`package.json` 照舊手寫,由 `sideViewTitleConsistency.test.ts` 鎖住。**它讀真正的 manifest,比對每個 VS Code 檢視的 `view/title` 列:command、群組內順序、按鈕與「…」的分界、「…」各群組的切分與順序、切換鈕的 when 子句配對(`!<contextKey>` 對 `off`、`<contextKey>` 對 `on`),以及每個宣告的 command 的圖示(`$(<icon>)`,或擴充功能自帶的 `resources/icons/<icon>-light.svg` / `-dark.svg`)。manifest 多出或少了一列、列被挪動,測試都會紅。
+- **VS Code 沒有的,宣告成沒有,不假裝有。**`vscodeView: null` 是只有桌面版才有的檢視(Worktrees),`command: null` 是 VS Code 沒有對應 command 的動作;測試跳過它們,並確認標了 `null` 的檢視沒有悄悄變成 VS Code 的檢視。
+- **「…」裡的切換項,兩邊呈現不同,是刻意的。**VS Code 換列的文字(Show / Hide),桌面版畫一個項目,依欄位打勾 —— 所以選單切換項只有一份文字(`title`),開與關兩個狀態只宣告 command 與圖示。
+- **為了讓「宣告的 command 的圖示必須相符」沒有例外,`viewReflog` 與 `managePullRequestProviders` 在 `package.json` 補上了桌面版本來就畫的圖示**(`history`、`git-pull-request`)。兩者只出現在「…」選單,VS Code 在那裡不畫圖示,所以 VS Code 這側看不到差異。
+
+否決的方案:把 VS Code 的側檢視改成 webview、與桌面版共用同一份實作 —— 會失去原生 tree 的鍵盤操作、無障礙與外觀,而且工程太大。從宣告產生 `package.json` 的 codegen —— 與本篇對 `branches.*` 選單的取捨相同:manifest 是靜態的,手寫加測試鎖住就夠了。
