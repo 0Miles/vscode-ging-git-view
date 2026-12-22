@@ -15,10 +15,7 @@ export type ToggleState = "all" | "some" | "none";
  * `none` rather than `all` — `[].every()` is true, which would put a ticked
  * header over nothing.
  */
-export function toggleStateOf(
-  keys: readonly string[],
-  checked: ReadonlySet<string>
-): ToggleState {
+export function toggleStateOf(keys: readonly string[], checked: ReadonlySet<string>): ToggleState {
   const ticked = keys.filter((key) => checked.has(key)).length;
   if (ticked === 0) return "none";
   return ticked === keys.length ? "all" : "some";
