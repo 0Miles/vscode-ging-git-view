@@ -10,6 +10,8 @@ import {
   findDirectoryLinks,
   type LinkScanFs,
   nodeWorktreeDisk,
+  type WorktreeBatchItem,
+  type WorktreeBatchOutcome,
   type WorktreeRemovalDisk,
   type WorktreeRemovalRequest
 } from "@ging/core/extension/worktreeRemoval";
@@ -788,5 +790,344 @@ describe("remove", () => {
     expect(await first).toBe("cancelled");
     expect(h.removal.busy()).toBe(false);
     expect(h.questions()).toHaveLength(1);
+  });
+});
+
+/** Run `items` as one batch in `h`. */
+const run = (
+  h: ReturnType<typeof harness>,
+  items: WorktreeBatchItem[],
+  signal = new AbortController().signal,
+  onProgress?: (index: number, state: WorktreeBatchOutcome | { kind: "running" }) => void
+) => h.removal.removeMany(items, { signal, onProgress });
+
+describe("removeMany", () => {
+  // A batch (#758): the rows the user ticked and confirmed at once, each with
+  // whether what it would lose goes too; nothing asked, nothing said.
+
+  /** `main`'s linked worktree `name`, beside it, on a new branch. */
+  function addWorktree(main: string, name: string): string {
+    const linked = toRepoPath(path.join(place(), name));
+    git(["worktree", "add", linked, "-b", name], main);
+    return linked;
+  }
+
+  /** A batch row for `worktree`: let go of at once, each hook recorded in
+   *  `events` with the worktree's folder name. */
+  function item(
+    h: ReturnType<typeof harness>,
+    main: string,
+    worktree: string,
+    overrides: Partial<WorktreeBatchItem> = {}
+  ): WorktreeBatchItem {
+    const name = path.basename(worktree);
+    return {
+      repo: main,
+      worktree,
+      force: false,
+      release: async () => {
+        h.events.push(`release ${name}`);
+        return null;
+      },
+      reopen: () => h.events.push(`reopen ${name}`),
+      refresh: () => h.events.push(`refresh ${name}`),
+      ...overrides
+    };
+  }
+
+  it("removes three worktrees in turn, one at a time, each gone from git's list and the disk", async () => {
+    const { main, linked: a } = repoWithWorktree();
+    const b = addWorktree(main, "b");
+    const c = addWorktree(main, "c");
+    const h = harness(main);
+    const progress: string[] = [];
+
+    const outcomes = await run(
+      h,
+      [item(h, main, a), item(h, main, b), item(h, main, c)],
+      undefined,
+      (i, state) => progress.push(`${i} ${state.kind}`)
+    );
+
+    expect(outcomes).toEqual([{ kind: "removed" }, { kind: "removed" }, { kind: "removed" }]);
+    expect(worktreePaths(main)).toEqual([main]);
+    expect([a, b, c].map((dir) => fs.existsSync(dir))).toEqual([false, false, false]);
+    expect(h.events).toEqual([
+      "release linked",
+      `git worktree remove ${a}`,
+      "refresh linked",
+      "release b",
+      `git worktree remove ${b}`,
+      "refresh b",
+      "release c",
+      `git worktree remove ${c}`,
+      "refresh c"
+    ]);
+    expect(progress).toEqual([
+      "0 running",
+      "0 removed",
+      "1 running",
+      "1 removed",
+      "2 running",
+      "2 removed"
+    ]);
+    expect(h.questions()).toEqual([]);
+    expect(h.errors()).toEqual([]);
+  });
+
+  it("goes on past one git refuses: its links put back and its Tabs opened again, the rows around it removed", async () => {
+    const { main, linked: a } = repoWithWorktree();
+    const b = addWorktree(main, "b");
+    const c = addWorktree(main, "c");
+    const kept = sentinel();
+    const link = path.join(b, "node_modules");
+    linkFolder(kept, link);
+    ignore(main, "node_modules");
+    const before = fs.readlinkSync(link);
+    // Git refuses a locked worktree, `--force` or not.
+    git(["worktree", "lock", b], main);
+    const h = harness(main);
+
+    const outcomes = await run(h, [item(h, main, a), item(h, main, b), item(h, main, c)]);
+
+    expect(outcomes).toEqual([
+      { kind: "removed" },
+      { kind: "failed", reason: expect.stringMatching(`^worktree.remove.failed\\|${b}: .+`) },
+      { kind: "removed" }
+    ]);
+    expect(worktreePaths(main)).toEqual([main, b]);
+    expect(fs.existsSync(a)).toBe(false);
+    expect(fs.existsSync(c)).toBe(false);
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(link)).toBe(before);
+    expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+    expect(h.events).toEqual([
+      "release linked",
+      `git worktree remove ${a}`,
+      "refresh linked",
+      "release b",
+      `git worktree remove ${b}`,
+      "refresh b",
+      "reopen b",
+      "release c",
+      `git worktree remove ${c}`,
+      "refresh c"
+    ]);
+    expect(h.errors()).toEqual([]);
+  });
+
+  it("runs none of the rows left once stopped, the ones done staying done", async () => {
+    const { main, linked: a } = repoWithWorktree();
+    const b = addWorktree(main, "b");
+    const c = addWorktree(main, "c");
+    const h = harness(main);
+    const stop = new AbortController();
+
+    const outcomes = await run(
+      h,
+      [item(h, main, a), item(h, main, b), item(h, main, c)],
+      stop.signal,
+      (index, state) => {
+        if (index === 0 && state.kind !== "running") stop.abort(new Error("cancelled"));
+      }
+    );
+
+    expect(outcomes).toEqual([{ kind: "removed" }, { kind: "notRun" }, { kind: "notRun" }]);
+    expect(worktreePaths(main).toSorted()).toEqual([main, b, c].toSorted());
+    expect(fs.existsSync(a)).toBe(false);
+    expect(h.events).toEqual(["release linked", `git worktree remove ${a}`, "refresh linked"]);
+    expect(h.removal.busy()).toBe(false);
+  });
+
+  it("tells of the rows left once stopped as not run only, never as running", async () => {
+    const { main, linked: a } = repoWithWorktree();
+    const b = addWorktree(main, "b");
+    const c = addWorktree(main, "c");
+    const h = harness(main);
+    const stop = new AbortController();
+    const progress: string[] = [];
+
+    await run(
+      h,
+      [item(h, main, a), item(h, main, b), item(h, main, c)],
+      stop.signal,
+      (index, state) => {
+        progress.push(`${index} ${state.kind}`);
+        if (index === 0 && state.kind !== "running") stop.abort(new Error("cancelled"));
+      }
+    );
+
+    expect(progress).toEqual(["0 running", "0 removed", "1 notRun", "2 notRun"]);
+  });
+
+  it("does not run a row stopped while its links are scanned, letting go of nothing", async () => {
+    const { main, linked } = repoWithWorktree();
+    const stop = new AbortController();
+    const h = harness(main, {
+      findLinks: async (root, signal) => {
+        stop.abort(new Error("cancelled"));
+        return nodeWorktreeDisk.findLinks(root, signal);
+      }
+    });
+
+    expect(await run(h, [item(h, main, linked)], stop.signal)).toEqual([{ kind: "notRun" }]);
+
+    expect(h.events).toEqual([]);
+    expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  describe("a worktree with something to lose", () => {
+    it("fails, asking nothing, when not told to lose it", async () => {
+      const { main, linked } = repoWithWorktree();
+      fs.writeFileSync(path.join(linked, "f"), "changed");
+      const h = harness(main);
+
+      const outcomes = await run(h, [item(h, main, linked)]);
+
+      expect(outcomes).toEqual([
+        {
+          kind: "failed",
+          reason: `worktree.remove.failed|${linked}: worktree.remove.forcePrompt|${linked}`
+        }
+      ]);
+      expect(h.questions()).toEqual([]);
+      expect(h.errors()).toEqual([]);
+      expect(fs.readFileSync(path.join(linked, "f"), "utf8")).toBe("changed");
+      expect(worktreePaths(main)).toEqual([main, linked]);
+      expect(h.events).toEqual([
+        "release linked",
+        `git worktree remove ${linked}`,
+        "reopen linked"
+      ]);
+    });
+
+    it("fails, asking nothing and leaving its links in, when it holds links and is not told to lose it", async () => {
+      const { main, linked } = repoWithWorktree();
+      const kept = sentinel();
+      const link = path.join(linked, "node_modules");
+      linkFolder(kept, link);
+      ignore(main, "node_modules");
+      fs.writeFileSync(path.join(linked, "untracked.txt"), "work");
+      const h = harness(main, {
+        unlink: async () => {
+          throw new Error("no link is taken out");
+        }
+      });
+
+      const outcomes = await run(h, [item(h, main, linked)]);
+
+      expect(outcomes).toEqual([
+        {
+          kind: "failed",
+          reason: `worktree.remove.failed|${linked}: worktree.remove.forcePrompt|${linked}`
+        }
+      ]);
+      expect(h.questions()).toEqual([]);
+      expect(fs.realpathSync.native(link)).toBe(fs.realpathSync.native(kept));
+      expect(fs.existsSync(path.join(linked, "untracked.txt"))).toBe(true);
+      expect(worktreePaths(main)).toEqual([main, linked]);
+      expect(h.events).toEqual(["release linked", "reopen linked"]);
+    });
+
+    it("removes it, asking nothing, when told to lose it", async () => {
+      const { main, linked } = repoWithWorktree();
+      fs.writeFileSync(path.join(linked, "f"), "changed");
+      const b = addWorktree(main, "b");
+      const kept = sentinel();
+      linkFolder(kept, path.join(b, "node_modules"));
+      ignore(main, "node_modules");
+      fs.writeFileSync(path.join(b, "untracked.txt"), "work");
+      const h = harness(main);
+
+      const outcomes = await run(h, [
+        item(h, main, linked, { force: true }),
+        item(h, main, b, { force: true })
+      ]);
+
+      expect(outcomes).toEqual([{ kind: "removed" }, { kind: "removed" }]);
+      expect(h.questions()).toEqual([]);
+      expect(h.events).toContain(`git worktree remove --force ${linked}`);
+      expect(h.events).toContain(`git worktree remove --force ${b}`);
+      expect(worktreePaths(main)).toEqual([main]);
+      expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+    });
+  });
+
+  it("skips a row that cannot be let go of by then, with why, removing nothing of it", async () => {
+    const { main, linked: a } = repoWithWorktree();
+    const b = addWorktree(main, "b");
+    const h = harness(main);
+
+    const outcomes = await run(h, [
+      item(h, main, a, { release: async () => "desktop.worktree.cannotRemove.locked" }),
+      item(h, main, b)
+    ]);
+
+    expect(outcomes).toEqual([
+      { kind: "skipped", reason: "desktop.worktree.cannotRemove.locked" },
+      { kind: "removed" }
+    ]);
+    expect(worktreePaths(main)).toEqual([main, a]);
+    expect(h.events).toEqual(["release b", `git worktree remove ${b}`, "refresh b"]);
+  });
+
+  it("says a folder git let go of but could not delete in what it returns, asking nothing", async () => {
+    const { main, linked } = repoWithWorktree();
+    const h = harness(main, { exists: async () => true });
+
+    const outcomes = await run(h, [item(h, main, linked)]);
+
+    expect(outcomes).toEqual([
+      { kind: "folderLeft", reason: `worktree.remove.folderLeft|${linked}` }
+    ]);
+    expect(h.errors()).toEqual([]);
+    expect(worktreePaths(main)).toEqual([main]);
+  });
+
+  it("refuses a single removal while a batch runs, and a batch while a single one does (#618)", async () => {
+    const { main, linked } = repoWithWorktree();
+    const scan: { resolve: (links: []) => void } = { resolve: () => {} };
+    const scanning = new Promise<[]>((resolve) => {
+      scan.resolve = resolve;
+    });
+    const h = harness(main, { findLinks: () => scanning });
+
+    const batch = run(h, [item(h, main, linked)]);
+    expect(h.removal.busy()).toBe(true);
+    expect(await h.removal.remove(h.request(linked))).toBe("busy");
+    expect(await run(h, [item(h, main, linked)])).toBe("busy");
+    scan.resolve([]);
+    expect(await batch).toEqual([{ kind: "removed" }]);
+    expect(h.errors()).toEqual([["worktree.remove.busy"]]);
+    expect(h.removal.busy()).toBe(false);
+
+    const { main: other, linked: otherLinked } = repoWithWorktree();
+    const single = harness(other, { findLinks: () => scanning.then(() => new Promise(() => {})) });
+    void single.removal.remove(single.request(otherLinked));
+    expect(
+      await single.removal.removeMany([item(single, other, otherLinked)], {
+        signal: new AbortController().signal
+      })
+    ).toBe("busy");
+  });
+
+  it("leaves what each worktree's link to a folder outside points at whole", async () => {
+    // A junction on Windows, a symlink elsewhere; ignored, and not.
+    const { main, linked: a } = repoWithWorktree();
+    const b = addWorktree(main, "b");
+    const kept = sentinel();
+    linkFolder(kept, path.join(a, "node_modules"));
+    ignore(main, "node_modules");
+    linkFolder(kept, path.join(b, "shared"));
+    const h = harness(main);
+
+    const outcomes = await run(h, [item(h, main, a), item(h, main, b)]);
+
+    expect(outcomes).toEqual([{ kind: "removed" }, { kind: "removed" }]);
+    expect(worktreePaths(main)).toEqual([main]);
+    expect(fs.existsSync(a)).toBe(false);
+    expect(fs.existsSync(b)).toBe(false);
+    expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+    expect(fs.readFileSync(path.join(kept, "keep.txt"), "utf8")).toBe("still here");
   });
 });
