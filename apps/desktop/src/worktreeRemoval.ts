@@ -24,8 +24,9 @@
  * of a row, what came of each is returned. The Tab that asked goes back to
  * the main worktree for the row it shows, which is once. As nothing is
  * asked of a row, the Tab that asked is refused by like any other while it
- * waits for an answer; and a Tab the batch closed for a row and opened again
- * is one the user said yes to letting go of, for a later row. */
+ * waits for an answer; and a Tab the batch closed for a row and made again
+ * is one the user said yes to letting go of, for a later row, while it shows
+ * the worktree it was made on — not one the open found there already. */
 
 import { repoContainingPath } from "@ging/core/backend/utils/repoMatch";
 import type {
@@ -286,7 +287,8 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
   };
 
   /** Open the Tabs in `closed` again, behind the others, in their order;
-   *  `onOpened` told of each opened. */
+   *  `onOpened` told of each Tab the opening made — not of one it found on
+   *  the worktree already, which someone else opened meanwhile (#758). */
   const openAgainIn = (
     window: TabWindow<V, P, W>,
     closed: ClosedTab[],
@@ -295,6 +297,12 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
     const again = closed.splice(0);
     if (window.tabs.disposed()) return;
     for (const was of again) {
+      /** The Tabs as the open starts: taken in turn just before it, when
+       *  every open asked before has settled and this one has not begun. */
+      let before: ReadonlySet<unknown> | null = null;
+      void window.settled().then(() => {
+        before = new Set(window.tabs.list());
+      });
       const opening = was.standalone
         ? window.openStandalone(was.worktree, was.repository, { background: true })
         : window.openRepo(was.worktree, { background: true });
@@ -305,7 +313,7 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
             deps.logger.logError(
               `worktree.remove: ${was.worktree} not opened again: ${opened.unusable}`
             );
-          } else onOpened(opened);
+          } else if (before !== null && !before.has(opened)) onOpened(opened);
         },
         (e: unknown) =>
           deps.logger.logError(
@@ -397,16 +405,18 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
       }
       if (listed.length === 0) return null;
       const main = listed[0].path;
-      /** The Tabs the batch closed for a row and opened again: ones the
-       *  user said yes to letting go of, as they were before (#758). */
-      const reopened = new Set<RepoTabOf>();
+      /** The Tabs the batch closed for a row and made again, each with the
+       *  worktree it was made on: ones the user said yes to letting go of,
+       *  as they were before — not one the open found there already (#758). */
+      const reopened = new Map<RepoTabOf, string>();
       const items = rows.map((row): WorktreeBatchItem => {
         const on = worktreeIn(window, tab, repoTabs, row.worktree);
         /** The Tabs the user said yes to letting go of it: the ones on it
          *  as the batch starts. */
         const said = on.onWorktree();
         const closed: ClosedTab[] = [];
-        const openAgain = () => openAgainIn(window, closed, (again) => reopened.add(again));
+        const openAgain = () =>
+          openAgainIn(window, closed, (again) => reopened.set(again, again.content.worktree));
         /** Skipped, for `why`. */
         const skip = (why: string) => {
           deps.logger.log(`worktree.remove: ${row.worktree} skipped: ${why}`);
@@ -432,7 +442,9 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
             const kept = await letGo(window, tab, on, {
               listed: now,
               at,
-              agreed: (t) => said.includes(t) || reopened.has(t),
+              // A Tab it opened again only while it shows what it was
+              // opened again on: moved since, someone else moved it.
+              agreed: (t) => said.includes(t) || reopened.get(t) === t.content.worktree,
               // The Tab that asked too: nothing is asked of a row, so a
               // question it waits on is one the batch would drop.
               asker: null,

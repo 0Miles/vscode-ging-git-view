@@ -85,6 +85,8 @@ function setUp() {
   const asked: { page: string; kind: string; message: string }[] = [];
   /** The worktree of each busy Tab the user was asked about letting go. */
   const leaveAsked: (string | null)[] = [];
+  /** The worktree each Tab told to read the repository again showed. */
+  const refreshed: string[] = [];
   /** Run just before `git worktree remove` runs on a worktree. */
   let beforeGitRemove: (worktree: string) => void = nothing;
 
@@ -159,7 +161,7 @@ function setUp() {
       }
     }),
     asking: (tab) => tab.content.page.asking,
-    refresh: () => {},
+    refresh: (tab) => void refreshed.push(tab.content.page.shows),
     reveal: () => {},
     l10n,
     logger: {
@@ -180,9 +182,11 @@ function setUp() {
     options: {
       signal?: AbortSignal;
       onProgress?: (index: number, state: WorktreeBatchOutcome | { kind: "running" }) => void;
+      /** Read in place of git's listing, as each row starts. */
+      list?: () => Promise<WorktreeEntry[]>;
     } = {}
   ) =>
-    remover.removeMany(id, rows, () => listing(main), {
+    remover.removeMany(id, rows, options.list ?? (() => listing(main)), {
       signal: options.signal ?? new AbortController().signal,
       onProgress: options.onProgress
     });
@@ -196,6 +200,7 @@ function setUp() {
     pages,
     asked,
     leaveAsked,
+    refreshed,
     logged,
     shown,
     removeMany,
@@ -408,6 +413,158 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     expect(worktreePaths(main).toSorted()).toEqual([main, b, c].toSorted());
     expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
     expect(asked).toEqual([]);
+  });
+
+  describe("a Tab on a worktree a later row removes, opened meanwhile by someone else", () => {
+    // The batch opens again the Tab it closed for a row git refused; the
+    // open finds a Tab the user put on that worktree while git ran there,
+    // and that one is not the batch's own to let go of (#758, F3).
+
+    /** Rows a, b, and `inner` nested in b, shown in a standalone Tab; git
+     *  refuses b, and while it runs `meanwhile` puts a Tab on `inner`. */
+    async function innerMeanwhile(
+      meanwhile: (s: ReturnType<typeof setUp>, tab: number, inner: string) => Promise<unknown>
+    ) {
+      const s = setUp();
+      const inner = `${s.b}/inner`;
+      git(["worktree", "add", inner, "-b", "inner"], s.main);
+      const tab = await s.window.openRepo(s.main);
+      await s.window.openStandalone(inner, s.main);
+      s.window.tabs.focus(tab.id);
+      let opened: Promise<unknown> = Promise.resolve();
+      s.beforeGitRemove((worktree) => {
+        if (worktree !== s.b) return;
+        git(["worktree", "lock", s.b], s.main);
+        opened = meanwhile(s, tab.id, inner);
+      });
+      const outcomes = await s.removeMany(tab.id, rows(s.a, s.b, inner));
+      await s.window.settled();
+      await opened;
+      return { ...s, inner, outcomes };
+    }
+
+    it("skips the row, leaving the Tab the user opened on it in a Tab of its own", async () => {
+      const { inner, outcomes, shown, asked, main } = await innerMeanwhile((s, _tab, inner) =>
+        s.window.openStandalone(inner, s.main)
+      );
+
+      expect(outcomes).toEqual([
+        { kind: "removed" },
+        { kind: "failed", reason: expect.any(String) },
+        { kind: "skipped", reason: `desktop.worktree.cannotRemove.openedMeanwhile|${inner}` }
+      ]);
+      expect(fs.existsSync(inner)).toBe(true);
+      expect(shown()).toEqual([
+        { shows: main, focused: false, standalone: false },
+        { shows: inner, focused: true, standalone: true }
+      ]);
+      expect(asked).toEqual([]);
+    });
+
+    it("skips the row when the Tab that asked was switched to it", async () => {
+      const { inner, outcomes, shown, asked } = await innerMeanwhile((s, tab, inner) =>
+        s.window.switchWorktree(tab, inner)
+      );
+
+      expect(outcomes).toEqual([
+        { kind: "removed" },
+        { kind: "failed", reason: expect.any(String) },
+        { kind: "skipped", reason: `desktop.worktree.cannotRemove.openedMeanwhile|${inner}` }
+      ]);
+      expect(fs.existsSync(inner)).toBe(true);
+      expect(shown()).toEqual([{ shows: inner, focused: true, standalone: false }]);
+      expect(asked).toEqual([]);
+    });
+
+    it("skips a later row the Tab that asked is switched to, though the open again found that Tab", async () => {
+      const s = setUp();
+      const inner = `${s.b}/inner`;
+      git(["worktree", "add", inner, "-b", "inner"], s.main);
+      const tab = await s.window.openRepo(s.main);
+      await s.window.openStandalone(inner, s.main);
+      s.window.tabs.focus(tab.id);
+      s.beforeGitRemove((worktree) => {
+        if (worktree !== s.b) return;
+        git(["worktree", "lock", s.b], s.main);
+        void s.window.switchWorktree(tab.id, inner);
+      });
+
+      const outcomes = await s.removeMany(tab.id, rows(s.a, s.b, s.c), {
+        onProgress: (index, state) => {
+          if (index === 1 && state.kind !== "running") void s.window.switchWorktree(tab.id, s.c);
+        }
+      });
+      await s.window.settled();
+
+      expect(outcomes).toEqual([
+        { kind: "removed" },
+        { kind: "failed", reason: expect.any(String) },
+        { kind: "skipped", reason: `desktop.worktree.cannotRemove.openedMeanwhile|${s.c}` }
+      ]);
+      expect(fs.existsSync(s.c)).toBe(true);
+      expect(s.asked).toEqual([]);
+    });
+  });
+
+  it("skips a later row a Tab the batch opened again was moved onto since", async () => {
+    const { main, a, b, c, window, asked, shown, removeMany, beforeGitRemove } = setUp();
+    // A repository nested in b, with a worktree of its own in c.
+    const nested = `${b}/nested`;
+    fs.mkdirSync(nested);
+    git(["init", "--template=", "-b", "main"], nested);
+    git(
+      ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "i"],
+      nested
+    );
+    const elsewhere = `${c}/elsewhere`;
+    git(["worktree", "add", elsewhere, "-b", "elsewhere"], nested);
+    const tab = await window.openRepo(main);
+    await window.openRepo(nested);
+    window.tabs.focus(tab.id);
+    beforeGitRemove((worktree) => {
+      if (worktree === b) git(["worktree", "lock", b], main);
+    });
+    let lists = 0;
+    let moved: unknown = "not yet";
+
+    const outcomes = await removeMany(tab.id, rows(a, b, c), {
+      list: async () => {
+        // The listing row c reads before it is let go of: by then the Tab
+        // the batch opened again on the nested repository is moved by the
+        // user onto its worktree in c.
+        if (++lists === 4) {
+          await window.settled();
+          const again = window.tabs
+            .list()
+            .find((t) => isRepoTab(t) && t.content.worktree === nested);
+          moved = again === undefined ? "none" : await window.switchWorktree(again.id, elsewhere);
+        }
+        return listing(main);
+      }
+    });
+    await window.settled();
+
+    expect(moved).toBe("switched");
+    expect(outcomes).toEqual([
+      { kind: "removed" },
+      { kind: "failed", reason: expect.any(String) },
+      { kind: "skipped", reason: `desktop.worktree.cannotRemove.openedMeanwhile|${c}` }
+    ]);
+    expect(fs.existsSync(elsewhere)).toBe(true);
+    expect(shown().map(({ shows }) => shows)).toEqual([main, elsewhere]);
+    expect(asked).toEqual([]);
+  });
+
+  it("tells the Tab that asked to read the repository again after each row git ran on", async () => {
+    const { main, a, b, window, refreshed, removeMany } = setUp();
+    const tab = await window.openRepo(main);
+
+    expect(await removeMany(tab.id, rows(a, b))).toEqual([
+      { kind: "removed" },
+      { kind: "removed" }
+    ]);
+
+    expect(refreshed).toEqual([main, main]);
   });
 
   it("starts nothing for a Tab that is not a repository's", async () => {

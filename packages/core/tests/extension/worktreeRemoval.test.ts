@@ -939,6 +939,27 @@ describe("removeMany", () => {
     expect(h.removal.busy()).toBe(false);
   });
 
+  it("tells of the rows left once stopped as not run only, never as running", async () => {
+    const { main, linked: a } = repoWithWorktree();
+    const b = addWorktree(main, "b");
+    const c = addWorktree(main, "c");
+    const h = harness(main);
+    const stop = new AbortController();
+    const progress: string[] = [];
+
+    await run(
+      h,
+      [item(h, main, a), item(h, main, b), item(h, main, c)],
+      stop.signal,
+      (index, state) => {
+        progress.push(`${index} ${state.kind}`);
+        if (index === 0 && state.kind !== "running") stop.abort(new Error("cancelled"));
+      }
+    );
+
+    expect(progress).toEqual(["0 running", "0 removed", "1 notRun", "2 notRun"]);
+  });
+
   it("does not run a row stopped while its links are scanned, letting go of nothing", async () => {
     const { main, linked } = repoWithWorktree();
     const stop = new AbortController();
