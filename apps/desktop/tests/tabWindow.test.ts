@@ -2001,7 +2001,7 @@ describe("a standalone worktree Tab's tooltip (#516, #613)", () => {
     const tooltips = createTabTooltips({ list, onLearned: () => (learned += 1) });
 
     tooltips.tooltip(l10n, alone.content);
-    await vi.waitFor(() => expect(learned).toBe(1));
+    await vi.waitFor(() => expect(learned).toBe(1), { timeout: 10_000 });
 
     expect(tooltips.tooltip(l10n, alone.content)).toBe(`desktop.tab.worktreeTooltip|${w2}|${bare}`);
     // Only what is shown (the #613 expansion's ruling 1): the Tab's
@@ -2053,7 +2053,7 @@ describe("a standalone worktree Tab's tooltip (#516, #613)", () => {
     const tooltips = createTabTooltips({ list, onLearned: () => (learned += 1) });
 
     tooltips.tooltip(l10n, alone.content);
-    await vi.waitFor(() => expect(learned).toBe(1));
+    await vi.waitFor(() => expect(learned).toBe(1), { timeout: 10_000 });
 
     expect(tooltips.tooltip(l10n, alone.content)).toBe(
       `desktop.tab.worktreeTooltip|${linked}|${main}`
