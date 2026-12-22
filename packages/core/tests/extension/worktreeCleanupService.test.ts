@@ -364,3 +364,67 @@ describe("a default branch lost between the facts read and the deep check", () =
     ]);
   });
 });
+
+describe("what a worktree is measured by", () => {
+  let repo: string;
+  let trees: string;
+  const at = (name: string) => path.join(trees, name);
+  let committerOld: number;
+
+  /** Commit `name` on the current branch with its author and committer dates
+   *  `authorDaysAgo` and `committerDaysAgo` days back. */
+  function commitDated(name: string, authorDaysAgo: number, committerDaysAgo: number): string {
+    fs.writeFileSync(path.join(repo, name), name);
+    git(["add", name], repo);
+    cp.execFileSync("git", ["commit", "-qm", name], {
+      cwd: repo,
+      stdio: "pipe",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_DATE: `@${NOW_SEC - authorDaysAgo * DAY} +0000`,
+        GIT_COMMITTER_DATE: `@${NOW_SEC - committerDaysAgo * DAY} +0000`
+      }
+    });
+    return out(repo, "rev-parse", "HEAD");
+  }
+
+  beforeAll(() => {
+    repo = makeRepo();
+    trees = makeTempDir("ngg-wtc-");
+    // Off main, so neither is merged: inactivity is their only possible fact.
+    git(["checkout", "-q", "-b", "side"], repo);
+    const committedLongAgo = commitDated("committed-long-ago", 0, 90);
+    committerOld = NOW_SEC - 90 * DAY;
+    const authoredLongAgo = commitDated("authored-long-ago", 90, 0);
+    git(["checkout", "-q", "main"], repo);
+    git(["branch", "-D", "side"], repo);
+    git(["worktree", "add", "-q", "--detach", at("committed-long-ago"), committedLongAgo], repo);
+    git(["worktree", "add", "-q", "--detach", at("authored-long-ago"), authoredLongAgo], repo);
+    // Merged, with only an untracked file, in a repository whose `git status`
+    // hides untracked files unless asked.
+    git(["config", "status.showUntrackedFiles", "no"], repo);
+    git(["worktree", "add", "-q", "-b", "untracked-only", at("untracked-only"), "main"], repo);
+    fs.writeFileSync(path.join(at("untracked-only"), "untracked"), "x");
+  });
+
+  afterAll(() => {
+    rmrf(repo);
+    rmrf(trees);
+  });
+
+  it("judges a detached HEAD inactive by its committer date, as a branch is", async () => {
+    const { payload } = await cleanupFor().build(repo);
+    const detached = payload.candidates.filter((c) => c.branch === null);
+    expect(detached.map((c) => [path.basename(c.path), c.facts])).toEqual([
+      ["committed-long-ago", { merged: false, redundant: false, inactive: true }]
+    ]);
+    expect(detached[0].lastActivitySec).toBe(committerOld);
+  });
+
+  it("counts untracked files as changes, whatever status.showUntrackedFiles says", async () => {
+    const { payload } = await cleanupFor().build(repo);
+    const row = payload.candidates.find((c) => path.basename(c.path) === "untracked-only");
+    expect(row?.facts.merged).toBe(true);
+    expect(row?.changes).toBe("dirty");
+  });
+});
