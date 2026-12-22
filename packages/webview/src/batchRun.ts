@@ -115,6 +115,11 @@ export class BatchRun<TTypes extends BatchRunTypes = BatchRunTypes> {
     return { kind: "send", refs, round: 1, params: options.params };
   }
 
+  /** The host's answer to a round is still coming: a `start` now is `busy`. */
+  isAwaitingResults(): boolean {
+    return this.state === "awaitingRound1" || this.state === "awaitingRound2";
+  }
+
   onResults<K extends keyof TTypes>(
     results: TTypes[K]["result"][],
     action: K

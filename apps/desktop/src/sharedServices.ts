@@ -17,6 +17,10 @@ import {
 import type { HelperLaunch } from "@ging/core/extension/helperLaunch";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { resolveShowRemoteBranches } from "@ging/core/extension/repoSettings";
+import {
+  createWorktreeCleanup,
+  type WorktreeCleanup
+} from "@ging/core/extension/worktreeCleanupService";
 import { ExtensionState } from "@ging/core/extensionState";
 import type { Clipboard, HostLogger, L10n } from "@ging/core/host/ports";
 import { TabStates } from "@ging/core/tabStates";
@@ -95,6 +99,8 @@ export type SharedServices = {
   /** Holds nothing of its own: builds each payload from `branchFacts`, for
    *  the repository it is asked about. */
   branchCleanup: BranchCleanup;
+  /** The worktrees' counterpart (#757), as stateless. */
+  worktreeCleanup: WorktreeCleanup;
   /** One server; each instance takes a route, so a prompt git raises goes
    *  back to the instance whose git raised it. */
   askpass: Pick<AskpassManager, "route">;
@@ -159,6 +165,14 @@ export function createSharedServices({
     resolveExemptPatterns: config.inactiveBranchAlwaysShow,
     dateType: config.dateType
   });
+  const worktreeCleanup = createWorktreeCleanup({
+    branchFacts,
+    gitClientFor: readers.gitClientFor,
+    resolveExemptPatterns: config.inactiveBranchAlwaysShow,
+    resolveInactiveThresholdDays: config.inactiveBranchThresholdDays,
+    nowMs: () => Date.now(),
+    dateType: config.dateType
+  });
   // Every git an instance runs carries its route's token; a prompt without
   // one has no instance to go back to.
   const askpass = new AskpassManager(
@@ -195,6 +209,7 @@ export function createSharedServices({
     branchFilterStore,
     branchFacts,
     branchCleanup,
+    worktreeCleanup,
     askpass,
     helperDir,
     helperLaunch,

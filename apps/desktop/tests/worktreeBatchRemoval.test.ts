@@ -4,6 +4,7 @@ import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { createBranchFacts, createGitSnapshotReader } from "@ging/core/extension/branchFacts";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import {
   identifyRepository,
@@ -11,17 +12,22 @@ import {
   storedWorktreeUnusable,
   worktreeUnusableIn
 } from "@ging/core/extension/repoWorktrees";
+import { createWorktreeCleanup } from "@ging/core/extension/worktreeCleanupService";
 import {
   createWorktreeRemoval,
   type WorktreeBatchOutcome
 } from "@ging/core/extension/worktreeRemoval";
 import { ExtensionState } from "@ging/core/extensionState";
 import { TabStates } from "@ging/core/tabStates";
+import { createDesktopL10n } from "@ging/desktop/ports/l10n";
 import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
 import { createTabWindow, isRepoTab, type TabRepoIdentity } from "@ging/desktop/tabWindow";
+import { createWorktreeCleanupTab } from "@ging/desktop/worktreeCleanupTab";
 import { createWorktreeRemover, type WorktreeBatchRow } from "@ging/desktop/worktreeRemoval";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
+import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup";
+import type { WorktreeCleanupView } from "@ging/webview/desktop/worktreeCleanup/protocol";
 
 import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
 
@@ -571,5 +577,130 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     const { a, removeMany } = setUp();
 
     expect(await removeMany(12345, rows(a))).toBeNull();
+  });
+});
+
+/** The worktree cleanup dialog of Tab `id` (#759), on core's own reading of
+ *  the repository and this window's batch removal. */
+function cleanupDialog(
+  { main, window, remover }: Pick<ReturnType<typeof setUp>, "main" | "window" | "remover">,
+  id: number
+) {
+  const { gitClientFor } = listingClients;
+  const branchFacts = createBranchFacts({
+    readSnapshot: createGitSnapshotReader({ gitClientFor, gitPath: () => "git" }),
+    filterStore: { has: () => false, get: () => [], set: () => true },
+    resolveShowRemote: () => false,
+    resolveExemptPatterns: () => [],
+    resolveInactiveThresholdDays: () => 30,
+    resolveShowSpecificBranches: () => [],
+    resolveShowCurrentBranchByDefault: () => false,
+    nowMs: () => Date.now()
+  });
+  const views: WorktreeCleanupView[] = [];
+  const dialog = createWorktreeCleanupTab({
+    cleanup: createWorktreeCleanup({
+      branchFacts,
+      gitClientFor,
+      resolveExemptPatterns: () => [],
+      resolveInactiveThresholdDays: () => 30,
+      nowMs: () => Date.now(),
+      dateType: () => "Commit Date"
+    }),
+    list: listing,
+    tabs: { asking: () => false, shownElsewhere: () => false },
+    removeMany: (ticked, list, options) => remover.removeMany(id, ticked, list, options),
+    reveal: nothing,
+    l10n: createDesktopL10n("en-US"),
+    logger: { logError: nothing },
+    nowMs: () => Date.now()
+  });
+  const showing = () => {
+    const tab = window.tabs.list().find((one) => one.id === id)!;
+    return isRepoTab(tab) ? tab.content.worktree : main;
+  };
+  dialog.attach({
+    get repo() {
+      return showing();
+    },
+    post: ({ view, strings }) => {
+      views.push(view);
+      // Filled in by the page, once it knows what came of each branch.
+      expect([strings.branchDeleted, strings.branchKept]).toEqual([
+        "Branch {0} deleted",
+        "Branch {0} kept: {1}"
+      ]);
+    },
+    say: nothing,
+    sayError: nothing
+  });
+  return { dialog, views };
+}
+
+describe("cleaning up worktrees through the dialog (#759)", () => {
+  it("lists what git has merged, squash merged ones once checked, and removes what is ticked: the branches of those gone, and no other, are to be deleted", async () => {
+    const made = setUp();
+    const { main, a, b, c, window, asked, shown, beforeGitRemove } = made;
+    // `a` merged and the Tab's own; `b` merged, with work to lose; `c` squash
+    // merged, and refused by git as it goes.
+    fs.writeFileSync(path.join(b, "untracked.txt"), "work");
+    fs.writeFileSync(path.join(c, "squashed.txt"), "squashed");
+    git(["add", "squashed.txt"], c);
+    // Of 2023, so listed as idle before the deep check finds it squash merged.
+    const old = "1700001100 +0000";
+    cp.execFileSync("git", ["commit", "-qm", "squash me"], {
+      cwd: c,
+      stdio: "pipe",
+      env: { ...process.env, GIT_AUTHOR_DATE: old, GIT_COMMITTER_DATE: old }
+    });
+    git(["merge", "-q", "--squash", "w2"], main);
+    git(["commit", "-qm", "squashed (#1)"], main);
+    beforeGitRemove((worktree) => {
+      if (worktree === c) git(["worktree", "lock", c], main);
+    });
+    const tab = await window.openRepo(a);
+    const { dialog, views } = cleanupDialog(made, tab.id);
+
+    await dialog.receive({ command: "sideViewCleanUpWorktrees" });
+    const listedNow = (view: WorktreeCleanupView) =>
+      view.phase === "choosing"
+        ? view.rows.map((row) => [row.path, isWorktreePreChecked(row.candidate), row.loss])
+        : null;
+    const lost = "Its uncommitted changes and untracked files will be lost.";
+    expect(listedNow(views[0])).toEqual([
+      [a, true, null],
+      [b, false, lost],
+      [c, false, null]
+    ]);
+    expect(listedNow(views.at(-1)!)).toEqual([
+      [a, true, null],
+      [b, false, lost],
+      [c, true, null]
+    ]);
+
+    await dialog.receive({
+      command: "sideViewWorktreeCleanupRun",
+      rows: [
+        { path: a, force: false },
+        { path: b, force: true },
+        { path: c, force: false }
+      ],
+      deleteBranches: true
+    });
+
+    expect(views.at(-1)).toMatchObject({
+      phase: "done",
+      repo: main,
+      rows: [
+        { outcome: { kind: "removed" } },
+        { outcome: { kind: "removed" } },
+        { outcome: { kind: "failed" } }
+      ],
+      branches: ["w0", "w1"]
+    });
+    expect(worktreePaths(main)).toEqual([main, c]);
+    expect([a, b, c].map((dir) => fs.existsSync(dir))).toEqual([false, false, true]);
+    expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
+    expect(asked).toEqual([]);
   });
 });

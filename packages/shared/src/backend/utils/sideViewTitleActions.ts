@@ -187,6 +187,7 @@ export const SIDE_VIEW_TITLE_ACTIONS = {
     buttons: [
       { action: "addWorktree", command: null, icon: "add", title: "addWorktree" },
       { action: "pruneWorktrees", command: null, icon: "trash", title: "pruneWorktrees" },
+      { action: "cleanUpWorktrees", command: null, icon: "checklist", title: "cleanUpWorktrees" },
       { action: "refresh", command: null, icon: "refresh", title: "refresh" }
     ],
     overflow: []

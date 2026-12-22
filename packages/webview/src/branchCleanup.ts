@@ -8,6 +8,8 @@
 
 import type { CleanupCandidate } from "@ging/shared/types";
 
+import { mergeCheckedKeys, type ToggleState, toggleStateOf } from "./checkedRows";
+
 /**
  * Which rows open pre-checked: the ones whose content is already on the
  * mainline, i.e. merged **or** redundant.
@@ -25,39 +27,23 @@ export function defaultCheckedRefs(candidates: readonly CleanupCandidate[]): str
   return candidates.filter((c) => c.facts.merged || c.facts.redundant).map((c) => c.ref);
 }
 
-/** How a group's select-all header should read. */
-export type GroupToggleState = "all" | "some" | "none";
-
-/**
- * The state of the Remote / Local header checkbox for one group.
- *
- * Tri-state on purpose: `some` is what lets the header render indeterminate
- * instead of claiming something untrue about the rows under it. An empty group
- * is `none` rather than `all` — `[].every()` is true, which would put a ticked
- * header over nothing.
- */
+/** The state of the Remote / Local header checkbox for one group
+ *  ({@link toggleStateOf}). */
 export function groupToggleState(
   candidates: readonly CleanupCandidate[],
   checked: ReadonlySet<string>,
   isRemote: boolean
-): GroupToggleState {
-  const group = candidates.filter((c) => c.isRemote === isRemote);
-  if (group.length === 0) return "none";
-  const ticked = group.filter((c) => checked.has(c.ref)).length;
-  if (ticked === 0) return "none";
-  return ticked === group.length ? "all" : "some";
+): ToggleState {
+  return toggleStateOf(
+    candidates.filter((c) => c.isRemote === isRemote).map((c) => c.ref),
+    checked
+  );
 }
 
 /**
- * The checked set after the list is replaced — which a deep check or a fetch
- * does, whole (ADR-0017).
- *
- * Rows the user has already been offered keep whatever they decided; only rows
- * appearing for the first time get {@link defaultCheckedRefs}' treatment. Both
- * halves matter: re-running the default over everything would silently re-check
- * a branch the user had deliberately unticked, while defaulting nothing would
- * leave a scan's whole point — the squash-merged branches it just found —
- * sitting unchecked.
+ * The checked refs after a deep check or a fetch replaced the list
+ * ({@link mergeCheckedKeys}): a row appearing for the first time gets
+ * {@link defaultCheckedRefs}' treatment.
  */
 export function mergeCheckedRefs(input: {
   candidates: readonly CleanupCandidate[];
@@ -65,10 +51,10 @@ export function mergeCheckedRefs(input: {
   shown: ReadonlySet<string>;
   checked: ReadonlySet<string>;
 }): string[] {
-  const fresh = new Set(
-    defaultCheckedRefs(input.candidates.filter((c) => !input.shown.has(c.ref)))
-  );
-  return input.candidates
-    .filter((c) => (input.shown.has(c.ref) ? input.checked.has(c.ref) : fresh.has(c.ref)))
-    .map((c) => c.ref);
+  const preChecked = new Set(defaultCheckedRefs(input.candidates));
+  return mergeCheckedKeys({
+    rows: input.candidates.map(({ ref }) => ({ key: ref, preChecked: preChecked.has(ref) })),
+    shown: input.shown,
+    checked: input.checked
+  });
 }

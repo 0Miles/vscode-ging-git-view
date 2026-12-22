@@ -854,6 +854,7 @@ export function startSideViews(
     addRemote: () => post({ command: "sideViewAddRemote" }),
     addWorktree: () => post({ command: "sideViewAddWorktree", branch: null }),
     pruneWorktrees: () => post({ command: "sideViewPruneWorktrees" }),
+    cleanUpWorktrees: () => post({ command: "sideViewCleanUpWorktrees" }),
     cleanup: () => {
       if (state !== null) graph.openCleanup(state.repo);
     },

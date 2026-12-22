@@ -4,7 +4,7 @@
  * It reads the Tabs' state — which waits for an answer, which shows the main
  * worktree — so it is the desktop's, not core's. */
 
-import { repoContainingPath } from "@ging/core/backend/utils/repoMatch";
+import { repoContainingPath, resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import type { L10n } from "@ging/core/host/ports";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 
@@ -49,6 +49,17 @@ export function cannotRemove(
   if (own && (listed[0]?.bare ?? true)) return "noMain";
   if (own && tabs.shownElsewhere(listed[0].path)) return "mainElsewhere";
   return null;
+}
+
+/** The worktree in `listed` that is `repo`, a Tab's own: its path spelled as
+ *  git lists it, or — spelled otherwise (a link, say) — the same folder; null
+ *  when none is. What `cannotRemove` takes as `current`. */
+export function currentListed(listed: readonly WorktreeEntry[], repo: string): string | null {
+  if (listed.some((entry) => entry.path === repo)) return repo;
+  return resolveToKnownRepo(
+    repo,
+    listed.map((entry) => entry.path)
+  );
 }
 
 const MESSAGE_KEY: Record<CannotRemove, string> = {

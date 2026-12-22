@@ -53,6 +53,7 @@ const STRINGS = Object.fromEntries(
     "resize",
     "addWorktree",
     "pruneWorktrees",
+    "cleanUpWorktrees",
     "worktrees",
     "prunable"
   ].map((key) => [key, key])
