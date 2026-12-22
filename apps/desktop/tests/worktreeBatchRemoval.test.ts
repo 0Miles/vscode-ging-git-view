@@ -444,8 +444,8 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     }
 
     it("skips the row, leaving the Tab the user opened on it in a Tab of its own", async () => {
-      const { inner, outcomes, shown, asked, main } = await innerMeanwhile((s, _tab, inner) =>
-        s.window.openStandalone(inner, s.main)
+      const { inner, outcomes, shown, asked, main } = await innerMeanwhile((s, _tab, nestedIn) =>
+        s.window.openStandalone(nestedIn, s.main)
       );
 
       expect(outcomes).toEqual([
@@ -462,8 +462,8 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     });
 
     it("skips the row when the Tab that asked was switched to it", async () => {
-      const { inner, outcomes, shown, asked } = await innerMeanwhile((s, tab, inner) =>
-        s.window.switchWorktree(tab, inner)
+      const { inner, outcomes, shown, asked } = await innerMeanwhile((s, tab, nestedIn) =>
+        s.window.switchWorktree(tab, nestedIn)
       );
 
       expect(outcomes).toEqual([
