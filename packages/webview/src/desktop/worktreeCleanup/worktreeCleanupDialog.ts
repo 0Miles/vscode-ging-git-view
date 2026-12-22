@@ -169,8 +169,11 @@ export function startWorktreeCleanupDialog(
   const openChoosing = (dialog: number, strings: WorktreeCleanupStrings) => {
     /** The rows ticked: never one drawn greyed out, which is drawn unticked. */
     const checked = new Set<string>();
-    /** Each row offered so far, and whether it said something is lost. */
-    const offered = new Map<string, boolean>();
+    /** The rows whose tick no longer follows what is found out about them: the
+     *  user set it, or the row could not be removed and was unticked for it. */
+    const settled = new Set<string>();
+    /** The rows drawn last that said something is lost. */
+    let losing = new Set<string>();
     /** The rows that can be ticked now. */
     let open: WorktreeCleanupRow[] = [];
     let drawn = "";
@@ -224,6 +227,7 @@ export function startWorktreeCleanupDialog(
     };
     all.box.addEventListener("change", () => {
       for (const { path } of open) {
+        settled.add(path);
         if (all.box.checked) checked.add(path);
         else checked.delete(path);
       }
@@ -242,6 +246,7 @@ export function startWorktreeCleanupDialog(
       box.disabled = row.refused !== null;
       box.checked = checked.has(row.path);
       box.addEventListener("change", () => {
+        settled.add(row.path);
         if (box.checked) checked.add(row.path);
         else checked.delete(row.path);
         sync();
@@ -270,27 +275,27 @@ export function startWorktreeCleanupDialog(
       sync();
       if (rows === drawn) return;
       drawn = rows;
+      for (const row of view.rows) {
+        // A row that says only now that something is lost was not ticked for
+        // that; one that cannot be removed now is unticked, not just drawn so.
+        // Once either is over, it must not tick itself behind the user.
+        if (row.refused !== null) settled.add(row.path);
+        if (row.refused !== null || (loses(row) && !losing.has(row.path))) checked.delete(row.path);
+      }
+      losing = new Set(view.rows.filter(loses).map((row) => row.path));
+      open = view.rows.filter((row) => row.refused === null);
+      // The deep check finds rows listed already, as idle, squash merged: one
+      // the user has not touched is ticked by what is known of it now.
       const kept = mergeCheckedKeys({
         rows: view.rows.map((row) => ({
           key: row.path,
           preChecked: isWorktreePreChecked(row.candidate)
         })),
-        // A row that says only now that something is lost was not ticked for
-        // that: it opens as a new one does.
-        shown: new Set(
-          view.rows
-            .filter((row) => offered.has(row.path) && (offered.get(row.path) || !loses(row)))
-            .map((row) => row.path)
-        ),
+        shown: settled,
         checked
       });
-      offered.clear();
-      view.rows.forEach((row) => offered.set(row.path, loses(row)));
-      open = view.rows.filter((row) => row.refused === null);
-      // A row that cannot be removed now is unticked, not just drawn so: once
-      // it can be, it must not tick itself behind the user.
       checked.clear();
-      open.forEach(({ path }) => kept.includes(path) && checked.add(path));
+      kept.forEach((path) => checked.add(path));
       const held =
         document.activeElement instanceof HTMLElement
           ? document.activeElement.dataset.path

@@ -19,6 +19,7 @@ import {
 } from "@ging/core/extension/worktreeRemoval";
 import { ExtensionState } from "@ging/core/extensionState";
 import { TabStates } from "@ging/core/tabStates";
+import { createDesktopL10n } from "@ging/desktop/ports/l10n";
 import { createDesktopRepoSource } from "@ging/desktop/ports/repoSource";
 import { openDesktopStorage } from "@ging/desktop/ports/storage";
 import { createTabWindow, isRepoTab, type TabRepoIdentity } from "@ging/desktop/tabWindow";
@@ -610,7 +611,7 @@ function cleanupDialog(
     tabs: { asking: () => false, shownElsewhere: () => false },
     removeMany: (ticked, list, options) => remover.removeMany(id, ticked, list, options),
     reveal: nothing,
-    l10n: { t: (key, ...args) => [key, ...args].join("|") },
+    l10n: createDesktopL10n("en-US"),
     logger: { logError: nothing },
     nowMs: () => Date.now()
   });
@@ -622,7 +623,14 @@ function cleanupDialog(
     get repo() {
       return showing();
     },
-    post: ({ view }) => void views.push(view),
+    post: ({ view, strings }) => {
+      views.push(view);
+      // Filled in by the page, once it knows what came of each branch.
+      expect([strings.branchDeleted, strings.branchKept]).toEqual([
+        "Branch {0} deleted",
+        "Branch {0} kept: {1}"
+      ]);
+    },
     say: nothing,
     sayError: nothing
   });
@@ -638,7 +646,13 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     fs.writeFileSync(path.join(b, "untracked.txt"), "work");
     fs.writeFileSync(path.join(c, "squashed.txt"), "squashed");
     git(["add", "squashed.txt"], c);
-    git(["commit", "-qm", "squash me"], c);
+    // Of 2023, so listed as idle before the deep check finds it squash merged.
+    const old = "1700001100 +0000";
+    cp.execFileSync("git", ["commit", "-qm", "squash me"], {
+      cwd: c,
+      stdio: "pipe",
+      env: { ...process.env, GIT_AUTHOR_DATE: old, GIT_COMMITTER_DATE: old }
+    });
     git(["merge", "-q", "--squash", "w2"], main);
     git(["commit", "-qm", "squashed (#1)"], main);
     beforeGitRemove((worktree) => {
@@ -652,10 +666,11 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
       view.phase === "choosing"
         ? view.rows.map((row) => [row.path, isWorktreePreChecked(row.candidate), row.loss])
         : null;
-    const lost = "desktop.worktreeCleanup.dirtyLoss";
+    const lost = "Its uncommitted changes and untracked files will be lost.";
     expect(listedNow(views[0])).toEqual([
       [a, true, null],
-      [b, false, lost]
+      [b, false, lost],
+      [c, false, null]
     ]);
     expect(listedNow(views.at(-1)!)).toEqual([
       [a, true, null],

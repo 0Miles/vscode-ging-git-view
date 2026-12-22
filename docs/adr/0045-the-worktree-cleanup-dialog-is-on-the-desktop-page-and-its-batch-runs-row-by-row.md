@@ -9,7 +9,7 @@ status: accepted
 - **對話框是桌面頁面自己的。** [worktreeCleanupDialog.ts](../../packages/webview/src/desktop/worktreeCleanup/worktreeCleanupDialog.ts) 是 `<html>` 底下的 modal `<dialog>`,做法與 host prompt overlay 相同。勾選的規則(三態全選、清單換掉後保留使用者的勾選)與分支清理共用 [checkedRows.ts](../../packages/webview/src/checkedRows.ts),以列的 key 為單位。
 - **對話框的內容屬於 Tab,由 main process 保存。** 移除目前的 worktree 時，Tab 先切回主 worktree,頁面與 graph instance 整個換掉(ADR-0034)。[worktreeCleanupTab.ts](../../apps/desktop/src/worktreeCleanupTab.ts) 每個 Tab 一份，每次把整個畫面送給 Tab 當下的頁面;頁面只保存勾選。還在勾選時頁面換掉，對話框就作廢;批次開始之後才會跟著 Tab 走。
 - **批次一次移除一個，每一列各自判斷。** 每一列移除前重新列一次 worktree,移除後依 ADR-0030 看 worktree 的狀態，不看 git 的輸出。一列失敗不影響下一列;取消是「目前這一列做完就停」。結果有五種：已移除、資料夾殘留、失敗、略過、未執行。
-- **這個對話框就是唯一的確認**(ADR-0017)。會遺失未提交變更的列在列上寫明，勾選它就是同意 force。深度檢查途中才變成 dirty 的列會取消勾選：先前的勾選不是對「會遺失」的同意。讀不到狀態的列不 force,由 git 決定。
+- **這個對話框就是唯一的確認**(ADR-0017)。會遺失未提交變更的列在列上寫明，勾選它就是同意 force。深度檢查途中才變成 dirty 的列會取消勾選：先前的勾選不是對「會遺失」的同意。使用者沒動過的列，勾選跟著目前的事實走：先以閒置列出、深度檢查才判定 squash merged 的列會自動勾上;動過的列維持使用者的選擇，曾經不能移除的列則維持不勾。讀不到狀態的列不 force,由 git 決定。
 - **分支在批次結束後才刪，由圖形的批次刪除執行**(ADR-0033)。`GraphInPage.deleteConfirmedBranches` 走的就是 `runRefBatchAction('delete')` 的那一套(`BatchRun`、`-d`、force 回合),只少了前面的詢問，結果交回這個對話框的摘要。對象是 Tab 當下顯示的存放庫。
 
 ## 為什麼未來的讀者會困惑

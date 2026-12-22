@@ -25,15 +25,16 @@ export function toggleStateOf(keys: readonly string[], checked: ReadonlySet<stri
  * The checked keys after the list is replaced — which a deep check or a fetch
  * does, whole (ADR-0017) — in the list's order.
  *
- * Rows the user has already been offered keep whatever they decided; only rows
- * appearing for the first time open as `preChecked` says. Both halves matter:
+ * Rows in `shown` keep whatever the user decided; only the others are checked as
+ * `preChecked` says. Both halves matter:
  * re-running the default over everything would silently re-check a row the user
  * had deliberately unticked, while defaulting nothing would leave a scan's
  * whole point — the squash-merged rows it just found — sitting unchecked.
  */
 export function mergeCheckedKeys(input: {
   rows: readonly { key: string; preChecked: boolean }[];
-  /** Every key the user has been offered so far, checked or not. */
+  /** Every key whose check stands as it is in `checked`: in the branch cleanup
+   *  each one offered so far, in the worktree one (#759) those settled. */
   shown: ReadonlySet<string>;
   checked: ReadonlySet<string>;
 }): string[] {

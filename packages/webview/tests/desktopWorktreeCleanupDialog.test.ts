@@ -234,6 +234,61 @@ describe("choosing the worktrees to clean up", () => {
     expect(dialog().querySelector<HTMLElement>(".worktreeCleanupScan")!.hidden).toBe(true);
   });
 
+  describe("when the deep check finds a row listed as idle squash merged", () => {
+    const idle = (extra: Partial<WorktreeCleanupRow> = {}) => row("old", { inactive: true }, extra);
+    const found = (extra: Partial<WorktreeCleanupRow> = {}) =>
+      row("old", { inactive: true, redundant: true }, extra);
+
+    it("ticks it, the user not having touched it", () => {
+      choose([idle()], { scan: "Checking 0/1" });
+      expect(ticks()).toEqual([]);
+      choose([found()]);
+      expect(ticks()).toEqual(["/wt/old"]);
+      expect(act("remove").disabled).toBe(false);
+    });
+
+    it("leaves it as the user left it: unticked again, or by Select all", () => {
+      choose([idle()]);
+      box("/wt/old").click();
+      box("/wt/old").click();
+      choose([found()]);
+      expect(ticks()).toEqual([]);
+
+      opened++;
+      choose([idle()]);
+      all().click();
+      all().click();
+      choose([found()]);
+      expect(ticks()).toEqual([]);
+    });
+
+    it("keeps it ticked when the user ticked it, whatever is found", () => {
+      choose([idle()]);
+      box("/wt/old").click();
+      choose([found()]);
+      expect(ticks()).toEqual(["/wt/old"]);
+      choose([idle()]);
+      expect(ticks()).toEqual(["/wt/old"]);
+    });
+
+    it("leaves it unticked when it could not be removed, then and once it can be", () => {
+      const refused = { refused: "its Tab is waiting for an answer" };
+      choose([idle(refused)]);
+      choose([found(refused)]);
+      expect(ticks()).toEqual([]);
+      choose([found()]);
+      expect(ticks()).toEqual([]);
+    });
+  });
+
+  it("keeps a row the user unticked so while it has something to lose and after", () => {
+    choose([row("feature", { merged: true })]);
+    box("/wt/feature").click();
+    choose([dirtyRow("feature")]);
+    choose([row("feature", { merged: true })]);
+    expect(ticks()).toEqual([]);
+  });
+
   it("unticks a row that has only now come to have something to lose", () => {
     choose([row("feature", { merged: true })]);
     expect(ticks()).toEqual(["/wt/feature"]);
