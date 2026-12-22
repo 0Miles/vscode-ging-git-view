@@ -185,8 +185,56 @@ describe("the worktree cleanup payload", () => {
     expect(done?.changes).toBe("unknown");
   });
 
+  it("says it cannot tell when git status prints nothing, as a run that failed silently does", async () => {
+    // simple-git reports a run that exits non-zero, or is killed, without a
+    // word on stderr as a success with empty output: that must not read clean.
+    const silent = (r: string): SimpleGit => {
+      const real = simpleGit(r);
+      return new Proxy(real, {
+        get(target, key, receiver) {
+          if (key !== "raw") return Reflect.get(target, key, receiver);
+          return (args: string[]) =>
+            args.includes("status") ? Promise.resolve("") : target.raw(args);
+        }
+      });
+    };
+    const { payload } = await cleanupFor({ gitClientFor: silent }).build(repo);
+    expect(payload.candidates.length).toBeGreaterThan(0);
+    expect(payload.candidates.map((c) => c.changes)).toEqual(
+      payload.candidates.map(() => "unknown")
+    );
+  });
+
   it("has something to clean", async () => {
     expect(nothingToClean((await cleanupFor().build(repo)).payload)).toBe(false);
+  });
+});
+
+describe("nothingToClean", () => {
+  const row: WorktreeCleanupCandidate = {
+    path: "/wt/x",
+    branch: "x",
+    head: "a".repeat(40),
+    facts: { merged: false, redundant: false, inactive: true },
+    changes: "clean"
+  };
+  const payload = (candidates: WorktreeCleanupCandidate[], scannable: number) => ({
+    candidates,
+    defaultBranch: "main",
+    defaultBranchDate: 0,
+    scannable
+  });
+
+  it("is false while a deep check could still add a candidate", () => {
+    expect(nothingToClean(payload([], 1))).toBe(false);
+  });
+
+  it("is false while there is a candidate, with nothing to scan", () => {
+    expect(nothingToClean(payload([row], 0))).toBe(false);
+  });
+
+  it("is true with neither", () => {
+    expect(nothingToClean(payload([], 0))).toBe(true);
   });
 });
 
@@ -256,5 +304,64 @@ describe("a repository with no default branch", () => {
     expect(payload.candidates.map((c) => path.basename(c.path))).toEqual(
       await inListedOrder(repo, ["old", "old-detached"])
     );
+  });
+});
+
+describe("a default branch lost between the facts read and the deep check", () => {
+  let repo: string;
+  let trees: string;
+  const at = (name: string) => path.join(trees, name);
+
+  beforeAll(() => {
+    repo = makeRepo();
+    trees = makeTempDir("ngg-wtc-");
+    git(["branch", "done"], repo);
+    git(["checkout", "-q", "-b", "wip"], repo);
+    commit(repo, "wip-file");
+    git(["checkout", "-q", "-b", "old", "main"], repo);
+    commit(repo, "old-file", 90);
+    git(["checkout", "-q", "main"], repo);
+    git(["worktree", "add", "-q", at("done"), "done"], repo);
+    git(["worktree", "add", "-q", at("wip"), "wip"], repo);
+    git(["worktree", "add", "-q", at("old"), "old"], repo);
+  });
+
+  afterAll(() => {
+    rmrf(repo);
+    rmrf(trees);
+  });
+
+  it("drops merged and redundant, scans nothing more, and keeps inactive", async () => {
+    const reader = createGitSnapshotReader({
+      gitClientFor: (r: string) => simpleGit(r),
+      gitPath: () => "git"
+    });
+    let renamed = false;
+    const branchFacts = createBranchFacts({
+      // The facts are read with `main` as the basis; then `main` becomes a
+      // name no default branch is detected by, before the scan looks.
+      readSnapshot: async (r, showRemote) => {
+        const snapshot = await reader(r, showRemote);
+        if (!renamed) {
+          git(["branch", "-m", "main", "line"], repo);
+          renamed = true;
+        }
+        return snapshot;
+      },
+      filterStore: { has: () => false, get: () => [], set: () => true },
+      resolveShowRemote: () => false,
+      resolveExemptPatterns: () => [],
+      resolveInactiveThresholdDays: () => 30,
+      resolveShowSpecificBranches: () => [],
+      resolveShowCurrentBranchByDefault: () => false,
+      nowMs: () => Date.now()
+    });
+    const { payload } = await cleanupFor({ branchFacts }).scan(repo, noHooks);
+    expect(renamed).toBe(true);
+    expect(payload.defaultBranch).toBeNull();
+    expect(payload.scannable).toBe(0);
+    expect(payload.candidates.map((c) => [path.basename(c.path), c.facts])).toEqual([
+      ["old", { merged: false, redundant: false, inactive: true }]
+    ]);
   });
 });

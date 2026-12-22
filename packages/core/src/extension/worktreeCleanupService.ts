@@ -100,17 +100,24 @@ async function readDetached(
 
 /** The worktree's changes as `git status --porcelain` lists them, untracked
  *  files included whatever `status.showUntrackedFiles` says: a forced removal
- *  loses those as well. A failed read is `unknown`, never clean. */
+ *  loses those as well. A failed read is `unknown`, never clean.
+ *
+ *  `--branch` puts a `## <branch>` header first in every successful read, so
+ *  a read that printed nothing failed: simple-git reports a git that exits
+ *  non-zero, or is killed, without a word on stderr as a success with empty
+ *  output, and empty output is what a clean worktree gives without it. */
 async function readChanges(git: SimpleGit, worktree: string): Promise<WorktreeChanges> {
   const status = await tryRaw(git, [
     "-C",
     worktree,
     "status",
     "--porcelain",
+    "--branch",
     "--untracked-files=normal"
   ]);
-  if (status === null) return "unknown";
-  return status.trim() === "" ? "clean" : "dirty";
+  const lines = (status ?? "").split(/\r?\n/).filter((line) => line !== "");
+  if (lines.length === 0 || !lines[0].startsWith("## ")) return "unknown";
+  return lines.length === 1 ? "clean" : "dirty";
 }
 
 export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
@@ -132,28 +139,32 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
     return { facts, worktrees, detached };
   }
 
-  function resolve(gathered: Gathered, redundant?: ReadonlySet<string>): WorktreeCleanupCandidates {
+  /** The candidate rules over `gathered`. `basis` overrides the facts'
+   *  default branch: null when a scan could not resolve it again, which
+   *  turns merged, redundant and the deep check off in the rules themselves. */
+  function resolve(
+    gathered: Gathered,
+    opts?: { redundant?: ReadonlySet<string>; basis?: string | null }
+  ): WorktreeCleanupCandidates {
     const { facts } = gathered;
     return resolveWorktreeCleanupCandidates({
       worktrees: gathered.worktrees,
-      defaultBranch: facts.defaultBranch,
+      defaultBranch: opts?.basis === undefined ? facts.defaultBranch : opts.basis,
       merged: facts.merged,
       inactive: facts.inactive,
       dates: facts.dates,
       detached: gathered.detached,
       nowSec: Math.floor(deps.nowMs() / 1000),
       inactiveThresholdDays: deps.resolveInactiveThresholdDays(),
-      redundant,
+      redundant: opts?.redundant,
       patterns: deps.resolveExemptPatterns()
     });
   }
 
-  /** The payload of `resolved`, each listed worktree's changes read. `basis`
-   *  is the default branch's date when the caller already has it. */
+  /** The payload of `resolved`, each listed worktree's changes read. */
   async function finish(
     repo: string,
-    resolved: WorktreeCleanupCandidates,
-    basis?: number
+    resolved: WorktreeCleanupCandidates
   ): Promise<WorktreeCleanupPayloadWithScannable> {
     const git = deps.gitClientFor(repo);
     const [candidates, defaultBranchDate] = await Promise.all([
@@ -163,9 +174,7 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
           changes: await readChanges(git, row.path)
         }))
       ),
-      resolved.defaultBranch === null
-        ? 0
-        : (basis ?? basisDate(git, resolved.defaultBranch, deps.dateType()))
+      resolved.defaultBranch === null ? 0 : basisDate(git, resolved.defaultBranch, deps.dateType())
     ]);
     return {
       payload: {
@@ -186,7 +195,7 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
       opts?: { hard?: boolean; redundant?: ReadonlySet<string> }
     ): Promise<WorktreeCleanupPayloadWithScannable> {
       const gathered = await gather(repo, opts?.hard);
-      return finish(repo, resolve(gathered, opts?.redundant));
+      return finish(repo, resolve(gathered, { redundant: opts?.redundant }));
     },
 
     /**
@@ -207,14 +216,17 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
         isCancelled: hooks.isCancelled,
         onProgress: hooks.onProgress
       });
-      const after = await finish(repo, resolve(gathered, new Set(scanned.redundant)));
-      // As in the branch cleanup: a basis the scan could not resolve is said,
-      // not left to read as "the scan found nothing".
-      const payload =
+      // A basis the scan could not resolve again — the default branch renamed
+      // or gone since the facts were read — is said, not left to read as "the
+      // scan found nothing", and the rules are applied again without one: no
+      // row stays merged or redundant against a basis that is not there.
+      const after = await finish(
+        repo,
         scanned.defaultBranch === null
-          ? { ...after.payload, defaultBranch: null, scannable: 0 }
-          : after.payload;
-      return { payload, cancelled: scanned.cancelled };
+          ? resolve(gathered, { basis: null })
+          : resolve(gathered, { redundant: new Set(scanned.redundant) })
+      );
+      return { payload: after.payload, cancelled: scanned.cancelled };
     }
   };
 }
