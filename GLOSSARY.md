@@ -117,6 +117,10 @@ _Avoid_: dimmed branch, hidden branch
 被提議刪除的分支 —— merged、redundant、inactive 三個事實至少中一個,且不在豁免名單上(checked-out 的那個、default branch 與其同名本地分支、符合「總是顯示」樣式的)。它與 hidable branch **只差在 branch filter**:hidable 豁免篩選中的分支,candidate 不豁免 —— 篩選裡裝的常常正是要刪的那幾條。它只是**提議**,不宣稱分支的任何性質:成員的安全強度天差地別,merged 有 `git branch -d` 的保證,redundant 沒有,inactive 對「刪掉會不會損失東西」完全沒有說任何話。redundant 成員只在使用者明確要求深度檢查後才出現,所以同一個 repo 的候選集合會在使用者眼前變長。
 _Avoid_: deletable branch, disposable branch, stale branch, 可刪除分支, 遺留分支
 
+**Worktree cleanup candidate**:
+被提議移除的 linked **Worktree** —— 它 checkout 的分支(detached 時就是它的 HEAD)merged、redundant、inactive 三個事實至少中一個,且不在豁免名單上([#756](https://github.com/0Miles/vscode-ging-git-view/issues/756))。它與 **Cleanup candidate** 的差別:作用單位是 worktree,不是分支;豁免名單多了主 worktree、locked 的、prunable 的(交給 Prune),其餘是 checkout default branch(或其同名本地分支)的、分支符合「總是顯示」樣式的;分支清理豁免的「被別的 worktree checkout」在這裡不適用 —— 佔著那條分支的正是這個 worktree 自己。它同樣只是**提議**,不宣稱移除安全:三個事實的強度一如分支,而且每一列另外標出 worktree 有沒有未提交的變更(讀不到就是「無法判斷」,不當成乾淨)。預設勾選的只有 merged 或 redundant、而且乾淨的。
+_Avoid_: stale worktree, removable worktree, 可刪除的 worktree, 遺留 worktree
+
 **Branch filter**:
 圖形要顯示哪些分支的選集,每個存放庫一份,空集合表示顯示全部。它決定圖形讀得到哪些 commit,也是 hidable branch 的豁免來源之一。分支側檢視的選取會寫入它,但兩者**不對稱**:選取非空時必定等於 filter;filter 非空時選取卻可能是空的 —— 多選搜尋(一次 direct write)、設定帶來的開場篩選、以及切換存放庫後還原的選集,都沒有對應的樹選取。圖形工具列上的篩選標示讀的是 filter,不是選取。
 _Avoid_: branch selection, selected branches

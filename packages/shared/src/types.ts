@@ -540,6 +540,45 @@ export type BranchCleanupPayload = {
   scannable: number;
 };
 
+/** Whether a worktree has changes a removal would lose: `git status
+ *  --porcelain` printed something (`dirty`) or nothing (`clean`), or could
+ *  not be read (`unknown`) — which is never taken for clean. */
+export type WorktreeChanges = "clean" | "dirty" | "unknown";
+
+/** One row of the worktree cleanup dialog: a linked worktree proposed for
+ *  removal (GLOSSARY.md, "Worktree cleanup candidate"), and which facts put it
+ *  there. */
+export type WorktreeCleanupCandidate = {
+  /** The worktree's folder, as `git worktree list` spells it. */
+  path: string;
+  /** The local branch checked out there; null when its HEAD is detached. */
+  branch: string | null;
+  /** The commit checked out there, in full. */
+  head: string;
+  /** Measured on the branch, or on the HEAD when detached — the same three
+   *  facts, and the same strengths, as a branch's. */
+  facts: CleanupCandidateFacts;
+  /** Does not decide whether the worktree is listed, only whether it opens
+   *  pre-checked. */
+  changes: WorktreeChanges;
+  /** Last commit time (unix seconds) when known, for the row's age label. */
+  lastActivitySec?: number;
+};
+
+/** Everything the worktree cleanup dialog renders. Produced by the host,
+ *  like {@link BranchCleanupPayload}, and re-sent whole after a deep check. */
+export type WorktreeCleanupPayload = {
+  /** In the order the Worktrees side view lists them. */
+  candidates: WorktreeCleanupCandidate[];
+  /** The basis merged and redundant were measured against. Null disables
+   *  both, and the deep check with them. */
+  defaultBranch: string | null;
+  /** When the basis last moved locally (unix seconds), 0 when unreadable. */
+  defaultBranchDate: number;
+  /** How many branches or detached HEADs a deep check would ask git about. */
+  scannable: number;
+};
+
 /** Open the cleanup dialog on `payload`. Delivered through the same
  *  wait-for-load path and `seq` counter as the delegated ref actions, so a
  *  panel still loading cannot drop it (ADR-0017). */
