@@ -59,7 +59,9 @@ export function readSourceBuild(appPath: string): SourceBuild | null {
 /** The installed copy the running executable is part of: the .app on macOS,
  *  the executable's folder elsewhere. */
 export function installedCopy(platform: NodeJS.Platform, execPath: string): string {
-  return platform === "darwin" ? path.resolve(execPath, "..", "..", "..") : path.dirname(execPath);
+  return platform === "darwin"
+    ? path.posix.resolve(execPath, "..", "..", "..")
+    : path.dirname(execPath);
 }
 
 /** The script's path in the clone. */
