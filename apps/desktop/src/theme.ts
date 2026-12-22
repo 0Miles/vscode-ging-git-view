@@ -32,6 +32,8 @@ export type Theme = {
 /** Name → [Dark Modern, Light Modern]: one row per variable, so the two themes
  *  cannot set different names. */
 const COLORS: Record<string, readonly [dark: string, light: string]> = {
+  "--vscode-badge-background": ["#616161", "#cccccc"],
+  "--vscode-badge-foreground": ["#f8f8f8", "#3b3b3b"],
   "--vscode-button-background": ["#0078d4", "#005fb8"],
   "--vscode-button-border": ["#ffffff1a", "#0000001a"],
   "--vscode-button-foreground": ["#ffffff", "#ffffff"],

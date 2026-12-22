@@ -133,6 +133,30 @@ describe("deleting branches another dialog confirmed", () => {
     expect(dialogActive()).toBe(false);
   });
 
+  it("ends an earlier batch whose force round is still offered, and its failures are said once the dialog is free", async () => {
+    receive({
+      command: "runRefBatchAction",
+      repo: DEFAULT_REPO,
+      action: "delete",
+      targets: ["feature-a", "feature-b"],
+      skipped: [],
+      seq: 1
+    });
+    clickId("dialogAction");
+    receive({ command: "deleteBranches", results: [deleted("feature-a"), refused("feature-b")] });
+    expect(document.getElementById("batchRetryOffer")).not.toBeNull();
+
+    graph.deleteConfirmedBranches(["wt-x"], DEFAULT_REPO, ended);
+    expect(requests().at(-1)).toMatchObject({ refs: ["wt-x"], forceDelete: false });
+    receive({ command: "deleteBranches", results: [deleted("wt-x")] });
+    expect(ended.mock.calls).toEqual([[[deleted("wt-x")]]]);
+
+    await Promise.resolve();
+    expect(dialogText()).toContain("1 succeeded, 1 failed");
+    expect(dialogText()).toContain("feature-b");
+    clickId("dialogDismiss");
+  });
+
   it("deletes nothing while another batch is under way, and says so", () => {
     const first = vi.fn<(results: BatchDeleteResult[] | null) => void>();
     graph.deleteConfirmedBranches(["feature-a"], DEFAULT_REPO, first);

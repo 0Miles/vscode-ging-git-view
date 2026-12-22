@@ -167,6 +167,7 @@ export function startWorktreeCleanupDialog(
 
   /** Open a dialog to choose in: its parts, and how each view redraws them. */
   const openChoosing = (dialog: number, strings: WorktreeCleanupStrings) => {
+    /** The rows ticked: never one drawn greyed out, which is drawn unticked. */
     const checked = new Set<string>();
     /** Each row offered so far, and whether it said something is lost. */
     const offered = new Map<string, boolean>();
@@ -239,7 +240,7 @@ export function startWorktreeCleanupDialog(
       box.type = "checkbox";
       box.dataset.path = row.path;
       box.disabled = row.refused !== null;
-      box.checked = row.refused === null && checked.has(row.path);
+      box.checked = checked.has(row.path);
       box.addEventListener("change", () => {
         if (box.checked) checked.add(row.path);
         else checked.delete(row.path);
@@ -283,11 +284,13 @@ export function startWorktreeCleanupDialog(
         ),
         checked
       });
-      checked.clear();
-      kept.forEach((path) => checked.add(path));
       offered.clear();
       view.rows.forEach((row) => offered.set(row.path, loses(row)));
       open = view.rows.filter((row) => row.refused === null);
+      // A row that cannot be removed now is unticked, not just drawn so: once
+      // it can be, it must not tick itself behind the user.
+      checked.clear();
+      open.forEach(({ path }) => kept.includes(path) && checked.add(path));
       const held =
         document.activeElement instanceof HTMLElement
           ? document.activeElement.dataset.path

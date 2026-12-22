@@ -5470,11 +5470,14 @@ class GitGraphView {
     refs: string[],
     ended: (results: BatchDeleteResult[] | null) => void
   ) {
-    // Only an offer nobody answered can be replaced here, as `start` does.
     if (this.batchRun.isAwaitingResults()) {
       ended(null);
       return;
     }
+    // No question of this batch's own takes a standing force offer off the
+    // screen first, as other batches' do (`startBatchRun`): end that run here,
+    // or `start` drops what its first round did unsaid.
+    this.abandonBatchRun();
     this.startCleanupDelete(repo, refs, { forceDelete: false, deleteOnRemotes: false });
     this.deleteRunEnded = ended;
   }

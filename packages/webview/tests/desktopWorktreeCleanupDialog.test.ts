@@ -244,6 +244,35 @@ describe("choosing the worktrees to clean up", () => {
     expect(ticks()).toEqual(["/wt/feature"]);
   });
 
+  it("leaves a row that could not be removed unticked once it can be: only the user ticks it", () => {
+    const refused = { refused: "its Tab is waiting for an answer" };
+    choose([row("a", { merged: true }), row("b", { merged: true }, refused)]);
+    all().click();
+    expect(ticks()).toEqual([]);
+
+    choose([row("a", { merged: true }), row("b", { merged: true })]);
+    expect(box("/wt/b").disabled).toBe(false);
+    expect(ticks()).toEqual([]);
+    expect(act("remove").disabled).toBe(true);
+
+    // Ticked, then refused for a while: drawn unticked, and so it stays.
+    box("/wt/b").click();
+    choose([row("a", { merged: true }), row("b", { merged: true }, refused)]);
+    choose([row("a", { merged: true }), row("b", { merged: true })]);
+    expect(ticks()).toEqual([]);
+    box("/wt/b").click();
+    act("remove").click();
+    expect(post.mock.calls).toEqual([
+      [
+        {
+          command: "sideViewWorktreeCleanupRun",
+          rows: [{ path: "/wt/b", force: false }],
+          deleteBranches: false
+        }
+      ]
+    ]);
+  });
+
   it("starts the ticks over in another dialog", () => {
     choose([row("merged", { merged: true })]);
     box("/wt/merged").click();
