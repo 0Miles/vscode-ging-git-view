@@ -210,6 +210,11 @@ describe("the worktree cleanup payload", () => {
   });
 });
 
+/** A payload of `candidates`, with `scannable` left to scan. */
+function payloadOf(candidates: WorktreeCleanupCandidate[], scannable: number) {
+  return { candidates, defaultBranch: "main", defaultBranchDate: 0, scannable };
+}
+
 describe("nothingToClean", () => {
   const row: WorktreeCleanupCandidate = {
     path: "/wt/x",
@@ -218,23 +223,17 @@ describe("nothingToClean", () => {
     facts: { merged: false, redundant: false, inactive: true },
     changes: "clean"
   };
-  const payload = (candidates: WorktreeCleanupCandidate[], scannable: number) => ({
-    candidates,
-    defaultBranch: "main",
-    defaultBranchDate: 0,
-    scannable
-  });
 
   it("is false while a deep check could still add a candidate", () => {
-    expect(nothingToClean(payload([], 1))).toBe(false);
+    expect(nothingToClean(payloadOf([], 1))).toBe(false);
   });
 
   it("is false while there is a candidate, with nothing to scan", () => {
-    expect(nothingToClean(payload([row], 0))).toBe(false);
+    expect(nothingToClean(payloadOf([row], 0))).toBe(false);
   });
 
   it("is true with neither", () => {
-    expect(nothingToClean(payload([], 0))).toBe(true);
+    expect(nothingToClean(payloadOf([], 0))).toBe(true);
   });
 });
 
