@@ -16,6 +16,8 @@ import type {
   ActionResponseExtra,
   BatchActionPayload,
   BatchActionRequest,
+  BatchDeleteResult,
+  BatchRefResult,
   BatchResultOf,
   BranchCheckedOutElsewhere,
   BranchSearchEntry,
@@ -628,6 +630,10 @@ class GitGraphView {
   // The one batch run in flight (at most): rounds, retry offer and summary all
   // live behind its interface — the adapters below only execute its commands.
   private batchRun = new BatchRun<BatchActionTypes>();
+  /** Who hears how the delete run in flight ended, in place of the summary
+   *  dialog; null when it is the graph's own to say. See
+   *  {@link deleteConfirmedBranches}. */
+  private deleteRunEnded: ((results: BatchDeleteResult[]) => void) | null = null;
 
   private graph: Graph;
   private config: Config;
@@ -5339,6 +5345,9 @@ class GitGraphView {
       params: BatchActionParams<K>;
     }
   ) {
+    // A run whose offer was never answered is over (`BatchRun.start`), and so
+    // is its claim on the next summary.
+    if (!this.batchRun.isAwaitingResults()) this.deleteRunEnded = null;
     this.runBatchCommand(
       this.batchRun.start(targets, { ...options, action, params: { ...options.params, repo } }),
       action
@@ -5390,7 +5399,9 @@ class GitGraphView {
         );
         break;
       case "summarise":
-        this.reportBatchResults(command.results, spec);
+        if (!this.handOverDeleteResults(command.results)) {
+          this.reportBatchResults(command.results, spec);
+        }
         break;
       case "busy":
         showErrorDialog(l10n.dialogBatchBusy, null, null);
@@ -5444,8 +5455,39 @@ class GitGraphView {
     // `none` is the ordinary case, not a defensive one: the offer's markup is
     // still up while its own summary is raised, so this re-enters once.
     if (command.kind !== "summarise") return;
+    if (this.handOverDeleteResults(command.results)) return;
     oweDialog(() => this.reportBatchResults(command.results, this.batchSpec(command.action)));
     this.refresh(false);
+  }
+  /** Delete `refs` of `repo` with no question in front: the desktop's worktree
+   *  cleanup asked it in its own dialog (#759, ADR-0017), and shows the results
+   *  in its own summary, so `ended` hears them instead of the graph's summary
+   *  dialog. Safe deletes first; what git refuses as not fully merged is still
+   *  offered the force round. `ended` hears null when nothing was sent, another
+   *  batch being under way. */
+  public deleteConfirmedBranches(
+    repo: string,
+    refs: string[],
+    ended: (results: BatchDeleteResult[] | null) => void
+  ) {
+    // Only an offer nobody answered can be replaced here, as `start` does.
+    if (this.batchRun.isAwaitingResults()) {
+      ended(null);
+      return;
+    }
+    this.startCleanupDelete(repo, refs, { forceDelete: false, deleteOnRemotes: false });
+    this.deleteRunEnded = ended;
+  }
+  /** Hand the delete run just ended to whoever {@link deleteConfirmedBranches}
+   *  was asked by; false when the graph is to say it itself. */
+  private handOverDeleteResults(results: BatchRefResult[]): boolean {
+    const ended = this.deleteRunEnded;
+    if (ended === null) return false;
+    this.deleteRunEnded = null;
+    if (document.getElementById("actionRunning") !== null) dismissDialog("system");
+    this.refresh(true, true);
+    ended(results as BatchDeleteResult[]);
+    return true;
   }
   private deleteBranchesAction(targets: string[], skipped: GG.BatchSkipped[]) {
     const inputs: DialogInput[] = [
@@ -12026,6 +12068,14 @@ export function startGitGraphView(contributions: GraphMenuContributions = {}): G
     runRefAction: (action, ref, repo) => view.runSideViewRefAction(action, ref, repo),
     runRefBatchAction: (action, targets, skipped, repo) =>
       view.runSideViewRefBatchAction(action, targets, skipped, repo),
+    deleteConfirmedBranches: (branches, repo, ended) =>
+      view.deleteConfirmedBranches(repo, branches, ended),
+    rememberedInputs: (key, inputs) => applyDialogMemory(inputs, dialogMemory[key]),
+    rememberInputs: (key, inputs, values) => {
+      const remembered = extractDialogMemory(inputs, values);
+      dialogMemory[key] = remembered;
+      sendMessage({ command: "saveDialogMemory", dialogKey: key, values: remembered });
+    },
     openCleanup: (repo) => view.openSideViewCleanup(repo),
     showContextMenu,
     addCdvFileMenuItems: (items) => {
@@ -12100,6 +12150,21 @@ export type GraphInPage = {
     skipped: GG.BatchSkipped[],
     repo: string
   ): void;
+  /** Delete the local `branches` of `repo`, which another dialog of the page
+   *  already confirmed (#759): the batch delete of `runRefBatchAction`, force
+   *  round included, without its question. `ended` hears each branch's result
+   *  in place of the graph's summary dialog — or null, nothing deleted, while
+   *  another batch is under way. */
+  deleteConfirmedBranches(
+    branches: string[],
+    repo: string,
+    ended: (results: BatchDeleteResult[] | null) => void
+  ): void;
+  /** `inputs`, those that remember their choice set as the dialog `key` last
+   *  left them (dialogMemory.ts). */
+  rememberedInputs(key: string, inputs: DialogInput[]): DialogInput[];
+  /** Keep what `inputs` were confirmed with for the next dialog `key`. */
+  rememberInputs(key: string, inputs: DialogInput[], values: string[]): void;
   /** Open the cleanup dialog on `repo`. */
   openCleanup(repo: string): void;
   /** Raise the graph's context menu — one menu in the page, with its keyboard
