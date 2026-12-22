@@ -5,7 +5,7 @@ import { buildPages } from "./harness";
  * them, so they can run side by side without one rewriting a page another is
  * loading. The folder is emptied first and the specs refuse a page this setup
  * did not build (buildPages in harness.ts), so no spec tests an earlier build
- * (#603). The VS Code entry's page needs `pnpm run compile` first.
+ * (#603). The VS Code entry's page needs `bun run compile` first.
  */
 export default async function globalSetup(): Promise<void> {
   await buildPages();

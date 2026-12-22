@@ -10,18 +10,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      # The unit tests run on Node, the extension's and the app's runtime
+      # (scripts/vitest-on-node.js, ADR-0044).
       - uses: actions/setup-node@v7
         with:
           node-version: 20
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run typecheck
-      - run: pnpm run lint
-      - run: pnpm run format
-      - run: pnpm run l10n:check
-      - run: pnpm run adr:check
-      - run: pnpm run test
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run format
+      - run: bun run l10n:check
+      - run: bun run adr:check
+      - run: bun run test
 
   # The Windows-only code paths (ADR-0028's taskkill, the askpass script path)
   # only run here. `format` stays on ubuntu: `.gitattributes` line-ending rules
@@ -30,24 +33,25 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      # The unit tests run on Node, the extension's and the app's runtime
+      # (scripts/vitest-on-node.js, ADR-0044).
       - uses: actions/setup-node@v7
         with:
           node-version: 20
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run test
+      - run: bun install --frozen-lockfile
+      - run: bun run test
 
   extension-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 20
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
       # VS Code comes from the network: a download that times out once must
       # neither fail the run nor turn main red (#603). The stable version is
       # resolved once, so the cache key, the download and the run all name the
@@ -72,12 +76,12 @@ jobs:
           VSCODE_TEST_VERSION: ${{ steps.vscode.outputs.version }}
         run: |
           for attempt in 1 2 3; do
-            node -e "require('@vscode/test-electron').download({ version: process.env.VSCODE_TEST_VERSION })" && exit 0
+            bun -e "require('@vscode/test-electron').download({ version: process.env.VSCODE_TEST_VERSION })" && exit 0
             echo "Download attempt $attempt failed"
             sleep $((attempt * 15))
           done
           exit 1
-      - run: xvfb-run -a pnpm run test:ext
+      - run: xvfb-run -a bun run test:ext
         env:
           VSCODE_TEST_VERSION: ${{ steps.vscode.outputs.version }}
 
@@ -87,20 +91,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: oven-sh/setup-bun@v2
         with:
-          # electron and its dependencies require Node >=22.12
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run compile:desktop
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run compile:desktop
       # Electron's binary downloads on first use otherwise, inside a test's timeout.
-      - run: pnpm --filter @ging/desktop exec install-electron
+      - run: bun run --filter @ging/desktop electron:install
       # Recorded for when Chromium's sandbox stops starting here: Ubuntu's
       # AppArmor setting that restricts unprivileged user namespaces.
       - run: sysctl kernel.apparmor_restrict_unprivileged_userns || true
-      - run: xvfb-run -a pnpm run test:e2e:desktop
+      - run: xvfb-run -a bun run test:e2e:desktop
       # A failed test's trace (playwright.config.ts keeps it on failure only):
       # agents do not run the desktop E2E locally, so CI's copy is the one to
       # debug from.
@@ -118,17 +119,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: oven-sh/setup-bun@v2
         with:
-          # electron and its dependencies require Node >=22.12
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run compile:desktop
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run compile:desktop
       # Electron's binary downloads on first use otherwise, inside a test's timeout.
-      - run: pnpm --filter @ging/desktop exec install-electron
-      - run: pnpm run test:e2e:desktop
+      - run: bun run --filter @ging/desktop electron:install
+      - run: bun run test:e2e:desktop
       - name: Upload the E2E traces
         if: failure()
         uses: actions/upload-artifact@v7
@@ -143,15 +141,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 20
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run compile
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run compile
       # No --with-deps: its apt list names font packages ubuntu-latest (26.04)
       # no longer carries, and the image already has the libraries Chromium
       # needs, as desktop-e2e's Electron shows. Headless runs use the shell.
-      - run: pnpm exec playwright install --only-shell chromium
-      - run: pnpm run test:e2e:webview
+      - run: bun x --bun playwright install --only-shell chromium
+      - run: bun run test:e2e:webview

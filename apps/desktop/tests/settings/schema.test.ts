@@ -7,7 +7,7 @@ import { readManifest } from "./manifest";
 // The desktop app reads its settings schema from schema.generated.json, never
 // from apps/vscode. This is what writes it and what holds it to the
 // extension's settings: when they change, this fails until it is rerun with
-// `-u` (`pnpm vitest run --project backend apps/desktop/tests/settings -u`),
+// `-u` (`bun run vitest run --project backend apps/desktop/tests/settings -u`),
 // and the regenerated file's diff is what desktop users will see.
 
 describe("the desktop app's settings schema", () => {

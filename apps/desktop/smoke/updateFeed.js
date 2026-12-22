@@ -43,8 +43,8 @@ function scalar(text) {
  * The feed's version and files. The feed is electron-builder's own
  * (app-builder-lib's updateInfoBuilder): `version`, then `files`, each an
  * `url`, `sha512` and `size` in that order. Read line by line rather than
- * with a YAML parser, which the release job does not have outside pnpm's
- * tree.
+ * with a YAML parser, which the release job does not have outside the
+ * workspace's dependencies.
  */
 function readFeed(text) {
   const version = /^version: (.+)$/m.exec(text);

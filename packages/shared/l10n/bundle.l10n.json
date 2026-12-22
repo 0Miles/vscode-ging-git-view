@@ -625,6 +625,7 @@
   "desktop.update.unavailable": "This copy of GING does not update itself. Download new versions from the releases page.",
   "desktop.update.upToDate": "GING {0} is the latest version.",
   "desktop.update.downloading": "GING {0} is downloading. You will be asked to restart once it is ready.",
+  "desktop.update.building": "Building GING {0} from your clone. You will be asked to restart once it is ready.",
   "desktop.update.ready": "GING {0} is ready to install.",
   "desktop.update.readyDetail": "Restart now to update, or later: it is installed when GING quits.",
   "desktop.update.restartNow": "Restart Now",

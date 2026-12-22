@@ -20,7 +20,7 @@ import { makeViewState } from "@ging/webview/tests/viewStateFixture";
 // E2E drives, are the desktop host's pages: buildDesktopPage's, in its dark
 // theme, with the one line the harness adds — its stand-in for the preload —
 // before the bundle (#525). The desktop entry's pages are the ones built here:
-// the VS Code entry's needs `pnpm run compile` first, and all are written by
+// the VS Code entry's needs `bun run compile` first, and all are written by
 // the same code. One file, so no other suite rewrites a page while this one
 // reads it; and the pages go in a folder of the suite's own, not the webview
 // E2E's out/webview-harness, so a run of the E2E alongside never loads a page

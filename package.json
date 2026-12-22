@@ -3,24 +3,38 @@
   "version": "0.12.0",
   "private": true,
   "license": "MIT",
+  "workspaces": {
+    "packages": [
+      "packages/*",
+      "apps/*"
+    ],
+    "catalog": {
+      "@types/node": "^20.19.39",
+      "esbuild": "^0.28.0"
+    }
+  },
   "scripts": {
-    "pnpm:devPreinstall": "node ./scripts/check-node.js",
-    "typecheck": "pnpm -r --no-sort typecheck && tsc -p . --noEmit",
-    "compile": "pnpm --filter ging-git-view run compile",
-    "package": "pnpm --filter ging-git-view run package",
-    "test": "vitest run --project backend && vitest run --project webview",
-    "test:ext": "pnpm --filter ging-git-view run test:ext",
-    "compile:desktop": "pnpm --filter @ging/desktop run compile",
-    "test:e2e:desktop": "pnpm --filter @ging/desktop run test:e2e",
+    "preinstall": "bun ./scripts/check-bun.js",
+    "typecheck": "bun run --filter '*' typecheck && tsc -p . --noEmit",
+    "compile": "bun run --filter ging-git-view compile",
+    "package": "bun run --filter ging-git-view package",
+    "vsix": "bun run --filter ging-git-view vsix",
+    "test": "bun ./scripts/vitest-on-node.js run --project backend && bun ./scripts/vitest-on-node.js run --project webview",
+    "vitest": "bun ./scripts/vitest-on-node.js",
+    "test:ext": "bun run --filter ging-git-view test:ext",
+    "compile:desktop": "bun run --filter @ging/desktop compile",
+    "desktop:install": "bun ./scripts/desktop-install.js install",
+    "desktop:update": "bun ./scripts/desktop-install.js update",
+    "test:e2e:desktop": "bun run --filter @ging/desktop test:e2e",
     "test:e2e:webview": "playwright test -c e2e/webview",
-    "watch:esbuild": "pnpm --filter ging-git-view run watch:esbuild",
-    "watch:tsc": "pnpm --filter ging-git-view run watch:tsc",
+    "watch:esbuild": "bun run --filter ging-git-view watch:esbuild",
+    "watch:tsc": "bun run --filter ging-git-view watch:tsc",
     "format": "oxfmt --check",
     "format:fix": "oxfmt .",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
-    "l10n:check": "node ./scripts/check-l10n.js",
-    "adr:check": "node ./scripts/check-adr.js"
+    "l10n:check": "bun ./scripts/check-l10n.js",
+    "adr:check": "bun ./scripts/check-adr.js"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.0",
@@ -35,14 +49,11 @@
     "vitest": "^4.1.4"
   },
   "engines": {
+    "bun": ">=1.4.4",
     "node": "^20.19.0 || >=22.12.0"
   },
-  "packageManager": "pnpm@10.33.0",
-  "pnpm": {
-    "peerDependencyRules": {
-      "ignoreMissing": [
-        "eslint"
-      ]
-    }
-  }
+  "packageManager": "bun@1.4.4",
+  "trustedDependencies": [
+    "esbuild"
+  ]
 }

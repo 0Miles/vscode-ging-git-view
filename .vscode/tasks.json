@@ -15,7 +15,7 @@
     {
       "label": "watch:esbuild",
       "type": "shell",
-      "command": "pnpm run watch:esbuild",
+      "command": "bun run watch:esbuild",
       "group": "build",
       "isBackground": true,
       "problemMatcher": "$esbuild-watch",
@@ -27,7 +27,7 @@
     {
       "label": "watch:tsc",
       "type": "shell",
-      "command": "pnpm run watch:tsc",
+      "command": "bun run watch:tsc",
       "group": "build",
       "isBackground": true,
       "problemMatcher": "$tsc-watch",
@@ -39,7 +39,7 @@
     {
       "label": "compile",
       "type": "shell",
-      "command": "pnpm run compile",
+      "command": "bun run compile",
       "group": {
         "kind": "build",
         "isDefault": true
@@ -52,7 +52,7 @@
     {
       "label": "compile-src",
       "type": "shell",
-      "command": "pnpm run compile-src",
+      "command": "bun run compile-src",
       "group": "build",
       "problemMatcher": "$esbuild-watch",
       "presentation": {
@@ -62,7 +62,7 @@
     {
       "label": "compile-web",
       "type": "shell",
-      "command": "pnpm run compile-web",
+      "command": "bun run compile-web",
       "group": "build",
       "problemMatcher": "$esbuild-watch",
       "presentation": {
@@ -72,7 +72,7 @@
     {
       "label": "typecheck",
       "type": "shell",
-      "command": "pnpm run typecheck",
+      "command": "bun run typecheck",
       "group": "test",
       "problemMatcher": "$tsc",
       "presentation": {

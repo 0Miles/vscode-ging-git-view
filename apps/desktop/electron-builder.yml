@@ -10,6 +10,13 @@ copyright: Copyright © Miles
 
 directories:
   output: dist
+  # icon.png, and made from it the icon.icns (macOS) and icon.ico (Windows)
+  # electron-builder takes before it: it converts a png with its own icon
+  # tool, run on the runtime it runs on, and that tool hangs on bun
+  # (ADR-0044). Made again when icon.png changes, on Node:
+  #   node <electron-builder's icons toolset>/icon-tool.js \
+  #     --input=build-resources/icon.png --format=icns|ico --out=<folder>
+  # Linux takes the png itself.
   buildResources: build-resources
 
 # esbuild.js bundles everything the app runs into out/, Monaco and the

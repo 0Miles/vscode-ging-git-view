@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { rmrf } from "@ging/core/tests/helpers";
 
 /**
- * `scripts/check-adr.js` is what CI actually runs (`pnpm run adr:check`), and
+ * `scripts/check-adr.js` is what CI actually runs (`bun run adr:check`), and
  * its contract with CI is two things: the process exit code, and a message
  * naming the offending file. So that is the seam these tests drive — spawning
  * the real script against a throwaway repo layout — rather than importing some

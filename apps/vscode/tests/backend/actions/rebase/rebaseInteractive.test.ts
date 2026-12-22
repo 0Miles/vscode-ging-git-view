@@ -37,7 +37,7 @@ const OUT = path.join(REPO_ROOT, "out");
 /**
  * Run the project's own build so the helper exists.
  *
- * CI runs `pnpm run test` on a fresh checkout with nothing built before it, so
+ * CI runs `bun run test` on a fresh checkout with nothing built before it, so
  * reading out/ directly made these fail for a reason unrelated to the code they
  * cover. Building here rather than reusing whatever is lying in out/ also keeps
  * the test honest about the source, and makes it notice if the helper ever

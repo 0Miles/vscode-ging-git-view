@@ -29,7 +29,7 @@ function codeVersionGiven() {
  * VS Code 1.110 renamed the macOS binary from `Contents/MacOS/Electron` to
  * `Code`, and the `Electron` link it kept for a while is gone from today's
  * stable, while @vscode/test-electron 2.x still starts `Electron`: a plain
- * `pnpm test:ext` on a Mac failed to start VS Code at all. The release of
+ * `bun run test:ext` on a Mac failed to start VS Code at all. The release of
  * @vscode/test-electron that reads the name from the app's Info.plist (3.x)
  * needs Node 22, which the extension tests' CI job does not run. So the same
  * download it would make is made here, and the name read the same way.

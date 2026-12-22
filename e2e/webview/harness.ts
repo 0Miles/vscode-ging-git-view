@@ -53,7 +53,7 @@ function pageUrl(dir: string): string {
   if (!process.env[BUILT_AT]) {
     throw new Error(
       `The webview harness page ${dir} was not built by this run: run the specs ` +
-        "with `pnpm run test:e2e:webview` (playwright test -c e2e/webview), whose " +
+        "with `bun run test:e2e:webview` (playwright test -c e2e/webview), whose " +
         "global setup builds them, not with a config that skips it."
     );
   }

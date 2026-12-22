@@ -7,13 +7,7 @@
     "oxlint/style.config.json"
   ],
   "jsPlugins": [{ "name": "import-js", "specifier": "eslint-plugin-import" }],
-  "ignorePatterns": [
-    ".pnpm-store/**",
-    ".idea/**",
-    "**/out/**",
-    "**/node_modules/**",
-    "*.config.js"
-  ],
+  "ignorePatterns": [".idea/**", "**/out/**", "**/node_modules/**", "*.config.js"],
   "env": {
     "node": true
   },
