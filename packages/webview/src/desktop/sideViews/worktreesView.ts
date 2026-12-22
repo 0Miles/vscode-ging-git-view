@@ -14,7 +14,8 @@
  *
  * A linked worktree's menu locks or unlocks it (#511); the main one's greys
  * both out. The title bar's Prune Worktrees… is greyed out while no row is
- * prunable. */
+ * prunable, and its Clean Up Worktrees… (#759) while there is none but the
+ * main one. */
 
 import { ELLIPSIS } from "@ging/webview/utils/git";
 import { escapeHtml } from "@ging/webview/utils/html";
@@ -159,14 +160,25 @@ export function createWorktreesView(
 
   const strings = () => state!.strings;
 
-  /** Prune Worktrees… is offered while a row is prunable: `git worktree
-   *  prune` has nothing to do otherwise. The title bar's buttons are drawn
-   *  before the rows are. */
-  const applyPrune = () => {
-    const prune = view.querySelector<HTMLButtonElement>(
-      '.sideViewActions button[data-action="pruneWorktrees"]'
+  /** Prune Worktrees… is offered while a row is prunable, `git worktree
+   *  prune` having nothing to do otherwise; Clean Up Worktrees… while there is
+   *  a linked worktree. The title bar's buttons are drawn before the rows
+   *  are. */
+  const applyTitleActions = () => {
+    const offer = (action: string, offered: boolean) => {
+      const button = view.querySelector<HTMLButtonElement>(
+        `.sideViewActions button[data-action="${action}"]`
+      );
+      if (button !== null) button.disabled = !offered;
+    };
+    offer(
+      "pruneWorktrees",
+      worktrees().some((w) => w.prunable)
     );
-    if (prune !== null) prune.disabled = !worktrees().some((w) => w.prunable);
+    offer(
+      "cleanUpWorktrees",
+      worktrees().some((w) => !w.main)
+    );
   };
 
   const render = () => {
@@ -245,7 +257,7 @@ export function createWorktreesView(
       // None in a standalone worktree Tab (#516).
       view.hidden = !next.worktreesShown;
       applyDefaultOpen();
-      applyPrune();
+      applyTitleActions();
       render();
     }
   };

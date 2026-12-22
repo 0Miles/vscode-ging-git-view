@@ -143,6 +143,7 @@ import { launchTerminal, terminalLaunches } from "./terminal";
 import { type Theme, themeFor } from "./theme";
 import { readThemeChoice, writeThemeChoice } from "./themeChoice";
 import { createUpdateController, type UpdateController, updateKind } from "./updates";
+import { createWorktreeCleanupTab, type WorktreeCleanupTab } from "./worktreeCleanupTab";
 import { createWorktreeRemover } from "./worktreeRemoval";
 
 /**
@@ -1230,6 +1231,35 @@ if (cliArgs !== null) {
      *  it switches (ADR-0034). Gone with the view; not kept across sessions. */
     const sideViewUis = new WeakMap<WebContentsView, SideViewUi>();
 
+    /** The worktree cleanup dialog of each Tab, by its view (#759): kept
+     *  across the pages the view shows, since the batch it runs may switch
+     *  the Tab to its main worktree. */
+    const cleanups = new WeakMap<WebContentsView, WorktreeCleanupTab>();
+    const cleanupOf = (view: WebContentsView): WorktreeCleanupTab => {
+      const made = cleanups.get(view);
+      if (made !== undefined) return made;
+      const { gitClientFor } = createRepoGitClients({ gitPath: host.gitPath });
+      const cleanup = createWorktreeCleanupTab({
+        cleanup: host.worktreeCleanup,
+        list: (at) => loadWorktrees(gitClientFor(at)),
+        tabs: {
+          asking: (worktree) => tabsShowing.asking(worktree, tabAsks),
+          shownElsewhere: (worktree) =>
+            tabsShowing.shownElsewhere(worktree, (tab) => tab.content.view === view)
+        },
+        removeMany: async (rows, list, options) => {
+          const tab = tabOf(view.webContents);
+          return tab === null ? null : worktreeRemover.removeMany(tab.id, rows, list, options);
+        },
+        reveal: (folder) => host.os.showItemInFolder(path.normalize(folder)),
+        l10n: host.l10n,
+        logger,
+        nowMs: () => Date.now()
+      });
+      cleanups.set(view, cleanup);
+      return cleanup;
+    };
+
     /** A graph on `repo` in `view`, its Current repository kept in `state`;
      *  a standalone worktree Tab's when `standalone` (#516). */
     const graphPage = (
@@ -1320,7 +1350,8 @@ if (cliArgs !== null) {
               // As the remover asks it (#620), by spellings learned off this
               // thread: asked of every row the view sends (#613).
               asking: (worktree) => tabsShowing.asking(worktree, tabAsks),
-              listed: (paths) => void tabsShowing.learn(paths)
+              listed: (paths) => void tabsShowing.learn(paths),
+              cleanup: cleanupOf(view)
             },
         // In front, its own Tab kept: a standalone worktree Tab's added
         // worktree too (ruling 592-1).
@@ -1613,6 +1644,7 @@ if (cliArgs !== null) {
       load: (view, id) =>
         void view.webContents.loadURL(`${PAGE_URL}${TAB_PATH.slice(1)}?${TAB_ID_PARAM}=${id}`),
       disposeView: (view) => {
+        cleanups.get(view)?.dispose();
         const window = liveWindow();
         if (window !== null && window.contentView.children.includes(view)) {
           window.contentView.removeChildView(view);

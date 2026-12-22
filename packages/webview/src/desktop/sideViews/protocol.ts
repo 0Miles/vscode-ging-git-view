@@ -18,6 +18,11 @@ import {
   isStringArray,
   type NoCommandShared
 } from "@ging/webview/desktop/protocolGuards";
+import {
+  isWorktreeCleanupRequest,
+  type WorktreeCleanupMessage,
+  type WorktreeCleanupRequest
+} from "@ging/webview/desktop/worktreeCleanup/protocol";
 
 /** One of the Branches view's toggles, named by the repo-state field it
  *  writes — core's `SideViewField`, which the host holds this to. */
@@ -237,6 +242,8 @@ export type SideViewStrings = {
   mainWorktreeNotLocked: string;
   /** The Worktrees view's Prune Worktrees… (#511). */
   pruneWorktrees: string;
+  /** The Worktrees view's Clean Up Worktrees… (#759). */
+  cleanUpWorktrees: string;
   /** The graph's dialog of a checkout, move or delete git refused while
    *  another worktree has the branch: its switch to that worktree (#512). */
   switchToHoldingWorktree: string;
@@ -297,7 +304,8 @@ export type SideViewMessage =
   | SideViewStateMessage
   | SideViewStashFilesMessage
   | SideViewLayoutMessage
-  | SideViewOrderMessage;
+  | SideViewOrderMessage
+  | WorktreeCleanupMessage;
 
 /** What the Remotes view does to one remote it lists. */
 export type SideViewRemoteAction = "fetch" | "editUrl" | "rename" | "remove" | "copyUrl";
@@ -374,7 +382,9 @@ export type SideViewRequest =
   /** The user opened or closed `section`: the app's, from now on. */
   | { command: "sideViewSectionOpen"; section: SideViewOpenableSection; open: boolean }
   /** The user dragged the views into `order`: the app's, from now on. */
-  | { command: "sideViewSectionOrder"; order: SideViewOrder };
+  | { command: "sideViewSectionOrder"; order: SideViewOrder }
+  /** The worktree cleanup dialog's (#759), which the Worktrees view opens. */
+  | WorktreeCleanupRequest;
 
 /** Page → Tab: the side views as the user left them now (`SideViewUi`),
  *  posted whenever that changes. Not a `SideViewRequest`: the Tab keeps it,
@@ -607,6 +617,6 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
     case "sideViewSwitchToHoldingWorktree":
       return typeof data.path === "string";
     default:
-      return false;
+      return isWorktreeCleanupRequest(data);
   }
 }

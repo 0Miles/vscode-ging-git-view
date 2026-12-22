@@ -83,6 +83,7 @@ const STRINGS = Object.fromEntries(
     "unlockWorktree",
     "mainWorktreeNotLocked",
     "pruneWorktrees",
+    "cleanUpWorktrees",
     "switchToHoldingWorktree"
   ].map((key) => [key, `<${key}>`])
 ) as SideViewStrings;
@@ -1034,6 +1035,26 @@ describe("the desktop side views", () => {
     expect(prune().disabled).toBe(false);
   });
 
+  it("offers Clean Up Worktrees beside Prune while there is a linked worktree, and asks the host for it (#759)", () => {
+    const cleanUp = () =>
+      worktreesSection().querySelector<HTMLButtonElement>(
+        '.sideViewActions [data-action="cleanUpWorktrees"]'
+      )!;
+    expect(cleanUp().title).toBe("<cleanUpWorktrees>");
+    expect(cleanUp().disabled).toBe(false);
+    clickElem(cleanUp());
+    expect(sideViewPosts()).toEqual([{ command: "sideViewCleanUpWorktrees" }]);
+
+    // The main one alone: greyed out, and asks nothing.
+    hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees: WORKTREES.slice(0, 1) }));
+    expect(cleanUp().disabled).toBe(true);
+    clickElem(cleanUp());
+    expect(sideViewPosts()).toHaveLength(1);
+
+    hear(state());
+    expect(cleanUp().disabled).toBe(false);
+  });
+
   // --- Adding a worktree (#509) --------------------------------------------
 
   it("offers Add Worktree on the Worktrees heading, before Refresh, and asks the host for it", () => {
@@ -1043,6 +1064,7 @@ describe("the desktop side views", () => {
     expect(actions.map((b) => b.dataset.action)).toEqual([
       "addWorktree",
       "pruneWorktrees",
+      "cleanUpWorktrees",
       "refresh"
     ]);
     expect(actions[0].title).toBe("<addWorktree>");

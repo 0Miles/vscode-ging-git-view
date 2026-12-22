@@ -222,7 +222,14 @@ function setUp() {
             listed: () => {},
             remove: async (worktree, listed, signal) =>
               void removed.push({ worktree, main: listed[0].path, signal }),
-            asking: () => false
+            asking: () => false,
+            cleanup: {
+              attach: () => {},
+              detach: () => {},
+              receive: async () => {},
+              tabsChanged: () => {},
+              dispose: () => {}
+            }
           },
       // A standalone worktree Tab's too (ruling 592-1).
       openInNewTab: async (target) => {

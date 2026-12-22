@@ -17,7 +17,6 @@
 import * as nodePath from "node:path";
 
 import { formatGitError } from "@ging/core/backend/utils/gitError";
-import { resolveToKnownRepo } from "@ging/core/backend/utils/repoMatch";
 import { relativeAge } from "@ging/core/extension/branchActivity";
 import type { BranchFacts, BranchFactsResult } from "@ging/core/extension/branchFacts";
 import { showAllRepo } from "@ging/core/extension/branchFilter";
@@ -72,8 +71,9 @@ import type {
 
 import type { SideViewLayoutStore } from "./sideViewLayout";
 import type { WorktreeRefusal } from "./tabWindow";
+import type { WorktreeCleanupPage, WorktreeCleanupTab } from "./worktreeCleanupTab";
 import { type RefusedAs, refusedMessage } from "./worktreeRefused";
-import { cannotRemove, cannotRemoveMessage } from "./worktreeRemovable";
+import { cannotRemove, cannotRemoveMessage, currentListed } from "./worktreeRemovable";
 
 /** The page's toggle fields are core's, and core's the page's. */
 const SAME_FIELDS: [SideViewField, SideViewToggleField] extends [SideViewToggleField, SideViewField]
@@ -181,6 +181,9 @@ export type SideViewsDeps = {
     lock(path: string): Promise<boolean>;
     unlock(path: string): Promise<boolean>;
     prune(): Promise<boolean>;
+    /** The Tab's worktree cleanup dialog (#759), which outlives this page
+     *  when a batch takes the Tab back to its main worktree. */
+    cleanup: Pick<WorktreeCleanupTab, "attach" | "detach" | "receive" | "tabsChanged">;
   } | null;
   /** A standalone worktree Tab's (#516), which has no Worktrees view: the
    *  branch menus' Checkout in New Worktree… adds a worktree all the same,
@@ -369,6 +372,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       unlockWorktree: t("desktop.sideView.unlockWorktree"),
       mainWorktreeNotLocked: t("desktop.worktree.mainNotLocked"),
       pruneWorktrees: t("desktop.sideView.pruneWorktrees"),
+      cleanUpWorktrees: t("desktop.sideView.cleanUpWorktrees"),
       switchToHoldingWorktree: t("desktop.sideView.switchToHoldingWorktree"),
       // The application menu's words: the same command.
       viewReflog: t("desktop.menu.viewReflog"),
@@ -385,15 +389,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     tooltip: [selector, message, ...(date === null ? [] : [deps.formatDate(date)])].join("\n")
   });
 
-  /** The listed worktree that is the Tab's own: its path spelled as git
-   *  lists it, or — spelled otherwise (a link, say) — the same folder. */
-  const currentPath = (listed: readonly WorktreeEntry[]): string | null => {
-    if (listed.some((entry) => entry.path === repo)) return repo;
-    return resolveToKnownRepo(
-      repo,
-      listed.map((entry) => entry.path)
-    );
-  };
+  /** The listed worktree that is the Tab's own. */
+  const currentPath = (listed: readonly WorktreeEntry[]): string | null =>
+    currentListed(listed, repo);
 
   /** Why the worktree listed `at` in `listed` cannot be removed now, said,
    *  or null when it can (#510): by the rule the remover refuses by too
@@ -906,6 +904,14 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     deps.filterStore.set(repo, picked);
   };
 
+  /** This page, as the Tab's worktree cleanup dialog shows itself in it. */
+  const cleanupPage: WorktreeCleanupPage = {
+    repo,
+    post: deps.post,
+    say: (message) => void deps.prompts.showInformation(message),
+    sayError: (message) => void deps.stash.prompts.showError(message)
+  };
+
   /** The remote a request names, as it was listed: the URL its Edit starts
    *  from is the one the view showed. */
   const listed = (name: string): RemoteTarget | null => {
@@ -934,6 +940,8 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
         sendLayout(deps.layout.get());
         send();
         stashWatch.setVisible(true);
+        // A batch the page before this one started goes on here (#759).
+        deps.worktrees?.cleanup.attach(cleanupPage);
         await refresh();
         break;
       case "sideViewRefresh":
@@ -986,6 +994,14 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
         break;
       case "sideViewPruneWorktrees":
         await pruneWorktrees();
+        break;
+      case "sideViewCleanUpWorktrees":
+      case "sideViewWorktreeCleanupStopScan":
+      case "sideViewWorktreeCleanupRun":
+      case "sideViewWorktreeCleanupStop":
+      case "sideViewWorktreeCleanupReveal":
+      case "sideViewWorktreeCleanupClose":
+        await deps.worktrees?.cleanup.receive(message);
         break;
       case "sideViewSwitchToHoldingWorktree":
         await switchToHolding(message.path);
@@ -1056,6 +1072,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     },
     pageLoading: () => {
       listening = false;
+      deps.worktrees?.cleanup.detach(cleanupPage);
       stashWatch.setVisible(false);
       // The new page counts its asks from 1 again.
       filterSeq = 0;
@@ -1069,10 +1086,12 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     },
     tabsChanged: () => {
       if (worktrees !== null) send();
+      deps.worktrees?.cleanup.tabsChanged();
     },
     dispose: () => {
       disposed = true;
       listening = false;
+      deps.worktrees?.cleanup.detach(cleanupPage);
       stashWatch.dispose();
       filterSub.dispose();
       layoutSub.dispose();

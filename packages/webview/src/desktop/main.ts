@@ -9,8 +9,8 @@
  * which shows a file read-only too (#405) with its blame (#409) and a
  * conflicted file in the merge editor (#707), the file history panel
  * (#408), every page's scrollbars (#500), the worktree items of the graph's
- * branch and commit menus (#513), and the menu of the conflict banner's
- * files (#411).
+ * branch and commit menus (#513), the menu of the conflict banner's
+ * files (#411), and the worktree cleanup dialog (#759).
  *
  * Importing it only marks the page; `startDesktopEntry` starts what the page
  * shows. The app calls it, handing in what the webview may not import itself:
@@ -63,6 +63,7 @@ import { startWelcomePage } from "./welcome/welcomePage";
 import { startWindowPage } from "./window/windowPage";
 import type { WorkingTreeShowDiffRequest } from "./workingTree/protocol";
 import { startWorkingTreePanel } from "./workingTree/workingTreePanel";
+import { startWorktreeCleanupDialog } from "./worktreeCleanup/worktreeCleanupDialog";
 
 /** Which entry the page loaded, for the desktop host's E2E to read (#386).
  *  The extension's bundle must never contain it
@@ -216,6 +217,8 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
           servedSideViewUi(),
           servedSideViewOrder()
         );
+        // The worktree cleanup dialog the Worktrees view opens (#759).
+        startWorktreeCleanupDialog(graph, postToHost);
         // A graph page is one with a host instance behind it, and the instance
         // is what asks (#390). The settings page has none, so asks nothing.
         listenForHostPrompts();

@@ -226,6 +226,9 @@ function setUp(
   const addAsked: (string | null)[] = [];
   /** The locks, unlocks and prunes asked (#511), each with its path. */
   const worktreeChanges: string[] = [];
+  /** What the Tab's worktree cleanup dialog was told (#759), and the pages it
+   *  was shown in. */
+  const cleanupHeard: string[] = [];
   const reads = vi.fn(async (_repo: string, _opts?: { hard?: boolean }) =>
     facts(filterStore.get(REPO), checkedOutElsewhere)
   );
@@ -387,6 +390,12 @@ function setUp(
               ...worktrees.filter((w) => !(w.prunable && !w.locked))
             );
             return true;
+          },
+          cleanup: {
+            attach: (page) => void cleanupHeard.push(`attach ${page.repo}`),
+            detach: (page) => void cleanupHeard.push(`detach ${page.repo}`),
+            receive: async ({ command }) => void cleanupHeard.push(command),
+            tabsChanged: () => void cleanupHeard.push("tabsChanged")
           }
         },
     // A standalone worktree Tab's add, opened in a Tab of its own (ruling
@@ -443,6 +452,7 @@ function setUp(
     listings,
     addAsked,
     worktreeChanges,
+    cleanupHeard,
     nextStashList: () => stashClient!.nextStashList(),
     holdNextStashList: () => stashClient!.holdNextStashList()
   };
@@ -1294,6 +1304,25 @@ describe("the desktop Worktrees view's host half", () => {
       await views.receive({ command: "sideViewPruneWorktrees" });
 
       expect(worktreeChanges).toEqual([]);
+    });
+
+    it("hands the worktree cleanup dialog its page, its requests and the Tabs' changes (#759)", async () => {
+      const { views, settled, cleanupHeard } = setUp({}, { worktrees: listed() });
+      await views.receive({ command: "sideViewReady" });
+      const { strings } = await settled();
+      expect(strings.cleanUpWorktrees).toBe("desktop.sideView.cleanUpWorktrees");
+
+      await views.receive({ command: "sideViewCleanUpWorktrees" });
+      await views.receive({ command: "sideViewWorktreeCleanupClose" });
+      views.tabsChanged();
+      views.pageLoading();
+      expect(cleanupHeard).toEqual([
+        `attach ${REPO}`,
+        "sideViewCleanUpWorktrees",
+        "sideViewWorktreeCleanupClose",
+        "tabsChanged",
+        `detach ${REPO}`
+      ]);
     });
 
     it("words Lock, Unlock, Prune and why the main worktree's are greyed out", async () => {

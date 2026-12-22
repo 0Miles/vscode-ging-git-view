@@ -76,6 +76,7 @@ import { createSideViews } from "./sideViews";
 import type { WorktreeRefusal } from "./tabWindow";
 import { answerWorkingTree, workingTreeStrings } from "./workingTree";
 import { createWorkingTreeDiffs } from "./workingTreeDiff";
+import type { WorktreeCleanupTab } from "./worktreeCleanupTab";
 
 type GraphInstanceOptions = {
   /** The worktree it opens on, already checked (`repoToOpen`): its Tab's
@@ -139,6 +140,9 @@ export type TabWorktrees = {
    *  own or another — waits for an answer to one of its prompts (#510,
    *  `tabAskingOn`). */
   asking: (path: string) => boolean;
+  /** Its worktree cleanup dialog (#759): the Tab's, so a batch that switches
+   *  the Tab goes on in the next instance's page. */
+  cleanup: WorktreeCleanupTab;
 };
 
 export type GraphInstance = {
@@ -785,7 +789,8 @@ export function createGraphInstance(
             addAtCommit: (commit) => worktreeCommands.addAtCommit(repo, commit),
             lock: (folder) => worktreeCommands.lock(repo, folder),
             unlock: (folder) => worktreeCommands.unlock(repo, folder),
-            prune: () => worktreeCommands.prune(repo)
+            prune: () => worktreeCommands.prune(repo),
+            cleanup: tabWorktrees.cleanup
           },
     // A standalone worktree Tab adds one from its branch menus all the same,
     // opened in a Tab of its own (ruling 592-1).
