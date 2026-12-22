@@ -22,7 +22,10 @@
  * lets go of each worktree the same way, right before it goes, the rule
  * checked again against git's list as it is then: nothing is asked or said
  * of a row, what came of each is returned. The Tab that asked goes back to
- * the main worktree for the row it shows, which is once. */
+ * the main worktree for the row it shows, which is once. As nothing is
+ * asked of a row, the Tab that asked is refused by like any other while it
+ * waits for an answer; and a Tab the batch closed for a row and opened again
+ * is one the user said yes to letting go of, for a later row. */
 
 import { repoContainingPath } from "@ging/core/backend/utils/repoMatch";
 import type {
@@ -115,6 +118,9 @@ export type WorktreeRemover = {
  *  would lose goes too. */
 export type WorktreeBatchRow = { worktree: string; force: boolean };
 
+/** A Tab closed to let go of a worktree, as it was: to open it again. */
+type ClosedTab = { worktree: string; repository: string; standalone: boolean };
+
 /** Why a worktree was not let go of: what is said of it, and whether the
  *  single removal says it — not of a Tab waiting for an answer, nor of one
  *  the user kept, which said so itself. */
@@ -181,29 +187,37 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
   };
 
   /**
-   * Let go of `at` of `listed` in `tab`, the Tabs `said` on it then:
-   * `tab` goes back to `main` first when `switchBack`; each other Tab on it
-   * closed, put in `closed` to be opened again (`openAgain`). Null once it
-   * is let go of; else why not, nothing let go of.
+   * Let go of `at` of `listed` in `tab`: `tab` goes back to `main` first
+   * when `switchBack`; each other Tab on it closed, put in `closed` to be
+   * opened again (`openAgain`). Null once it is let go of; else why not,
+   * nothing let go of.
    */
   const letGo = async (
     window: TabWindow<V, P, W>,
     tab: RepoTabOf,
     on: ReturnType<typeof worktreeIn>,
-    listed: readonly WorktreeEntry[],
-    at: number,
-    said: readonly RepoTabOf[],
-    switchBack: boolean,
-    closed: { worktree: string; repository: string; standalone: boolean }[],
-    openAgain: () => void
+    how: {
+      listed: readonly WorktreeEntry[];
+      at: number;
+      /** Whether the user said yes to letting go of the Tab `t` on it. */
+      agreed: (t: RepoTabOf) => boolean;
+      /** The Tab whose own question is the one being answered — the single
+       *  removal's — left out of the Tabs that may not wait for an answer;
+       *  null for none, a batch asking nothing. */
+      asker: RepoTabOf | null;
+      switchBack: boolean;
+      closed: ClosedTab[];
+      openAgain: () => void;
+    }
   ): Promise<Kept | null> => {
     const { worktree, onWorktree } = on;
+    const { listed, at, closed, openAgain } = how;
     const main = listed[0].path;
-    /** Why the worktree cannot be let go of as asked: a Tab on it not in
-     *  `said` — opened since — or the rule refuses it by now (`refusal`),
-     *  the Tab that asked left out of the Tabs that may wait for an answer. */
+    /** Why the worktree cannot be let go of as asked: a Tab on it the user
+     *  did not agree to — opened since — or the rule refuses it by now
+     *  (`refusal`). */
     const refused = (): Kept | null => {
-      const unsaid = onWorktree().find((t) => !said.includes(t));
+      const unsaid = onWorktree().find((t) => !how.agreed(t));
       if (unsaid !== undefined) {
         deps.logger.log(
           `worktree.remove: ${unsaid.content.worktree} was opened in a Tab meanwhile, ${worktree} kept`
@@ -213,7 +227,7 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           say: true
         };
       }
-      const why = on.refusal(listed, at, tab);
+      const why = on.refusal(listed, at, how.asker);
       return why === null ? null : on.refused(why);
     };
     const keptBy = (line: string): Kept => {
@@ -226,7 +240,7 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
     await window.settled();
     const first = refused();
     if (first !== null) return first;
-    if (switchBack) {
+    if (how.switchBack) {
       const switched = await window.switchWorktree(tab.id, window.resolve(main));
       if (switched === "elsewhere") return on.refused("mainElsewhere");
       // The main worktree no working tree of the repository to show now:
@@ -271,10 +285,12 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
     return last;
   };
 
-  /** Open the Tabs in `closed` again, behind the others, in their order. */
+  /** Open the Tabs in `closed` again, behind the others, in their order;
+   *  `onOpened` told of each opened. */
   const openAgainIn = (
     window: TabWindow<V, P, W>,
-    closed: { worktree: string; repository: string; standalone: boolean }[]
+    closed: ClosedTab[],
+    onOpened: (tab: RepoTabOf) => void = () => {}
   ) => {
     const again = closed.splice(0);
     if (window.tabs.disposed()) return;
@@ -289,7 +305,7 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
             deps.logger.logError(
               `worktree.remove: ${was.worktree} not opened again: ${opened.unusable}`
             );
-          }
+          } else onOpened(opened);
         },
         (e: unknown) =>
           deps.logger.logError(
@@ -338,7 +354,7 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
         return null;
       }
       /** The Tabs closed to let go of the worktree, as they were. */
-      const closed: { worktree: string; repository: string; standalone: boolean }[] = [];
+      const closed: ClosedTab[] = [];
       const openAgain = () => openAgainIn(window, closed);
       return deps.removal.remove({
         repo: listed[0].path,
@@ -347,7 +363,15 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
         leaving: { switchBack: current, closeTab: said.some((t) => t !== tab) },
         signal,
         release: async () => {
-          const kept = await letGo(window, tab, on, listed, at, said, current, closed, openAgain);
+          const kept = await letGo(window, tab, on, {
+            listed,
+            at,
+            agreed: (t) => said.includes(t),
+            asker: tab,
+            switchBack: current,
+            closed,
+            openAgain
+          });
           if (kept === null) return true;
           if (kept.say) void prompts.showError(kept.why);
           return false;
@@ -373,13 +397,16 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
       }
       if (listed.length === 0) return null;
       const main = listed[0].path;
+      /** The Tabs the batch closed for a row and opened again: ones the
+       *  user said yes to letting go of, as they were before (#758). */
+      const reopened = new Set<RepoTabOf>();
       const items = rows.map((row): WorktreeBatchItem => {
         const on = worktreeIn(window, tab, repoTabs, row.worktree);
         /** The Tabs the user said yes to letting go of it: the ones on it
          *  as the batch starts. */
         const said = on.onWorktree();
-        const closed: { worktree: string; repository: string; standalone: boolean }[] = [];
-        const openAgain = () => openAgainIn(window, closed);
+        const closed: ClosedTab[] = [];
+        const openAgain = () => openAgainIn(window, closed, (again) => reopened.add(again));
         /** Skipped, for `why`. */
         const skip = (why: string) => {
           deps.logger.log(`worktree.remove: ${row.worktree} skipped: ${why}`);
@@ -402,7 +429,17 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
             // The Tab that asked shows it now — none it showed before, once
             // it went back to the main worktree for another row.
             const switchBack = window.tabs.list().includes(tab) && on.current();
-            const kept = await letGo(window, tab, on, now, at, said, switchBack, closed, openAgain);
+            const kept = await letGo(window, tab, on, {
+              listed: now,
+              at,
+              agreed: (t) => said.includes(t) || reopened.has(t),
+              // The Tab that asked too: nothing is asked of a row, so a
+              // question it waits on is one the batch would drop.
+              asker: null,
+              switchBack,
+              closed,
+              openAgain
+            });
             return kept === null ? null : kept.why;
           },
           reopen: openAgain,

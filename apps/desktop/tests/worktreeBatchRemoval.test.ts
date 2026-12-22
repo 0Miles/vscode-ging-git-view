@@ -83,6 +83,8 @@ function setUp() {
   const pages: FakePage[] = [];
   /** What any page was asked or told. */
   const asked: { page: string; kind: string; message: string }[] = [];
+  /** The worktree of each busy Tab the user was asked about letting go. */
+  const leaveAsked: (string | null)[] = [];
   /** Run just before `git worktree remove` runs on a worktree. */
   let beforeGitRemove: (worktree: string) => void = nothing;
 
@@ -96,7 +98,10 @@ function setUp() {
     identify: gitIdentity,
     storedWorktreeUnusable: (entry, repository) => storedWorktreeUnusable(entry, repository, "git"),
     unusable: (worktree, repository) => worktreeUnusableIn(worktree, repository, "git"),
-    confirmLeave: async () => true,
+    confirmLeave: async (tab) => {
+      leaveAsked.push(isRepoTab(tab) ? tab.content.worktree : null);
+      return true;
+    },
     makeView: () => ({ loads: [] }),
     graphPage: (_view, shows) => {
       const page: FakePage = {
@@ -190,6 +195,7 @@ function setUp() {
     remover,
     pages,
     asked,
+    leaveAsked,
     logged,
     shown,
     removeMany,
@@ -362,6 +368,46 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     expect(outcomes).toEqual([{ kind: "removed" }]);
     expect(asked).toEqual([{ page: main, kind: "showError", message: "worktree.remove.busy" }]);
     expect(worktreePaths(main)).toContain(b);
+  });
+
+  it("skips the row the Tab that asked shows while that Tab waits for an answer, asking nothing about leaving it", async () => {
+    const { main, a, window, pages, asked, leaveAsked, shown, removeMany } = setUp();
+    const tab = await window.openRepo(a);
+    pages.at(-1)!.asking = true;
+
+    const outcomes = await removeMany(tab.id, rows(a));
+
+    expect(outcomes).toEqual([{ kind: "skipped", reason: "desktop.worktree.cannotRemove.asking" }]);
+    expect(leaveAsked).toEqual([]);
+    expect(shown()).toEqual([{ shows: a, focused: true, standalone: false }]);
+    expect(fs.existsSync(a)).toBe(true);
+    expect(worktreePaths(main)).toContain(a);
+    expect(asked).toEqual([]);
+  });
+
+  it("removes a worktree nested in one git refused, closing the Tab on it the batch opened again for that one", async () => {
+    const { main, a, b, c, window, asked, shown, removeMany, beforeGitRemove } = setUp();
+    const inner = `${b}/inner`;
+    git(["worktree", "add", inner, "-b", "inner"], main);
+    const tab = await window.openRepo(main);
+    await window.openStandalone(inner, main);
+    window.tabs.focus(tab.id);
+    beforeGitRemove((worktree) => {
+      if (worktree === b) git(["worktree", "lock", b], main);
+    });
+
+    const outcomes = await removeMany(tab.id, rows(a, b, inner));
+    await window.settled();
+
+    expect(outcomes).toEqual([
+      { kind: "removed" },
+      { kind: "failed", reason: expect.stringMatching(`^worktree.remove.failed\\|${b}: .+`) },
+      { kind: "removed" }
+    ]);
+    expect(fs.existsSync(inner)).toBe(false);
+    expect(worktreePaths(main).toSorted()).toEqual([main, b, c].toSorted());
+    expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
+    expect(asked).toEqual([]);
   });
 
   it("starts nothing for a Tab that is not a repository's", async () => {
