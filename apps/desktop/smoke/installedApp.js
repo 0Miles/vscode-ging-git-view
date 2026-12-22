@@ -28,6 +28,7 @@
 const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -186,9 +187,26 @@ function socketPath() {
     : path.join(os.tmpdir(), `ging-smoke-${id}.sock`);
 }
 
+/** `server` listening where `at` says, or its error. */
+function listening(server, ...at) {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(...at, resolve);
+  });
+}
+
+/** `server` closed, its connections ended. */
+function closed(server) {
+  return new Promise((resolve) => server.close(resolve));
+}
+
 /** core's askpass protocol, server side: the helper posts `{ request, host }`
  *  and reads back a JSON string. A username prompt gets USERNAME, a password
- *  prompt PASSWORD, anything else a 500, which the helper takes as no answer. */
+ *  prompt PASSWORD, anything else a 500, which the helper takes as no answer.
+ *
+ *  The HTTP server is on a loopback port, and a `net` server on the handle
+ *  relays to it: this script runs on bun, whose `http` cannot listen on a
+ *  Windows named pipe (ADR-0044). The helper sees the handle alone. */
 async function startAskpassServer() {
   const handle = socketPath();
   const asked = [];
@@ -208,11 +226,29 @@ async function startAskpassServer() {
       res.end(answer === null ? undefined : JSON.stringify(answer));
     });
   });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(handle, resolve);
+  await listening(server, 0, "127.0.0.1");
+  const { port } = server.address();
+  const relay = net.createServer((client) => {
+    const upstream = net.connect(port, "127.0.0.1");
+    client.pipe(upstream).pipe(client);
+    // Either end going away, an error included, takes the other with it.
+    for (const [end, other] of [
+      [client, upstream],
+      [upstream, client]
+    ]) {
+      end.on("error", () => other.destroy());
+      end.on("close", () => other.destroy());
+    }
   });
-  return { handle, asked, close: () => new Promise((resolve) => server.close(resolve)) };
+  await listening(relay, handle);
+  return {
+    handle,
+    asked,
+    close: async () => {
+      await closed(relay);
+      await closed(server);
+    }
+  };
 }
 
 /** A CGI answer of `git http-backend`, split into what HTTP needs. */

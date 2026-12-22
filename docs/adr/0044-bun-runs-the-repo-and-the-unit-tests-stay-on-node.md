@@ -21,6 +21,7 @@ status: accepted
 - **electron-builder 的圖示轉換**:它以 `process.execPath` 執行自己的 icon tool(wasm-vips),在 bun 上卡住不結束。所以 `apps/desktop/build-resources` 放了由 `icon.png` 產生的 `icon.icns` 與 `icon.ico`,electron-builder 先取它們，不再轉換;Linux 直接用 png。`icon.png` 改了要在 Node 上重新產生(`electron-builder.yml` 寫了指令)。
 - **vsce 的 `vscode:prepublish`**:vsce 一律用 npm 執行它，只有 bun 的機器沒有 npm。改為 `apps/vscode` 的 `vsix` 腳本先建置，再執行 `vsce package`。
 - **`fs.copyFileSync`**:bun 在 macOS 上以 clonefile 複製，目的檔保留來源的修改時間。`scripts/webview-harness.js` 改為讀出再寫入，webview E2E 要求每個檔案都是這次執行寫的(#603)。
+- **`http` 不能 listen Windows 的 named pipe**:bun 上得到 ENOENT(`net` 可以)。只影響安裝包 smoke 模擬的 askpass server(`apps/desktop/smoke/installedApp.js`),改為 HTTP server 開在 loopback port,由 `net` server 在 named pipe 上轉送;產品的 askpass server 跑在 Electron / VS Code 的 Node 上，不受影響。
 - **從 clone 安裝(ADR-0043)**:腳本跑在 bun 上,app 裡記下的是 bun 的路徑。
 - **擴充的 bundle**:`debug` 的選用 peer `supports-color` 由 pnpm 解析為 8.1.1、bun 解析為 10.2.2,`out/extension.js` 因此不同。debug 只用它判斷終端機的顏色;沒有固定版本。
 
