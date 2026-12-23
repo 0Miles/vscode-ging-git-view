@@ -128,6 +128,7 @@ import {
   type ScanDirectories,
   searchScanDirectory
 } from "./scanDirectories";
+import { createScanDirWatch, type ScanDirWatch } from "./scanDirWatch";
 import { DESKTOP_SETTINGS_SCHEMA } from "./settings/schema";
 import {
   buildSettingsPageState,
@@ -487,6 +488,9 @@ if (cliArgs !== null) {
   let recent: RecentRepos | null = null;
   /** The folders the user has scanned for repositories (#765). */
   let scanDirectories: ScanDirectories | null = null;
+  /** Rescans them as folders come and go in them, for as long as the app
+   *  runs (#766). */
+  let scanDirWatch: ScanDirWatch | null = null;
   /** The worktrees of both, by when each last changed (#763). */
   let recentChanges: RecentChanges | null = null;
   /** The menu's Open Folder and Open Recent (#394), once the window is there
@@ -978,6 +982,7 @@ if (cliArgs !== null) {
     tabWindow?.tabs.disposeAll();
     recent?.dispose();
     scanDirectories?.dispose();
+    scanDirWatch?.dispose();
     recentChanges?.dispose();
   };
 
@@ -1816,24 +1821,50 @@ if (cliArgs !== null) {
         checkRecentWhileShown();
       }
     });
-    scanDirectories = createScanDirectories({
+    const scans = createScanDirectories({
       store: host.storage.global,
       isReadable: isReadableDirectory,
-      search: (directory) => searchScanDirectory(directory, desktopGitPath()),
-      // The new tab in front works out what is new among them.
+      search: (directory, onRead) => searchScanDirectory(directory, desktopGitPath(), onRead),
+      // The new tab in front works out what is new among them; with none
+      // there, it is had ready for the next one, but for when it changed
+      // (#766).
       onChange: () => {
+        watchScanDirectories();
         refreshWelcomePages();
         checkRecentWhileShown();
-      }
+        recentChanges?.findNew();
+      },
+      onScanned: (directory) => scanDirWatch?.saw(directory, scanOf(directory))
     });
+    scanDirectories = scans;
+    /** Watch the scan directories there are now. */
+    const watchScanDirectories = () =>
+      scanDirWatch?.watch(scans.list().map((directory) => directory.path));
     recentChanges = createRecentChanges({
       recent,
       scanned: scanDirectories,
       identify: (folder) => identifyRepository(folder, desktopGitPath()),
       activity: (worktree) => loadWorktreeActivity(worktree, desktopGitPath()),
       nameOf: (repo) => host.repoSource.getRepos()[repo]?.customName || path.posix.basename(repo),
+      logger,
       onChange: refreshWelcomePages
     });
+    const scanOf = (directory: string) => ({
+      repos: scans.repos(directory),
+      read: scans.foldersRead(directory)
+    });
+    scanDirWatch = createScanDirWatch({
+      scanned: async (directory) => {
+        await scans.scanOnce(directory);
+        return scanOf(directory);
+      },
+      rescan: async (directory) => {
+        await scans.rescan(directory);
+        return scanOf(directory);
+      },
+      logger
+    });
+    watchScanDirectories();
     // The menu's Open Folder and Open Recent: what they open takes the place
     // of an empty new tab in front (#501) — the one in front when the command
     // is clicked, not once its folder is checked: one the user opens

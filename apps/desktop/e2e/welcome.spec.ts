@@ -1,5 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -10,9 +20,12 @@ import { APP_DIR, ELECTRON, launchApp } from "./launch";
 import {
   answerFolderDialog,
   answerMessageBoxes,
+  changesSent,
   clickMenu,
   folderDialogs,
-  messageBoxes
+  messageBoxes,
+  noteChangesSent,
+  shortenWaits
 } from "./mainProcess";
 import {
   firstGraphDrawn,
@@ -382,6 +395,111 @@ test("the repositories in a scan directory are among the recent changes, not in 
   await welcome.locator(".scanRemove").first().click();
   await expect.poll(listed).toEqual([c]);
   await expect(welcome.locator(".scanDirectory")).toHaveCount(1);
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
+});
+
+/** A scan directory of this test's, with a clone of one repository at each of
+ *  `names` in it, added in the new tab in front (#766). The minute between a
+ *  folder's coming or going there and the rescan is two seconds, and the 20
+ *  seconds between looks at the folders in it, on Windows, are four. */
+async function withScanDirectory(...names: string[]) {
+  const origin = fixtureRepo();
+  const code = path.join(scratch, "code");
+  // One the test has made a link already is left as it is.
+  mkdirSync(code, { recursive: true });
+  const cloneTo = (name: string) => {
+    const folder = path.join(code, name);
+    execFileSync("git", ["clone", "--quiet", origin.path, folder], { env });
+    return spelled(folder);
+  };
+  const clones = names.map(cloneTo);
+  const electronApp = await launch();
+  await shortenWaits(electronApp, 60_000, 2000);
+  await shortenWaits(electronApp, 20_000, 4000);
+  const welcome = await focusedNewTabPage(electronApp);
+  await answerFolderDialog(electronApp, code);
+  await welcome.getByRole("button", { name: "Add Scan Directory..." }).click();
+  await expect.poll(() => changedPaths(welcome)).toEqual(clones.toSorted());
+  return { code, cloneTo, clones, electronApp, welcome };
+}
+
+/** The worktrees the recent changes list, by path. */
+const changedPaths = async (welcome: Page) =>
+  (await recentChanges(welcome)).map((row) => row.path).toSorted();
+
+test("a repository cloned into, deleted from or moved in a scan directory is heard of with no one asking, and the watch keeps no one from renaming it (#766)", async () => {
+  const { code, cloneTo, clones, welcome } = await withScanDirectory("a", "group/b");
+  const [a, b] = clones;
+  const listed = () => changedPaths(welcome);
+  const RESCANNED = { timeout: 15_000 };
+
+  const c = cloneTo("c");
+  await expect.poll(listed, RESCANNED).toEqual([a, b, c].toSorted());
+  // In a folder of the scan directory's.
+  const d = cloneTo("group/d");
+  await expect.poll(listed, RESCANNED).toEqual([a, b, c, d].toSorted());
+  rmSync(path.join(code, "c"), { recursive: true });
+  await expect.poll(listed, RESCANNED).toEqual([a, b, d].toSorted());
+
+  // Renamed at the first try, on Windows too: the folder in it, then the
+  // scan directory itself.
+  renameSync(path.join(code, "group"), path.join(code, "moved"));
+  const moved = [b, d].map((folder) => folder.replace("/group/", "/moved/"));
+  await expect.poll(listed, RESCANNED).toEqual([a, ...moved].toSorted());
+  renameSync(code, path.join(scratch, "elsewhere"));
+  await welcome.getByRole("button", { name: "Rescan" }).click();
+  await expect.poll(listed).toEqual([]);
+  await expect(welcome.locator(".scanUnreadable")).toHaveCount(1);
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
+});
+
+test("where a scan directory that is a link leads since is watched once a rescan has followed it (#766)", async () => {
+  test.skip(process.platform === "win32", "making a link there needs rights a user may not have");
+  const [one, other] = [path.join(scratch, "one"), path.join(scratch, "other")];
+  for (const folder of [one, other]) mkdirSync(folder);
+  const link = path.join(scratch, "code");
+  symlinkSync(one, link);
+  const { cloneTo, welcome } = await withScanDirectory("a");
+
+  // No watch is told of this.
+  unlinkSync(link);
+  symlinkSync(other, link);
+  const b = cloneTo("b");
+  await welcome.getByRole("button", { name: "Rescan" }).click();
+  await expect.poll(() => changedPaths(welcome)).toEqual([b]);
+  const c = cloneTo("c");
+  await expect.poll(() => changedPaths(welcome), { timeout: 15_000 }).toEqual([b, c].toSorted());
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
+});
+
+test("what came to and went from a scan directory while no new tab showed is on, and off, the first list the next one is sent (#766)", async () => {
+  const { code, cloneTo, clones, electronApp, welcome } = await withScanDirectory("a", "b");
+  const [a, b] = clones;
+  const window = await windowPage(electronApp);
+  // `b` opened once, so on the recent list; then only `a`'s Tab is there.
+  await welcome.locator(`.changedOpen[data-path="${b}"]`).click();
+  await firstGraphDrawn(await focusedTabPage(electronApp));
+  const between = await closeAllTabs(electronApp, window);
+  await expect.poll(() => changedPaths(between)).toEqual([a, b].toSorted());
+  await between.locator(`.changedOpen[data-path="${a}"]`).click();
+  await firstGraphDrawn(await focusedTabPage(electronApp));
+
+  await noteChangesSent(electronApp);
+  const log = () => readFileSync(path.join(scratch, "userData", "logs", "main.log"), "utf8");
+  const c = cloneTo("c");
+  await expect.poll(log, { timeout: 15_000 }).toMatch(/recent changes: found: \S*\/code\/c$/m);
+  rmSync(path.join(code, "b"), { recursive: true });
+  await expect
+    .poll(log, { timeout: 15_000 })
+    .toMatch(/recent changes: no longer found: \S*\/code\/b$/m);
+  expect(await changesSent(electronApp)).toEqual([]);
+
+  // Two Tabs now. Not what the list comes to: what it is at once.
+  expect(await clickMenu(electronApp, NEW_TAB)).toBe(true);
+  const next = await focusedNewTabPage(electronApp, 2);
+  await expect(next.locator("#welcome .changedOpen").first()).toBeVisible();
+  const [first] = await changesSent(electronApp);
+  expect(first?.toSorted()).toEqual([a, c].toSorted());
   expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
 

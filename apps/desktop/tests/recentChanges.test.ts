@@ -9,7 +9,7 @@ import {
 } from "@ging/core/backend/queries/worktreeActivity";
 import { identifyRepository, loadWorktreeActivity } from "@ging/core/extension/repoWorktrees";
 import { createRecentChanges, openIfListed } from "@ging/desktop/recentChanges";
-import { searchScanDirectory } from "@ging/desktop/scanDirectories";
+import { createScanDirectories, searchScanDirectory } from "@ging/desktop/scanDirectories";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 import type { RecentChangeEntry, RecentRepoEntry } from "@ging/webview/desktop/welcome/protocol";
 
@@ -72,7 +72,7 @@ function setUp(
   const clock = { now: 1_000_000 };
   const changes = createRecentChanges({
     recent: { list: () => repos },
-    scanned: { repos: () => [], pending: () => false },
+    scanned: { list: () => [], repos: () => [], pending: () => false, answers: () => true },
     identify: async (folder) =>
       worktrees[folder] === undefined ? null : identified(worktrees[folder]),
     activity: async (folder) => ({ changedAt: changedAt[folder] ?? null, dirty: false }),
@@ -98,6 +98,18 @@ const hoursAgo = (hours: number) => Date.now() - hours * 3_600_000;
 
 /** Let whatever can go on without anything more do so. */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+/** Move the timers by hand till the test ends; `turns` is `settled` then. */
+function fakeTimers(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+}
+const { setImmediate: soon } = globalThis;
+const turns = async (left = 20): Promise<void> => {
+  if (left === 0) return;
+  await new Promise((resolve) => soon(resolve));
+  await turns(left - 1);
+};
 
 const paths = (list: RecentChangeEntry[] | null) => list?.map((entry) => entry.path);
 
@@ -449,7 +461,7 @@ describe("createRecentChanges", () => {
     more: Partial<Deps> = {}
   ) {
     return setUp(recent, worktrees, changedAt, {
-      scanned: { repos: () => scanned, pending: () => false },
+      scanned: { list: () => [], repos: () => scanned, pending: () => false, answers: () => true },
       ...more
     });
   }
@@ -554,7 +566,12 @@ describe("createRecentChanges", () => {
       { "/code/a": [worktree("/code/a")] },
       {},
       {
-        scanned: { repos: () => scanned, pending: () => scan.pending }
+        scanned: {
+          list: () => [],
+          repos: () => scanned,
+          pending: () => scan.pending,
+          answers: () => true
+        }
       }
     );
     expect(await checked()).toBeNull();
@@ -916,6 +933,517 @@ exit $code
     },
     15_000
   );
+});
+
+describe("findNew (#766)", () => {
+  /** Scan directories, and what the scans of them find, for a test to
+   *  change. Each worktree last changed at the length of its path. */
+  const setUpScans = (
+    worktrees: Record<string, WorktreeEntry[]>,
+    { recent = [], ...more }: Partial<Omit<Deps, "recent">> & { recent?: RecentRepoEntry[] } = {}
+  ) => {
+    const scan = { repos: [] as string[], dirs: ["/r", "/s"], silent: [] as string[] };
+    /** The folders there are no more. */
+    const deleted = new Set<string>();
+    const activity = vi.fn<Deps["activity"]>(async (folder) => ({
+      changedAt: folder.length,
+      dirty: true
+    }));
+    const set = setUp(
+      recent,
+      worktrees,
+      {},
+      {
+        scanned: {
+          list: () => scan.dirs.map((dir) => ({ path: dir, name: dir, unreadable: false })),
+          repos: () => scan.repos,
+          pending: () => false,
+          answers: (dir) => !scan.silent.includes(dir)
+        },
+        isUsable: async (folder) => !deleted.has(folder),
+        activity,
+        ...more
+      }
+    );
+    /** The scans now find `repos`; wait until it is worked out. */
+    const finds = async (...repos: string[]) => {
+      scan.repos = repos;
+      set.changes.findNew();
+      await settled();
+    };
+    const rows = () =>
+      set.changes.list()?.map((one) => [one.path, one.changedAt, one.dirty] as const);
+    return { ...set, scan, deleted, activity, finds, rows };
+  };
+
+  const app = [worktree("/r/app"), worktree("/r/app-fix")];
+
+  it("lists what the scans found while no page showed, without looking at when it changed", async () => {
+    const isUsable = vi.fn<NonNullable<Deps["isUsable"]>>(async () => true);
+    const log = vi.fn<(message: string) => void>();
+    const { changes, finds, activity } = setUpScans(
+      { "/r/app": app },
+      // Not looked at for it: its disk may not answer.
+      { recent: [listed("/net/opened")], isUsable, logger: { log } }
+    );
+    await finds("/r/app");
+
+    // The worktree found; the others once a page shows.
+    expect(changes.list()).toEqual([
+      {
+        path: "/r/app",
+        repo: "/r/app",
+        name: "app",
+        branch: "app",
+        changedAt: null,
+        dirty: null
+      }
+    ]);
+    expect(activity).not.toHaveBeenCalled();
+    expect(isUsable).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledExactlyOnceWith("recent changes: found: /r/app");
+
+    changes.check();
+    await settled();
+    expect(paths(changes.list())).toEqual(["/r/app-fix", "/r/app"]);
+  });
+
+  it("asks nothing and tells nothing with nothing new, and does not take that for a list worked out", async () => {
+    const identify = vi.fn<Deps["identify"]>(async () => identified(app));
+    const { changes, checked, finds, onChange } = setUpScans({}, { identify });
+    await finds();
+    expect(changes.list()).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+
+    await finds("/r/app");
+    await checked();
+    identify.mockClear();
+    onChange.mockClear();
+    await finds("/r/app");
+    expect(identify).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("does not take a check asked for meanwhile for one of its own", async () => {
+    const { changes, scan, rows, onChange } = setUpScans({ "/r/app": app });
+    scan.repos = ["/r/app"];
+    changes.findNew();
+    changes.check();
+    changes.findNew();
+    await settled();
+
+    expect(rows()).toEqual([
+      ["/r/app-fix", 10, true],
+      ["/r/app", 6, true]
+    ]);
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the time, mark and place of a repository listed when a worktree of it is found before it", async () => {
+    const { checked, finds, rows } = setUpScans({
+      "/s/app": [worktree("/s/app"), worktree("/r/a-fix")],
+      "/r/a-fix": [worktree("/s/app"), worktree("/r/a-fix")],
+      "/s/li": [worktree("/s/li")]
+    });
+    await finds("/s/app", "/s/li");
+    await checked();
+    await finds("/r/a-fix", "/s/app", "/s/li");
+    // One the check had listed already.
+    expect(rows()).toEqual([
+      ["/r/a-fix", 8, true],
+      ["/s/app", 6, true],
+      ["/s/li", 5, true]
+    ]);
+  });
+
+  it("leaves only the worktree added since without a time", async () => {
+    const worktrees = { "/r/app": [worktree("/r/app")], "/r/li": [worktree("/r/li")] };
+    const { checked, finds, rows } = setUpScans(worktrees);
+    await finds("/r/app", "/r/li");
+    await checked();
+
+    const both = [worktree("/r/app"), worktree("/r/a-fix")];
+    Object.assign(worktrees, { "/r/app": both, "/r/a-fix": both });
+    await finds("/r/a-fix", "/r/app", "/r/li");
+    expect(rows()).toEqual([
+      ["/r/app", 6, true],
+      ["/r/li", 5, true],
+      ["/r/a-fix", null, null]
+    ]);
+  });
+
+  it.each([
+    { what: "a linked worktree", from: ["/r/app", "/r/app-fix"], to: ["/r/app"], recent: false },
+    { what: "a main worktree", from: ["/r/app", "/r/app-fix"], to: ["/r/app-fix"], recent: false },
+    { what: "a repository opened", from: ["/r/app"], to: [], recent: true }
+  ])("lists $what no more once it is deleted", async ({ from, to, recent }) => {
+    const worktrees = recent ? [worktree("/r/app")] : app;
+    const { checked, finds, onChange, rows, deleted } = setUpScans(
+      { "/r/app": worktrees, "/r/app-fix": worktrees },
+      { recent: recent ? [listed("/r/app")] : [] }
+    );
+    const listedNow = () =>
+      rows()
+        ?.map(([folder]) => folder)
+        .toSorted();
+    await finds(...from);
+    expect(paths(await checked())?.toSorted()).toEqual(from);
+    onChange.mockClear();
+
+    for (const folder of from) if (!to.includes(folder)) deleted.add(folder);
+    await finds(...to);
+    expect(listedNow()).toEqual(to);
+    expect(onChange).toHaveBeenCalled();
+    expect(paths(await checked())).toEqual(to);
+  });
+
+  /** An opened repository with a worktree in it, and another repository, both
+   *  found and worked out. */
+  const withNested = async (more: Parameters<typeof setUpScans>[1] = {}) => {
+    const nested = "/r/app/.worktrees/x";
+    const set = setUpScans(
+      { "/r/app": [worktree("/r/app"), worktree(nested)], "/r/li": [worktree("/r/li")] },
+      { recent: [listed("/r/app")], ...more }
+    );
+    await set.finds("/r/app", "/r/li");
+    await set.checked();
+    const listedNow = () =>
+      set
+        .rows()
+        ?.map(([folder]) => folder)
+        .toSorted();
+    return { ...set, nested, listedNow };
+  };
+
+  it("lists a worktree in a deleted repository no more, and once the repository is back only if it is there too", async () => {
+    const { finds, deleted, nested, listedNow, onChange } = await withNested();
+    expect(listedNow()).toEqual(["/r/app", nested, "/r/li"]);
+
+    for (const folder of ["/r/app", nested]) deleted.add(folder);
+    await finds("/r/li");
+    expect(listedNow()).toEqual(["/r/li"]);
+
+    deleted.delete("/r/app");
+    await finds("/r/app", "/r/li");
+    expect(listedNow()).toEqual(["/r/app", "/r/li"]);
+
+    deleted.add("/r/app");
+    await finds("/r/li");
+    deleted.clear();
+    onChange.mockClear();
+    await finds("/r/app", "/r/li");
+    expect(listedNow()).toEqual(["/r/app", nested, "/r/li"]);
+    // The one, then the other once it was looked at.
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { what: "known before", known: true },
+    { what: "that check is the first to see", known: false }
+  ])(
+    "keeps a repository deleted while a page's check is under way off the list, with a worktree in it $what",
+    async ({ known }) => {
+      let answer!: () => void;
+      const activity = vi.fn<Deps["activity"]>(async () => ({ changedAt: 1, dirty: false }));
+      const worktrees = {
+        "/r/app": [worktree("/r/app")],
+        "/r/li": [worktree("/r/li")]
+      };
+      const { changes, checked, clock, finds, deleted, rows } = setUpScans(worktrees, {
+        recent: [listed("/r/app")],
+        activity
+      });
+      const nested = worktree("/r/app/.worktrees/x");
+      if (known) worktrees["/r/app"].push(nested);
+      await finds("/r/app", "/r/li");
+      await checked();
+      if (!known) worktrees["/r/app"].push(nested);
+
+      activity.mockImplementation((folder) =>
+        folder === "/r/li"
+          ? new Promise((resolve) => (answer = () => resolve({ changedAt: 1, dirty: false })))
+          : Promise.resolve({ changedAt: 1, dirty: false })
+      );
+      clock.now += 60_000;
+      changes.check();
+      await settled();
+      for (const folder of ["/r/app", nested.path]) deleted.add(folder);
+      await finds("/r/li");
+      expect(rows()?.map(([folder]) => folder)).toEqual(["/r/li"]);
+
+      answer();
+      await settled();
+      expect(rows()?.map(([folder]) => folder)).toEqual(["/r/li"]);
+    }
+  );
+
+  it("tells it when a folder found gone is back, though it has nothing to work out", async () => {
+    const { checked, finds, onChange, rows, deleted } = setUpScans(
+      { "/r/app": [worktree("/r/app")] },
+      { recent: [listed("/r/app")] }
+    );
+    await finds("/r/app");
+    await checked();
+    deleted.add("/r/app");
+    await finds();
+    expect(rows()).toEqual([]);
+
+    deleted.clear();
+    onChange.mockClear();
+    await finds("/r/app");
+    expect(rows()?.map(([folder]) => folder)).toEqual(["/r/app"]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  // It is only out of the scans' way: `git init` in the folder it is in, a
+  // scan directory further down taken off, the link the scan came through
+  // deleted.
+  it.each([
+    { what: "in a folder that became a repository", at: "/r/group/app", to: ["/r/group"] },
+    { what: "too deep for the scan directory left", at: "/r/work/x/app", to: ["/r/li"] },
+    { what: "that a scan came to through a link deleted since", at: "/s/link", to: ["/r/li"] }
+  ])("goes on listing an opened repository still there, $what", async ({ at, to }) => {
+    const real = at === "/s/link" ? "/elsewhere/app" : at;
+    const { checked, finds, rows, deleted } = setUpScans(
+      {
+        [at]: [worktree(real)],
+        [real]: [worktree(real)],
+        [to[0]]: [worktree(to[0])]
+      },
+      {
+        recent: [listed(real)],
+        realpath: async (folder) => (folder === at ? real : folder)
+      }
+    );
+    await finds(at);
+    await checked();
+    if (at !== real) deleted.add(at);
+    await finds(...to);
+    expect(rows()).toContainEqual([real, real.length, true]);
+    expect(paths(await checked())).toContain(real);
+  });
+
+  it("goes on listing what is in a scan directory that does not answer, looks at none of it, and drops what was deleted once it does", async () => {
+    const isUsable = vi.fn<NonNullable<Deps["isUsable"]>>(async () => true);
+    const { checked, finds, scan, rows } = setUpScans(
+      { "/r/app": [worktree("/r/app")] },
+      { recent: [listed("/r/app")], isUsable }
+    );
+    await finds("/r/app");
+    await checked();
+    isUsable.mockClear();
+    scan.silent = ["/r"];
+    await finds();
+    expect(isUsable).not.toHaveBeenCalled();
+    expect(rows()?.map(([folder]) => folder)).toEqual(["/r/app"]);
+
+    isUsable.mockResolvedValue(false);
+    scan.silent = [];
+    await finds();
+    expect(rows()).toEqual([]);
+  });
+
+  it("looks at one folder at a time, and at no other while it does not answer", async () => {
+    const repos = ["/r/a", "/r/b", "/r/c"];
+    let answer!: (there: boolean) => void;
+    const isUsable = vi.fn<NonNullable<Deps["isUsable"]>>(async () => true);
+    const { checked, finds, rows } = setUpScans(
+      Object.fromEntries(repos.map((repo) => [repo, [worktree(repo)]])),
+      { recent: repos.map((repo) => listed(repo)), isUsable }
+    );
+    await finds(...repos);
+    await checked();
+    isUsable.mockClear();
+    isUsable
+      .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      .mockResolvedValue(false);
+    await finds("/r/c");
+    await finds();
+    expect(isUsable.mock.calls).toEqual([["/r/a"]]);
+    expect(rows()).toHaveLength(3);
+
+    answer(false);
+    await settled();
+    expect(rows()).toEqual([]);
+  });
+
+  it("goes on listing a repository a scan found again before the look at it said it was gone", async () => {
+    let answer!: (there: boolean) => void;
+    const isUsable = vi.fn<NonNullable<Deps["isUsable"]>>(async () => true);
+    const { checked, finds, rows } = setUpScans(
+      { "/r/app": [worktree("/r/app")], "/r/li": [worktree("/r/li")] },
+      { recent: [listed("/r/app")], isUsable }
+    );
+    await finds("/r/app", "/r/li");
+    await checked();
+    isUsable.mockClear();
+    isUsable.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await finds("/r/li");
+    expect(isUsable.mock.calls).toEqual([["/r/app"]]);
+    await finds("/r/app", "/r/li");
+
+    answer(false);
+    await settled();
+    expect(
+      rows()
+        ?.map(([folder]) => folder)
+        .toSorted()
+    ).toEqual(["/r/app", "/r/li"]);
+  });
+
+  /** The scans of `/r`, which find `found`, and the recent changes, wired as
+   *  the app has them, a new tab's page `shown` or none: with what it is sent. */
+  const asWired = async (found: string[], shown: boolean) => {
+    fakeTimers();
+    const isReadable = vi.fn<(directory: string) => Promise<boolean>>(async () => true);
+    const deleted = new Set<string>();
+    const page: { sent?: string[] } = {};
+    const send = () => (page.sent = paths(changes.list()));
+    const scans = createScanDirectories({
+      store: { get: (_key, initial) => initial, update: async () => {} },
+      isReadable,
+      search: async () => found,
+      onChange: () => {
+        send();
+        if (shown) changes.check();
+        changes.findNew();
+      },
+      onScanned: () => {}
+    });
+    onTestFinished(() => scans.dispose());
+    const { changes } = setUp(
+      [listed("/r/app")],
+      { "/r/app": [worktree("/r/app")], "/r/li": [worktree("/r/li")] },
+      {},
+      {
+        scanned: scans,
+        onChange: () => void send(),
+        isUsable: async (folder) => !deleted.has(folder)
+      }
+    );
+    scans.add(["/r"]);
+    await turns();
+    /** Scan `/r` again, which does not answer for 5 seconds: what has it do
+     *  so. */
+    const slowly = async () => {
+      let answer!: (there: boolean) => void;
+      isReadable.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      void scans.rescan();
+      vi.advanceTimersByTime(5000);
+      await turns();
+      return async (there: boolean) => {
+        answer(there);
+        await turns();
+      };
+    };
+    return { page, deleted, slowly };
+  };
+
+  it("sends every row again once a slow scan directory has answered, as the app wires them", async () => {
+    const { page, slowly } = await asWired(["/r/app", "/r/li"], true);
+    expect(page.sent).toEqual(["/r/app", "/r/li"]);
+
+    const answer = await slowly();
+    // What was opened is not the scan directory's to hide.
+    expect(page.sent).toEqual(["/r/app"]);
+    await answer(true);
+    expect(page.sent).toEqual(["/r/app", "/r/li"]);
+  });
+
+  it("drops what was in a deleted scan directory that is slow to say it is gone, no page showing, as the app wires them", async () => {
+    const { page, deleted, slowly } = await asWired(["/r/app"], false);
+    expect(page.sent).toEqual(["/r/app"]);
+
+    deleted.add("/r/app");
+    const answer = await slowly();
+    expect(page.sent).toEqual(["/r/app"]);
+    await answer(false);
+    expect(page.sent).toEqual([]);
+  });
+
+  it("drops a deleted worktree that a page's look at was slow to find gone", async () => {
+    const worktrees = { "/r/app": app, "/r/app-fix": app };
+    const isUsable = vi.fn<NonNullable<Deps["isUsable"]>>(async () => true);
+    const { changes, checked, clock, finds, scan, rows } = setUpScans(worktrees, { isUsable });
+    await finds("/r/app");
+    await checked();
+    await finds("/r/app", "/r/app-fix");
+
+    // Only the one found since is worked out: `/r/app` still lists it too.
+    clock.now += 1000;
+    let answer!: (there: boolean) => void;
+    isUsable.mockImplementation((folder) =>
+      folder === "/r/app-fix" ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(true)
+    );
+    changes.check();
+    await settled();
+    scan.repos = ["/r/app"];
+    changes.findNew();
+    await settled();
+    expect(rows()?.map(([folder]) => folder)).toContain("/r/app-fix");
+
+    answer(false);
+    await settled();
+    expect(rows()?.map(([folder]) => folder)).toEqual(["/r/app"]);
+    expect(isUsable.mock.calls.filter(([folder]) => folder === "/r/app-fix")).toHaveLength(2);
+  });
+
+  it("lists a repository found through a link once the OS says where it leads, however late, and asks it once", async () => {
+    fakeTimers();
+    let answer!: (real: string) => void;
+    const realpath = vi.fn<NonNullable<Deps["realpath"]>>(
+      () => new Promise((resolve) => (answer = resolve))
+    );
+    const { changes, scan, rows } = setUpScans(
+      { "/s/link": [worktree("/r/app")], "/s/li": [worktree("/s/li")] },
+      { realpath }
+    );
+    scan.repos = ["/s/link"];
+    changes.findNew();
+    await turns();
+    vi.advanceTimersByTime(5000);
+    await turns();
+    // Not known to be none.
+    expect(changes.list()).toBeNull();
+    // Not asked again beside the look that holds a thread.
+    scan.repos = ["/s/link", "/s/li"];
+    changes.findNew();
+    await turns();
+    expect(rows()).toEqual([["/s/li", null, null]]);
+
+    answer("/r/app");
+    await turns();
+    expect(rows()?.map(([folder]) => folder)).toEqual(["/r/app", "/s/li"]);
+    expect(realpath).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes on listing an opened repository when the scan directory it is in is taken off the list", async () => {
+    const { checked, finds, scan, rows } = setUpScans(
+      { "/r/app": [worktree("/r/app")] },
+      { recent: [listed("/r/app")] }
+    );
+    await finds("/r/app");
+    await checked();
+    scan.dirs = ["/s"];
+    await finds();
+    expect(rows()?.map(([folder]) => folder)).toEqual(["/r/app"]);
+  });
+
+  it("tells a repository a scan came to through a link by the path git gives it", async () => {
+    const { checked, finds, rows, deleted } = setUpScans(
+      { "/s/link/app": [worktree("/r/app")], "/r/app": [worktree("/r/app")] },
+      {
+        recent: [listed("/r/app")],
+        realpath: async (folder) => folder.replace("/s/link", "/r")
+      }
+    );
+    await finds("/s/link/app");
+    expect(rows()?.map(([folder]) => folder)).toEqual(["/r/app"]);
+    await checked();
+    deleted.add("/r/app");
+    await finds();
+    expect(rows()).toEqual([]);
+  });
 });
 
 /** A worktree of the list a page was sent. */
