@@ -13,9 +13,12 @@ import {
 import {
   git,
   gitMayFail,
+  hasReftable,
+  makeMergeAutostash,
   makeRepo,
   makeTempDir,
   rebaseWithTodo,
+  type RefFormat,
   rmrf,
   toRepoPath
 } from "@ging/core/tests/helpers";
@@ -25,6 +28,8 @@ import {
 // HEAD off.
 
 const made: string[] = [];
+/** The ways to keep refs that the git here knows. */
+const refFormats: RefFormat[] = hasReftable() ? ["files", "reftable"] : ["files"];
 afterEach(() => {
   for (const dir of made.splice(0)) rmrf(dir);
 });
@@ -55,7 +60,10 @@ async function read(repo: string, linked: string) {
   const gitDirOf = await linkedGitDirs(simpleGit(repo));
   const gitDir = await gitDirOf(linked);
   if (gitDir === null) throw new Error(`no git dir for ${linked}`);
-  return { inProgress: inProgressIn(gitDir), from: await detachedFromIn(gitDir) };
+  return {
+    inProgress: await inProgressIn(simpleGit(repo), gitDir),
+    from: await detachedFromIn(gitDir)
+  };
 }
 
 describe("what a linked worktree has in progress", () => {
@@ -83,6 +91,30 @@ describe("what a linked worktree has in progress", () => {
       inProgress: { operation: "merge", autostash: true },
       from: null
     });
+  });
+
+  describe.each([
+    ["a merge", false],
+    ["a squash merge, which leaves no MERGE_HEAD,", true]
+  ])("%s that set changes aside", (_, squash) => {
+    it.each(refFormats)(
+      "is a merge with an autostash, the refs kept in %s, the folder there or not",
+      async (refFormat) => {
+        const { main, trees, linked } = makeMergeAutostash({ squash, refFormat });
+        made.push(main, trees);
+        const merging = { inProgress: { operation: "merge", autostash: true }, from: null };
+        expect(await read(main, linked)).toEqual(merging);
+        rmrf(linked);
+        expect(await read(main, linked)).toEqual(merging);
+      }
+    );
+  });
+
+  it("is told by the autostash's file when git cannot read the git dir", async () => {
+    const { main, trees, linked } = makeMergeAutostash({ squash: true });
+    made.push(main, trees);
+    fs.writeFileSync(path.join(main, ".git", "worktrees", "linked", "HEAD"), "broken");
+    expect((await read(main, linked)).inProgress).toEqual({ operation: "merge", autostash: true });
   });
 
   it("is a bisect, on the branch it started from; none when that was detached", async () => {

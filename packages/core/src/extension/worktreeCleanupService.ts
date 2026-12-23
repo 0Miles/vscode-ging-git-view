@@ -207,7 +207,8 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
             readChanges(git, row.path),
             gitDirOf(row.path)
           ]);
-          return { ...row, changes, inProgress: gitDir === null ? null : inProgressIn(gitDir) };
+          const inProgress = gitDir === null ? null : await inProgressIn(git, gitDir);
+          return { ...row, changes, inProgress };
         })
       ),
       resolved.defaultBranch === null ? 0 : basisDate(git, resolved.defaultBranch, deps.dateType())

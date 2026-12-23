@@ -351,8 +351,9 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
    *  when its git dir is not found: git, run in the same repository to remove
    *  it, does not find it either, and says so. */
   const hasAutostash = async (repo: string, worktree: string): Promise<boolean> => {
-    const gitDir = await (await linkedGitDirs(deps.gitClientFor(repo)))(worktree);
-    return gitDir !== null && inProgressIn(gitDir)?.autostash === true;
+    const client = deps.gitClientFor(repo);
+    const gitDir = await (await linkedGitDirs(client))(worktree);
+    return gitDir !== null && (await inProgressIn(client, gitDir))?.autostash === true;
   };
 
   /** Whether git lists `worktree` among `repo`'s; null when it cannot say. */

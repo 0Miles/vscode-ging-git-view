@@ -19,6 +19,8 @@ import {
 import {
   fakePorts,
   git,
+  hasReftable,
+  makeMergeAutostash,
   makeRepo,
   makeTempDir,
   type PromptReply,
@@ -81,6 +83,25 @@ function ignore(main: string, pattern: string): void {
 function pauseRebaseWithAutostash(linked: string): void {
   fs.writeFileSync(path.join(linked, "f"), "set aside");
   rebaseWithTodo(linked, "break\n", ["--autostash", "main"]);
+}
+
+/** The merges whose autostash is kept where a rebase's is not (#779): a squash
+ *  one leaves no `MERGE_HEAD`, and a reftable repository no file for it. */
+const MERGE_AUTOSTASHES = [
+  { name: "a squash merge", squash: true, refFormat: "files" as const },
+  ...(hasReftable()
+    ? [
+        { name: "a merge, refs in a reftable", squash: false, refFormat: "reftable" as const },
+        { name: "a squash merge, refs in a reftable", squash: true, refFormat: "reftable" as const }
+      ]
+    : [])
+];
+
+/** `makeMergeAutostash`, removed after the test. */
+function mergeAutostash(options: { squash: boolean; refFormat: "files" | "reftable" }) {
+  const { main, trees, linked } = makeMergeAutostash(options);
+  made.push(main, trees);
+  return { main, linked };
 }
 
 /** The worktree paths git lists for `main`. */
@@ -654,6 +675,20 @@ describe("remove", () => {
       expect(fs.readFileSync(path.join(linked, "f"), "utf8")).toBe("set aside");
     });
 
+    it.each(MERGE_AUTOSTASHES)("asks before losing those of $name", async (merge) => {
+      const { main, linked } = mergeAutostash(merge);
+      const h = harness(main);
+      h.answer("worktree.remove.action", undefined);
+
+      expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+
+      expect(h.questions().map(({ message }) => message)).toEqual([
+        `worktree.remove.confirm|${linked}`,
+        `worktree.remove.autostashPrompt|${linked}`
+      ]);
+      expect(worktreePaths(main)).toEqual([main, linked]);
+    });
+
     it("removes the worktree with them when told to", async () => {
       const { main, linked } = repoWithWorktree();
       pauseRebaseWithAutostash(linked);
@@ -1208,6 +1243,19 @@ describe("removeMany", () => {
       expect(h.events).toEqual(["release linked", "reopen linked"]);
       git(["rebase", "--abort"], linked);
       expect(fs.readFileSync(path.join(linked, "f"), "utf8")).toBe("set aside");
+    });
+
+    it.each(MERGE_AUTOSTASHES)("fails for those of $name too", async (merge) => {
+      const { main, linked } = mergeAutostash(merge);
+      const h = harness(main);
+
+      expect(await run(h, [item(h, main, linked)])).toEqual([
+        {
+          kind: "failed",
+          reason: `worktree.remove.failed|${linked}: worktree.remove.autostashPrompt|${linked}`
+        }
+      ]);
+      expect(fs.existsSync(linked)).toBe(true);
     });
 
     it("removes it when told to lose them, but not changes it was not told of", async () => {

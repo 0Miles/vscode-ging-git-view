@@ -64,21 +64,44 @@ export async function linkedGitDirs(
   };
 }
 
-/** Where git keeps the commit holding the changes `--autostash` set aside,
- *  until the rebase (merge or apply backend) or the merge is over. Nothing
- *  else points to it: it goes with the git dir. */
-const AUTOSTASH = [
+/** Where a rebase (merge or apply backend) keeps the commit holding the
+ *  changes `--autostash` set aside, until it is over. Nothing else points to
+ *  it: it goes with the git dir. A merge keeps it in `MERGE_AUTOSTASH`. */
+const REBASE_AUTOSTASH = [
   path.join("rebase-merge", "autostash"),
-  path.join("rebase-apply", "autostash"),
-  "MERGE_AUTOSTASH"
+  path.join("rebase-apply", "autostash")
 ];
 
-/** The operation in progress in the worktree whose git dir is `gitDir`; null
- *  with none. */
-export function inProgressIn(gitDir: string): WorktreeInProgress | null {
+/** Whether a merge set changes aside in the worktree whose git dir is
+ *  `gitDir`. `MERGE_AUTOSTASH` is a ref, which only git reads whatever the
+ *  repository keeps its refs in: no file has it in a reftable. git prints
+ *  nothing when there is none; when it cannot read that git dir (its `HEAD`
+ *  broken, say), the file is all there is to tell by. */
+async function hasMergeAutostash(git: SimpleGit, gitDir: string): Promise<boolean> {
+  try {
+    const args = ["rev-parse", "--quiet", "--verify", "MERGE_AUTOSTASH"];
+    return (await git.raw([`--git-dir=${gitDir}`, ...args])).trim() !== "";
+  } catch {
+    return fs.existsSync(path.join(gitDir, "MERGE_AUTOSTASH"));
+  }
+}
+
+/** The operation in progress in the worktree whose git dir is `gitDir`, `git`
+ *  bound to any worktree of its repository; null with none. A squash merge
+ *  leaves no marker but the changes it set aside: with those it is a merge,
+ *  until they are put back. */
+export async function inProgressIn(
+  git: SimpleGit,
+  gitDir: string
+): Promise<WorktreeInProgress | null> {
   const has = (marker: string) => fs.existsSync(path.join(gitDir, marker));
-  const operation = operationIn(gitDir) ?? (has("BISECT_LOG") ? "bisect" : null);
-  return operation === null ? null : { operation, autostash: AUTOSTASH.some(has) };
+  const mergeAutostash = await hasMergeAutostash(git, gitDir);
+  const operation =
+    operationIn(gitDir) ??
+    (mergeAutostash ? "merge" : null) ??
+    (has("BISECT_LOG") ? "bisect" : null);
+  if (operation === null) return null;
+  return { operation, autostash: mergeAutostash || REBASE_AUTOSTASH.some(has) };
 }
 
 /** The branch a rebase or a bisect in progress took HEAD off, in the worktree

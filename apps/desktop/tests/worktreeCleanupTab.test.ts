@@ -420,6 +420,25 @@ describe("removing the worktrees ticked", () => {
     await ran;
   });
 
+  it("hands over each row's consent to force, and to lose its autostash, by itself (#779)", async () => {
+    const { tab, open, batches } = setUp(three());
+    await open();
+    const ran = tab.receive({
+      command: "sideViewWorktreeCleanupRun",
+      rows: [
+        { path: wt("a"), force: true, loseAutostash: false },
+        { path: wt("b"), force: false, loseAutostash: true }
+      ],
+      deleteBranches: false
+    });
+    expect(batches[0].rows).toEqual([
+      { worktree: wt("a"), force: true, loseAutostash: false },
+      { worktree: wt("b"), force: false, loseAutostash: true }
+    ]);
+    batches[0].end([{ kind: "removed" }, { kind: "removed" }]);
+    await ran;
+  });
+
   it("goes on in the page that takes the first one's place, the Tab back on its main worktree", async () => {
     const { tab, open, run, pageAt, views, batches } = setUp(three(), { repo: wt("a") });
     await open();

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { type SimpleGit, simpleGit } from "simple-git";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
 import { createBranchFacts, createGitSnapshotReader } from "@ging/core/extension/branchFacts";
 import { loadWorktrees } from "@ging/core/extension/repoWorktrees";
@@ -15,7 +15,15 @@ import {
 import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup";
 import type { WorktreeCleanupCandidate } from "@ging/shared/types";
 
-import { git, makeRepo, makeTempDir, out, rebaseWithTodo, rmrf } from "@ging/core/tests/helpers";
+import {
+  git,
+  makeMergeAutostash,
+  makeRepo,
+  makeTempDir,
+  out,
+  rebaseWithTodo,
+  rmrf
+} from "@ging/core/tests/helpers";
 
 // #757: the worktree cleanup payload, read from real repositories.
 
@@ -507,6 +515,19 @@ describe("a worktree with an operation in progress (#779)", () => {
     const { payload } = await cleanupFor().build(at("done"));
     expect(said(payload.candidates)).toMatchObject({
       rebasing: [{ operation: "rebase", autostash: true }, false]
+    });
+  });
+
+  it("is not ticked for a squash merge that set changes aside, though git marks none", async () => {
+    const { main, trees: folder } = makeMergeAutostash({ squash: true });
+    onTestFinished(() => {
+      rmrf(main);
+      rmrf(folder);
+    });
+    const { payload } = await cleanupFor().build(main);
+    expect(payload.candidates.map((c) => [c.facts.merged, c.changes])).toEqual([[true, "clean"]]);
+    expect(said(payload.candidates)).toEqual({
+      linked: [{ operation: "merge", autostash: true }, false]
     });
   });
 });
