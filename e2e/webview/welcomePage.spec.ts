@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import {
   DESKTOP_SCROLLBAR,
@@ -10,8 +10,8 @@ import {
   scrollbarsOf
 } from "./harness";
 
-// A new tab's page (#501) in a real browser: the Welcome page, filling the
-// new tab's view, whose prompts come up in the host prompt overlay and whose
+// A new tab's page (#501) in a real browser: the Welcome page, two columns
+// filling the new tab's view (#762), whose prompts come up in the host prompt overlay and whose
 // clone stands over it while it runs. The host's half is played here, as in
 // hostPrompt.spec.ts.
 
@@ -35,6 +35,35 @@ const WELCOME = {
   }
 };
 
+/** More than the left column has room for. */
+const MANY_RECENT = Array.from({ length: 60 }, (_, n) => ({
+  path: `/repos/r${n}`,
+  name: `r${n}`,
+  missing: false
+}));
+
+/** A launch that opened nothing, its path too long for any one line. */
+const NOTICE = {
+  title: "Unable to load GING",
+  detail: `Cannot open /nowhere/${"very-deep".repeat(30)}: it is not a Git repository.`
+};
+
+/** The two columns' boxes on the page. */
+async function columns(page: Page) {
+  const [side, main] = await Promise.all([
+    page.locator(".welcomeSide").boundingBox(),
+    page.locator(".welcomeMain").boundingBox()
+  ]);
+  return { side: side!, main: main! };
+}
+
+/** How far the page, or either column, runs past its own width. */
+function sidewaysOverflow(page: Page): Promise<number[]> {
+  return page
+    .locator("html, #welcome, .welcomeSide, .welcomeMain")
+    .evaluateAll((els) => els.map((el) => el.scrollWidth - el.clientWidth));
+}
+
 function welcomeState(welcome: unknown = WELCOME, notice: unknown = null, clone: unknown = null) {
   return { command: "welcomeState", notice, welcome, clone };
 }
@@ -52,21 +81,168 @@ test.afterEach(() => {
 });
 
 test(
-  "a Welcome page longer than the window scrolls on the desktop's thin scrollbar (#500)",
+  "a left column longer than the window scrolls by itself, on the desktop's thin scrollbar (#500)",
   DRAWS_SCROLLBARS,
   async ({ page }) => {
-    const recent = Array.from({ length: 60 }, (_, n) => ({
-      path: `/repos/r${n}`,
-      name: `r${n}`,
-      missing: false
-    }));
-    await hostSays(page, welcomeState({ ...WELCOME, recent }));
-    const welcome = page.locator("#welcome");
-    expect(await welcome.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+    await hostSays(page, welcomeState({ ...WELCOME, recent: MANY_RECENT }));
+    const side = page.locator(".welcomeSide");
+    expect(await side.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
 
-    expect(await scrollbarsOf(welcome)).toEqual({ foot: 0, side: DESKTOP_SCROLLBAR });
+    expect(await scrollbarsOf(side)).toEqual({ foot: 0, side: DESKTOP_SCROLLBAR });
+    // The page behind it does not scroll, nor the main area beside it.
+    expect(await scrollbarsOf(page.locator("#welcome"))).toEqual({ foot: 0, side: 0 });
+    expect(await scrollbarsOf(page.locator(".welcomeMain"))).toEqual({ foot: 0, side: 0 });
   }
 );
+
+test("the Welcome page is two columns from the left edge, filling the width: entries and recent, then the main area", async ({
+  page
+}) => {
+  await hostSays(page, welcomeState());
+  const { width, height } = page.viewportSize()!;
+  const { side, main } = await columns(page);
+  expect(side).toMatchObject({ x: 0, y: 0, height });
+  expect(main).toMatchObject({ x: side.width, y: 0, width: width - side.width, height });
+  expect(main.width).toBeGreaterThan(side.width);
+
+  // The entries one under another, as wide as each other, over the recent list.
+  const entries = await page.locator(".welcomeSide .welcomeAction").evaluateAll((els) =>
+    els.map((el) => {
+      const { left, right, top, bottom } = el.getBoundingClientRect();
+      return { left, right, top, bottom };
+    })
+  );
+  expect(entries).toHaveLength(3);
+  for (const [n, entry] of entries.entries()) {
+    expect(entry).toMatchObject({ left: entries[0].left, right: entries[0].right });
+    if (n > 0) expect(entry.top).toBeGreaterThanOrEqual(entries[n - 1].bottom);
+  }
+  const recent = (await page.locator(".welcomeSide .recent").boundingBox())!;
+  expect(recent.y).toBeGreaterThanOrEqual(entries[2].bottom);
+  // Its place is kept for what comes there later (#760).
+  await expect(page.locator(".welcomeMain")).toBeEmpty();
+
+  // The left column keeps its width in a wider window; the main area grows.
+  await page.setViewportSize({ width: width + 200, height });
+  const wider = await columns(page);
+  expect(wider.side.width).toBe(side.width);
+  expect(wider.main.width).toBe(main.width + 200);
+});
+
+test("why a launch opened nothing is a banner at the head of the main area", async ({ page }) => {
+  await hostSays(page, welcomeState(WELCOME, NOTICE));
+  const banner = page.locator(".welcomeMain > .welcomeNotice");
+  await expect(banner.locator("h2")).toHaveText(NOTICE.title);
+  await expect(banner.locator("p")).toHaveText(NOTICE.detail);
+
+  const { main } = await columns(page);
+  const box = (await banner.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(main.x);
+  expect(box.x + box.width).toBeLessThanOrEqual(main.x + main.width);
+  expect(box.y).toBeLessThan(40);
+  // A path too long for a line wraps in it.
+  expect(await sidewaysOverflow(page)).toEqual([0, 0, 0, 0]);
+});
+
+test("the two columns still stand side by side in a window 600px wide", async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 500 });
+  await hostSays(page, welcomeState({ ...WELCOME, recent: MANY_RECENT }, NOTICE));
+
+  const { side, main } = await columns(page);
+  expect(main).toMatchObject({ x: side.width, y: 0, width: 600 - side.width });
+  expect(await sidewaysOverflow(page)).toEqual([0, 0, 0, 0]);
+});
+
+for (const width of [599, 320]) {
+  test(`in a window ${width}px wide the left column stands over the main area, and nothing scrolls sideways`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width, height: 500 });
+    await hostSays(page, welcomeState({ ...WELCOME, recent: MANY_RECENT }, NOTICE));
+
+    const { side, main } = await columns(page);
+    expect(side).toMatchObject({ x: 0, y: 0, width });
+    expect(main).toMatchObject({ x: 0, y: side.height, width });
+    expect(await sidewaysOverflow(page)).toEqual([0, 0, 0, 0]);
+    // The page scrolls as one, down to the main area.
+    await page.locator(".welcomeNotice").scrollIntoViewIfNeeded();
+    await expect(page.locator(".welcomeNotice")).toBeInViewport();
+  });
+}
+
+test("the left column stays where it is scrolled to when the host sends its state again", async ({
+  page
+}) => {
+  await hostSays(page, welcomeState({ ...WELCOME, recent: MANY_RECENT }));
+  const side = page.locator(".welcomeSide");
+  await side.evaluate((el) => el.scrollTo(0, 400));
+
+  await hostSays(page, welcomeState({ ...WELCOME, recent: MANY_RECENT.slice(1) }));
+
+  await expect(side.locator(".recentRepo")).toHaveCount(59);
+  expect(await side.evaluate((el) => el.scrollTop)).toBe(400);
+});
+
+test("the keyboard goes down the left column, each stop outlined", async ({ page }) => {
+  await hostSays(page, welcomeState({ ...WELCOME, recent: WELCOME.recent.slice(0, 1) }));
+  const side = page.locator(".welcomeSide");
+  const tabTo = async (stop: Locator) => {
+    await page.keyboard.press("Tab");
+    await expect(stop).toBeFocused();
+    await expect(stop).toHaveCSS("outline-style", "solid");
+  };
+  await tabTo(side.getByRole("button", { name: "Open Folder..." }));
+  await tabTo(side.getByRole("button", { name: "Clone Repository..." }));
+  await tabTo(side.getByRole("button", { name: "Initialize Repository..." }));
+  await tabTo(side.locator(".recentOpen"));
+  await tabTo(side.locator(".recentForget"));
+  await page.keyboard.press("Enter");
+  expect((await posted(page)).at(-1)).toEqual({ command: "forgetRecent", path: "/repos/beta" });
+});
+
+test("a recent repository's name is whole while its long path is cut", async ({ page }) => {
+  const recent = ["my-project", "client-portal", "ging-git-view"].map((name) => ({
+    path: `/Users/someone/projects/work/clients/${name}`,
+    name,
+    missing: false
+  }));
+  await hostSays(page, welcomeState({ ...WELCOME, recent }));
+
+  // Measured in fractions of a pixel: a box any narrower than its text is
+  // drawn with an ellipsis, though scrollWidth and clientWidth round alike.
+  const rows = await page.locator(".welcomeSide .recentOpen").evaluateAll((els) =>
+    els.map((el) => {
+      const name = el.querySelector(".recentName")!;
+      const path = el.querySelector(".recentPath")!;
+      const text = el.ownerDocument.createRange();
+      text.selectNodeContents(name);
+      return {
+        name: name.textContent,
+        nameCutBy: Math.max(
+          0,
+          text.getBoundingClientRect().width - name.getBoundingClientRect().width
+        ),
+        pathCut: path.scrollWidth > path.clientWidth
+      };
+    })
+  );
+  expect(rows).toEqual(recent.map(({ name }) => ({ name, nameCutBy: 0, pathCut: true })));
+});
+
+test("a recent repository's long name is cut short, its remove button still in the row", async ({
+  page
+}) => {
+  const long = { path: "/repos/long", name: "long-name-".repeat(12), missing: true };
+  await hostSays(page, welcomeState({ ...WELCOME, recent: [long] }));
+  const side = page.locator(".welcomeSide");
+  expect(await sidewaysOverflow(page)).toEqual([0, 0, 0, 0]);
+  await expect(side.locator(".recentMissing")).toBeVisible();
+  const row = (await side.locator(".recentRepo").boundingBox())!;
+  const missing = (await side.locator(".recentMissing").boundingBox())!;
+  const forget = (await side.locator(".recentForget").boundingBox())!;
+  expect(missing.x + missing.width).toBeLessThanOrEqual(forget.x);
+  expect(forget.x + forget.width).toBeLessThanOrEqual(row.x + row.width);
+});
 
 test("the Welcome page offers its entries and the recent list, and asks the host for each", async ({
   page
@@ -122,7 +298,7 @@ test("the Welcome page fills its view, says why nothing opened, and asks in the 
     welcomeState(WELCOME, { title: "Unable to load GING", detail: "Cannot open /nowhere." })
   );
   const welcome = page.locator("#welcome");
-  await expect(welcome.locator("h2")).toHaveText("Unable to load GING");
+  await expect(welcome.locator(".welcomeNotice > h2")).toHaveText("Unable to load GING");
   expect(await welcome.boundingBox()).toMatchObject({ x: 0, y: 0, ...page.viewportSize() });
 
   await hostSays(page, {

@@ -97,9 +97,9 @@ test("an invalid --repo shows why, and hands the webview nothing", async () => {
   // No Tab opened: the new tab's Welcome page says why (#501).
   const page = await focusedNewTabPage(await launch("--repo", missing));
 
-  // The notice heads the page, over what it offers (#394).
-  await expect(page.locator(".welcomeBody > h2")).toHaveText("Unable to load GING");
-  await expect(page.locator(".welcomeBody > p")).toHaveText(
+  // The notice heads the main area, beside what the page offers (#394, #762).
+  await expect(page.locator(".welcomeNotice > h2")).toHaveText("Unable to load GING");
+  await expect(page.locator(".welcomeNotice > p")).toHaveText(
     `Cannot open ${missing}: it is not a Git repository.`
   );
   await expect(page.locator("#commitTable")).toHaveCount(0);
@@ -115,7 +115,7 @@ test("a folder that is not a repository shows why too", async () => {
   mkdirSync(folder);
   const page = await focusedNewTabPage(await launch("--repo", folder));
 
-  await expect(page.locator(".welcomeBody > p")).toHaveText(
+  await expect(page.locator(".welcomeNotice > p")).toHaveText(
     `Cannot open ${folder}: it is not a Git repository.`
   );
   await expect(page.locator("#commitTable")).toHaveCount(0);

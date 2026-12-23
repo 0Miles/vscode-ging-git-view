@@ -111,8 +111,8 @@ test("a pick of core's fetchRemote is asked in the page, and fetches the remote 
 test("the menu's graph entries are not offered on a page with no graph", async () => {
   const electronApp = await launch("--repo", path.join(scratch, "not-a-repo"));
   const page = await focusedNewTabPage(electronApp);
-  // The notice, over what the new tab's Welcome page offers (#394, #501).
-  await expect(page.locator(".welcomeBody > p")).toContainText("not a Git repository");
+  // The notice, beside what the new tab's Welcome page offers (#394, #501, #762).
+  await expect(page.locator(".welcomeNotice > p")).toContainText("not a Git repository");
 
   expect(await menuEntry(electronApp, FETCH_REMOTE)).toMatchObject({ enabled: false });
 });

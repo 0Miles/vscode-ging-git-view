@@ -59,6 +59,8 @@ const CLONE: ClonePanel = {
 };
 const welcome = () => document.getElementById("welcome")!;
 const panel = () => document.getElementById("clonePanel")!;
+const side = () => welcome().querySelector<HTMLElement>(".welcomeSide")!;
+const main = () => welcome().querySelector<HTMLElement>(".welcomeMain")!;
 const part = (selector: string) => panel().querySelector<HTMLElement>(selector)!;
 
 describe("the desktop entry on a new tab's page", () => {
@@ -70,13 +72,40 @@ describe("the desktop entry on a new tab's page", () => {
     ]);
   });
 
-  it("says why a launch opened nothing, when there is a why, over what it offers", async () => {
+  it("says why a launch opened nothing, when there is a why, at the head of the main area", async () => {
     await load();
     hear({ ...STATE, notice: { title: "Unable to load GING", detail: "Cannot open <x>." } });
 
-    expect(welcome().querySelector("h2")!.textContent).toBe("Unable to load GING");
-    expect(welcome().querySelector("p")!.textContent).toBe("Cannot open <x>.");
-    expect(welcome().querySelectorAll(".welcomeAction")).toHaveLength(3);
+    const notice = main().firstElementChild!;
+    expect(notice.classList.contains("welcomeNotice")).toBe(true);
+    expect(notice.querySelector("h2")!.textContent).toBe("Unable to load GING");
+    expect(notice.querySelector("p")!.textContent).toBe("Cannot open <x>.");
+    expect(side().querySelectorAll(".welcomeAction")).toHaveLength(3);
+
+    hear(STATE);
+    expect(welcome().querySelector(".welcomeNotice")).toBeNull();
+  });
+
+  it("keeps the entries and the recent list in the left column, before a main area left empty for now", async () => {
+    await load();
+    hear(STATE);
+
+    expect(side().querySelectorAll(".welcomeAction")).toHaveLength(3);
+    expect(side().querySelectorAll(".recentRepo")).toHaveLength(2);
+    expect(side().nextElementSibling).toBe(main());
+    expect(main().childElementCount).toBe(0);
+  });
+
+  it("draws a new state into the same two columns, so each keeps where it is scrolled to", async () => {
+    await load();
+    hear(STATE);
+    const columns = [side(), main()];
+
+    hear({ ...STATE, welcome: { ...WELCOME, recent: WELCOME.recent.slice(1) } });
+
+    expect(side().querySelectorAll(".recentRepo")).toHaveLength(1);
+    expect(side()).toBe(columns[0]);
+    expect(main()).toBe(columns[1]);
   });
 
   it("offers Open Folder, Clone Repository, Initialize Repository and the recent list, a folder that is gone marked", async () => {
