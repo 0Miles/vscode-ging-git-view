@@ -13,13 +13,16 @@ status: accepted
 - **清單存在 `HostStorage` 的 global 層，結果只在記憶體。** [scanDirectories.ts](../../apps/desktop/src/scanDirectories.ts) 的 key 是 `desktopScanDirectories`,只存路徑。它不是設定:沒有設定頁的項目，在 Home 頁左欄增刪。每個目錄上次找到什麼只有一份快取，重啟後重掃。
 - **用 core 的 `searchDirectoryForRepos`,深度固定為 2。** 不把已知存放庫交給它略過：最近使用清單最多 20 筆，已知但不在清單上的存放庫要靠掃描列出來。
 - **掃描目錄在另一個存放庫的 working tree 裡時，只列它底下的存放庫。** 例如家目錄本身是放 dotfiles 的存放庫，使用者加入 `~/code`:外層那個不列。掃描目錄自己有 `.git` 時，它就是要列的存放庫。
-- **算活動時間時，不執行存放庫自己的設定所指定的程式。** 清單會對掃描到的每個 worktree 執行 `git log` 與 `git status`,而解壓縮或複製來的資料夾可能帶著別人的 `.git/config`。[worktreeActivity.ts](../../packages/core/src/backend/queries/worktreeActivity.ts) 對最近變更的每個 worktree 都這樣做，開啟過的也一樣:
-  - `core.fsmonitor` 關掉。
-  - `filter.<name>.clean` / `process` 若來自存放庫(local、worktree、被它們 include 的檔案),改成使用者自己的同名設定，沒有就是空的;使用者全域或系統設定的 filter(如 git-lfs)照常執行。
-  - 不看 submodule 裡面(`--ignore-submodules=dirty`),因為每個 submodule 有自己的設定。
-  - 不替 partial clone 補抓缺少的物件(`GIT_ALLOW_PROTOCOL`),補抓會執行 `core.sshCommand`。
+- **對掃描來的存放庫執行 git 時，不執行它帶來的程式，也不抓取。** 掃描、`identifyRepository` 與活動時間都會對從沒開過的存放庫執行 git,而解壓縮或複製來的資料夾可能帶著別人的 `.git`。git 的文件(git(1) 的 SECURITY)明說在這種目錄裡執行 git 不安全，所以不逐一列出有問題的設定，而是由 [untrustedGit.ts](../../packages/core/src/backend/untrustedGit.ts) 把每一類途徑對這些命令一律關掉：
+  - hook:`core.hooksPath` 指向不可能有 hook 的地方，git 2.54 起設定檔也能指定 hook,`core.hooksPath` 管不到：這些命令不抓取、不寫 index,沒有觸發它的時機，2.55 起再用 `hook.<event>.enabled` 關掉。
+  - 抓取:partial clone 缺少的物件不補抓，不論來源是 remote 或 bundle(`GIT_NO_LAZY_FETCH`;不認得它的 git(早於 2.45)由空的 `fetch.bundleURI` 與 `GIT_ALLOW_PROTOCOL` 擋住)。因此也不執行 ssh、proxy、remote helper 與 credential helper。
+  - `core.fsmonitor` 與 pager 關掉。
+  - git 不在存放庫裡啟動，用 `-C` 指過去:Windows 會先在啟動的資料夾找 `git`,存放庫裡的 `git.exe` 會被當成 git。
+  - 只有 `git status` 會用到的兩類由 [worktreeActivity.ts](../../packages/core/src/backend/queries/worktreeActivity.ts) 處理:`filter.<name>.clean` / `process` 若來自存放庫(local、worktree、被它們 include 的檔案),改成使用者自己的同名設定，沒有就是空的，使用者全域或系統設定的 filter(如 git-lfs)照常執行;不看 submodule 裡面(`--ignore-submodules=dirty`),因為每個 submodule 有自己的設定。
 
-  代價是「有未提交的變更」有時和使用者自己跑 `git status` 不同:只有 submodule 裡面有變更時，主存放庫不標記(submodule 停在別的 commit 仍會標記，即使設了 `submodule.<name>.ignore`);只在存放庫裡設定的 filter(如 `git lfs install --local`)不執行，時間戳變了而內容沒變的檔案會被當成已修改。讀不出 filter 設定、filter 名稱含 `=`(`-c` 帶不了)、需要 partial clone 缺少的物件，或 git 早於 2.26(沒有 `config --show-scope`)時不標記，活動時間只看 HEAD。
+  這些只用在掃描與最近變更，開啟存放庫之後的命令不變。新增會對掃描來的存放庫執行的 git 命令時，要經過 `untrusted`,並確認 `GIT_TRACE` 沒有列出子行程([untrustedRepository.test.ts](../../apps/desktop/tests/untrustedRepository.test.ts))。沒有關掉的是 git 直接讀檔:設定檔的 include 或 `objects/info/alternates` 可以指向網路磁碟上的路徑，那不會執行程式。
+
+  代價是「有未提交的變更」有時和使用者自己跑 `git status` 不同，開啟過的存放庫也一樣:只有 submodule 裡面有變更時，主存放庫不標記(submodule 停在別的 commit 仍會標記，即使設了 `submodule.<name>.ignore`);只在存放庫裡設定的 filter(如 `git lfs install --local`)不執行，時間戳變了而內容沒變的檔案會被當成已修改。讀不出 filter 設定、filter 名稱含 `=`(`-c` 帶不了)、需要 partial clone 缺少的物件，或 git 早於 2.26(沒有 `config --show-scope`)時不標記，活動時間只看 HEAD。
 
 - **更新採混合做法：低頻率的淺層監看，加上顯示時掃描。** Home 頁顯示時重掃，30 秒內不重複，和活動時間共用同一個間隔;主區標題列的「重新掃描」不受這個間隔限制。app 執行期間的背景監看([#766](https://github.com/0Miles/vscode-ging-git-view/issues/766),[scanDirWatch.ts](../../apps/desktop/src/scanDirWatch.ts))只看掃描目錄與它的直接子資料夾，不遞迴。三者都經過 `check` / `rescan`,寫同一份快取，所以剛背景掃過的目錄 30 秒內也不因顯示而重掃。
 - **背景監看只問「有沒有資料夾來了或走了」。** 每個資料夾一個非遞迴的 `fs.watch`,掃描找到的存放庫不監看，檔案的事件忽略。第一個事件之後 60 秒重掃那一個掃描目錄，期間的其他事件併入同一次。啟動時與加入目錄時也各掃一次，沒開過 Home 頁也有結果。
