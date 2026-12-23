@@ -1179,11 +1179,6 @@ describe("createScanDirWatch", () => {
     type Where = { at: string; aside: string; scan: () => Promise<void>; disk: Wired["disk"] };
     const goes = ({ at, aside }: Where) => fs.renameSync(at, aside);
     const isBack = ({ at, aside }: Where) => fs.renameSync(aside, at);
-    const unreadableOnce = async ({ at, disk, scan }: Where) => {
-      disk.unreadable.add(at);
-      await scan();
-      disk.unreadable.clear();
-    };
 
     /** What becomes of the scan directory, or of `group` in it, that no watch
      *  is told of, before the last scan. */
@@ -1204,7 +1199,11 @@ describe("createScanDirWatch", () => {
         await where.scan();
         mkdir(where.at);
       },
-      "readable again": unreadableOnce,
+      "readable again": async ({ at, disk, scan }) => {
+        disk.unreadable.add(at);
+        await scan();
+        disk.unreadable.clear();
+      },
       "a repository no more": async ({ at, scan }) => {
         mkdir(at, ".git");
         await scan();
@@ -1230,7 +1229,7 @@ describe("createScanDirWatch", () => {
           { by: "a page's scan, one watch open", own: false, rootOnly: true },
           { by: "its own", own: true, rootOnly: false },
           { by: "its own, one watch open", own: true, rootOnly: true }
-        ].map((how) => ({ what, place, ...how }))
+        ].map((how) => Object.assign(how, { what, place }))
       )
     );
 
