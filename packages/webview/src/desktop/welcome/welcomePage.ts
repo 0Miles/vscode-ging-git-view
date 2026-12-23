@@ -1,11 +1,14 @@
 /* A new tab's page (#501): the Welcome page (GLOSSARY.md), in a view of the
- * new tab's own below the tab strip. It says why a launch opened nothing, if
- * it did not, and offers Open Folder, Clone Repository (#395), Initialize
- * Repository and the recently opened list (#394); each is only asked of the
- * host, which does the rest — a repository opened from here takes the new
- * tab's place. A clone this new tab started is shown over it while it runs,
- * with a way to cancel it, and its questions — the URL, a credential git asks
- * for — come up in the host prompt overlay over that (desktop/main.ts). */
+ * new tab's own below the tab strip. It is the Home page, as the documents
+ * call it from ADR-0046 on; the names here stay `welcome*`. Its left column
+ * offers Open Folder, Clone Repository (#395), Initialize Repository and the
+ * recently opened list (#394); each is only asked of the host, which does the
+ * rest — a repository opened from here takes the new tab's place. The main
+ * area beside it says why a launch opened nothing, if it did not, and is
+ * otherwise empty until the recently changed list comes (#760). A clone this
+ * new tab started is shown over both while it runs, with a way to cancel it,
+ * and its questions — the URL, a credential git asks for — come up in the host
+ * prompt overlay over that (desktop/main.ts). */
 
 import { postToHost } from "@ging/webview/desktop/postToHost";
 import { escapeHtml } from "@ging/webview/utils/html";
@@ -23,16 +26,24 @@ import {
 /** Only the desktop bundle carries these, so they live here rather than in
  *  `media/main.css`, which ships in the extension too (ADR-0031). Nor does
  *  the page keep the document scrollbar `main.css` holds open on `<html>`
- *  for the graph: the Welcome page scrolls in its own box, on the desktop's
- *  thin scrollbar (#500). */
+ *  for the graph: each column scrolls by itself, on the desktop's thin
+ *  scrollbar (#500) — or, in a window too narrow for the two side by side,
+ *  the left one stands over the main area and the page scrolls as one. */
 const STYLES = `
 html { overflow: hidden; }
 body.welcomePage { margin: 0; padding: 0; overflow: hidden; }
-#welcome { position: fixed; inset: 0; overflow: auto; padding: 0 20px; }
-.welcomeBody { max-width: 640px; margin: 48px auto; }
-.welcomeBody > h2, .welcomeBody > p { text-align: center; }
-.welcomeBody > p { margin-bottom: 24px; }
-.welcomeActions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+#welcome { position: fixed; inset: 0; overflow: auto; }
+.welcomeBody { display: flex; height: 100%; }
+.welcomeSide, .welcomeMain { box-sizing: border-box; padding: 16px; overflow: auto; }
+.welcomeSide { flex: 0 0 300px; border-right: 1px solid var(--vscode-panel-border); }
+.welcomeMain { flex: 1 1 0; min-width: 0; }
+.welcomeNotice {
+  padding: 8px 12px; border-left: 3px solid var(--vscode-editorWarning-foreground);
+  background: var(--vscode-inputValidation-warningBackground); overflow-wrap: anywhere;
+}
+.welcomeNotice > h2 { margin: 0 0 4px; font-size: 1.1em; font-weight: 600; }
+.welcomeNotice > p { margin: 0; }
+.welcomeActions { display: flex; flex-direction: column; gap: 8px; }
 .welcomeAction {
   display: flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 2px; cursor: pointer;
   border: 1px solid var(--vscode-button-border); font: inherit;
@@ -43,7 +54,7 @@ body.welcomePage { margin: 0; padding: 0; overflow: hidden; }
   outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px;
 }
 .welcomeAction svg { fill: currentColor; width: 16px; height: 16px; }
-.recent h3 { margin: 32px 0 8px; font-size: 1em; font-weight: 600; }
+.recent h3 { margin: 24px 0 8px; font-size: 1em; font-weight: 600; }
 .recentList { list-style: none; margin: 0; padding: 0; }
 .recentRepo { display: flex; align-items: center; border-radius: 2px; }
 .recentRepo:hover { background: var(--vscode-list-hoverBackground); }
@@ -51,9 +62,10 @@ body.welcomePage { margin: 0; padding: 0; overflow: hidden; }
   display: flex; align-items: baseline; gap: 8px; flex: 1 1 auto; min-width: 0; padding: 4px 6px;
   border: 0; background: transparent; color: var(--vscode-textLink-foreground); font: inherit; text-align: left; cursor: pointer;
 }
-.recentName { flex: 0 0 auto; }
+/* Too long for the row, the path gives up its room before the name does. */
+.recentName { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recentPath {
-  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--vscode-descriptionForeground);
 }
 .recentRepo.missing .recentName { color: var(--vscode-descriptionForeground); text-decoration: line-through; }
@@ -65,6 +77,11 @@ body.welcomePage { margin: 0; padding: 0; overflow: hidden; }
 .recentForget svg { fill: currentColor; width: 12px; height: 12px; }
 .recentForget:hover { background: var(--vscode-toolbar-hoverBackground); }
 .recentEmpty { color: var(--vscode-descriptionForeground); }
+@media (width < 600px) {
+  .welcomeBody { flex-direction: column; height: auto; }
+  .welcomeSide, .welcomeMain { flex: none; overflow: visible; }
+  .welcomeSide { border-right: 0; border-bottom: 1px solid var(--vscode-panel-border); }
+}
 #clonePanel {
   position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 0 20px;
   background: var(--vscode-editor-background);
@@ -102,8 +119,8 @@ function recentHtml(repo: RecentRepoEntry, strings: WelcomeContent["strings"]): 
   }</button><button class="recentForget" type="button" data-path="${path}" title="${escapeHtml(strings.forget)}" aria-label="${escapeHtml(strings.forget)}">${svgIcons.close}</button></li>`;
 }
 
-/** The Welcome page's entries and its recent list. */
-function welcomeHtml({ recent, strings }: WelcomeContent): string {
+/** The left column: the Welcome page's entries and its recent list. */
+function sideHtml({ recent, strings }: WelcomeContent): string {
   const action = (command: string, icon: string, label: string) =>
     `<button class="welcomeAction" type="button" data-welcome="${command}">${icon}<span>${escapeHtml(label)}</span></button>`;
   return `<div class="welcomeActions">${action("openFolder", svgIcons.openFolder, strings.openFolder)}${action("cloneRepo", svgIcons.download, strings.cloneRepo)}${action("initRepo", svgIcons.branch, strings.initRepo)}</div><section class="recent"><h3>${escapeHtml(strings.recent)}</h3>${
@@ -113,14 +130,29 @@ function welcomeHtml({ recent, strings }: WelcomeContent): string {
   }</section>`;
 }
 
-/** Draw `state`: why a launch opened nothing, if it did not, over what the
- *  Welcome page offers. */
-function render(welcome: HTMLElement, state: WelcomeStateMessage): void {
-  const notice =
-    state.notice === null
+/** The Welcome page's two columns. Made once and filled anew for each state:
+ *  each is its own scroller, and drawn anew it would be back at its top after
+ *  every Forget. */
+type WelcomeColumns = { side: HTMLElement; main: HTMLElement };
+
+function createColumns(welcome: HTMLElement): WelcomeColumns {
+  welcome.innerHTML =
+    '<div class="welcomeBody"><div class="welcomeSide"></div><div class="welcomeMain"></div></div>';
+  return {
+    side: welcome.querySelector<HTMLElement>(".welcomeSide")!,
+    main: welcome.querySelector<HTMLElement>(".welcomeMain")!
+  };
+}
+
+/** Draw `state`: what the Welcome page offers in the left column, and why a
+ *  launch opened nothing, if it did not, as a banner at the head of the main
+ *  area. */
+function render({ side, main }: WelcomeColumns, { notice, welcome }: WelcomeStateMessage): void {
+  side.innerHTML = sideHtml(welcome);
+  main.innerHTML =
+    notice === null
       ? ""
-      : `<h2>${escapeHtml(state.notice.title)}</h2><p>${escapeHtml(state.notice.detail)}</p>`;
-  welcome.innerHTML = `<div class="welcomeBody">${notice}${welcomeHtml(state.welcome)}</div>`;
+      : `<div class="welcomeNotice"><h2>${escapeHtml(notice.title)}</h2><p>${escapeHtml(notice.detail)}</p></div>`;
 }
 
 /** The clone panel's parts (#395). Made once and changed in place as the
@@ -209,12 +241,13 @@ export function startWelcomePage(welcome: HTMLElement): void {
     const request = welcomeRequest(event.target);
     if (request !== null) post(request);
   });
+  const columns = createColumns(welcome);
   const clonePanel = createClonePanel();
   welcome.after(clonePanel.root);
   clonePanel.cancel.addEventListener("click", () => post({ command: "cancelClone" }));
   window.addEventListener("message", (event: MessageEvent) => {
     if (!isWelcomeStateMessage(event.data)) return;
-    render(welcome, event.data);
+    render(columns, event.data);
     showClonePanel(clonePanel, welcome, event.data.clone ?? null);
   });
   post({ command: "welcomeReady" });
