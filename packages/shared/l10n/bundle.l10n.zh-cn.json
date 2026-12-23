@@ -873,6 +873,8 @@
   "worktree.remove.autostashDetail": "stash 列表里没有这些更改。仍要移除的话，会放弃进行中的操作，这些更改也会被删除。",
   "worktree.remove.forceAction": "仍要移除",
   "worktree.remove.failed": "无法移除 worktree {0}",
+  "worktree.remove.holdsWorktree": "无法移除 worktree {0}：它的文件夹里有其他 worktree，会一起被删除。请先移除或移走它们：{1}",
+  "worktree.remove.placeUnknown": "无法移除 worktree {0}：磁盘没有及时响应，查不出 {1} 的实际位置，可能会连同其他 worktree 一起删除。请等磁盘恢复响应后再试一次。",
   "worktree.remove.busy": "另一个 worktree 正在移除，等它完成后再试一次。",
   "worktree.remove.unlinkNeedsForce": "无法移除 worktree {0}：GING 删除其中的 symlink 后，Git 要求强制移除，因为这期间其中有其他更改",
   "worktree.remove.notRelinked": "这些链接无法重建：",

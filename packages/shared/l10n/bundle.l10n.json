@@ -873,6 +873,8 @@
   "worktree.remove.autostashDetail": "They are not in the stash list. Removing the worktree anyway abandons the operation and deletes them.",
   "worktree.remove.forceAction": "Remove Anyway",
   "worktree.remove.failed": "Could not remove the worktree {0}",
+  "worktree.remove.holdsWorktree": "Could not remove the worktree {0}: its folder holds other worktrees, which would be deleted with it. Remove or move them first: {1}",
+  "worktree.remove.placeUnknown": "Could not remove the worktree {0}: the disk did not say in time where {1} is, so another worktree could be deleted with it. Try again once the disk answers.",
   "worktree.remove.busy": "Another worktree is being removed. Try again once it is done.",
   "worktree.remove.unlinkNeedsForce": "Could not remove the worktree {0}: once GING took out its symlinks, Git asks for the removal to be forced, as something else in it changed meanwhile",
   "worktree.remove.notRelinked": "These links could not be put back:",

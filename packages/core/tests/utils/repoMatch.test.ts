@@ -7,6 +7,7 @@ import {
   blameLocation,
   createRepoLocator,
   REALPATH_RETRY_MS,
+  realpathInBackground,
   rememberingFailures,
   repoContainingPath,
   reposNotYetKnown,
@@ -14,6 +15,35 @@ import {
 } from "@ging/core/backend/utils/repoMatch";
 
 import { makeTempDir, rmrf, shortPathOf, toRepoPath } from "@ging/core/tests/helpers";
+
+describe("realpathInBackground", () => {
+  it("asks the disk once for a path it has not answered yet, and again once it has", async () => {
+    // A mount that answers nothing keeps a thread of Node's pool per ask: a
+    // few would leave none for any other read (#778).
+    const answers: ((real: string) => void)[] = [];
+    const disk = vi
+      .spyOn(fs.promises, "realpath")
+      .mockImplementation(
+        (() =>
+          new Promise((resolve) => answers.push(resolve))) as unknown as typeof fs.promises.realpath
+      );
+    try {
+      const first = realpathInBackground("/mount/repo");
+      const second = realpathInBackground("/mount/repo");
+      expect(disk).toHaveBeenCalledTimes(1);
+
+      answers[0]("/real/repo");
+      expect(await Promise.all([first, second])).toEqual(["/real/repo", "/real/repo"]);
+
+      const later = realpathInBackground("/mount/repo");
+      expect(disk).toHaveBeenCalledTimes(2);
+      answers[1]("/moved/repo");
+      expect(await later).toBe("/moved/repo");
+    } finally {
+      disk.mockRestore();
+    }
+  });
+});
 
 describe("repoContainingPath", () => {
   it("returns the repo whose root contains the file", () => {
