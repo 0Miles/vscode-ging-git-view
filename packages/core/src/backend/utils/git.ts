@@ -1,11 +1,27 @@
 import { type SimpleGit, simpleGit } from "simple-git";
 
+import { runWithin } from "@ging/core/backend/gitRun";
+import { untrusted } from "@ging/core/backend/untrustedGit";
+
 export async function isGitRepository(repoPath: string, gitPath: string): Promise<boolean> {
   try {
     return await simpleGit({ baseDir: repoPath, binary: gitPath }).checkIsRepo();
   } catch {
     return false;
   }
+}
+
+/** How long `isUntrustedRepository` waits for git: long, since a repository on
+ *  a slow disk is one all the same. */
+const UNTRUSTED_TIMEOUT_MS = 30_000;
+
+/** `isGitRepository`, of a folder a scan came by: git is run so that nothing
+ *  in it is (`untrusted`, #765). */
+export async function isUntrustedRepository(folder: string, gitPath: string): Promise<boolean> {
+  const git = untrusted({ gitPath, repoPath: folder });
+  const args = ["rev-parse", "--is-inside-work-tree"];
+  const result = await runWithin(git, Date.now() + UNTRUSTED_TIMEOUT_MS, args);
+  return result?.kind === "ok" && result.stdout.toString().trim() === "true";
 }
 
 /** The top folder of the working tree `folder` is in, as git spells it

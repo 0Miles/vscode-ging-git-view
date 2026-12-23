@@ -40,7 +40,7 @@ GING 已探索並納入管理的存放庫。來源(VS Code host 專屬)有二:�
 編輯器內的 inline blame 跟著編輯器走,不跟著 current repository 走:檔案一律在包含它的最深 known repository 裡 blame(submodule 與 worktree 裡的檔案因此用它自己的存放庫),不屬於任何 known repository 的檔案就不顯示;圖形在那期間顯示哪一個存放庫都不影響它。
 同一個存放庫的不同路徑拼法(經由 symlink / junction,或 Windows 上的 8.3 短檔名、不同大小寫)算同一個 known repository:先加入的拼法留在集合裡,另一種拼法不再重複加入 —— 每條加入集合的路(內建 git、工作區搜尋、工作區監看)都經過同一個判斷([#521](https://github.com/0Miles/vscode-ging-git-view/issues/521));以另一種拼法開啟的檔案,也比對得到這個存放庫,巢狀的 worktree / clone 只以另一種拼法被知道時也歸到最內層的那一個。
 工作區監看移除存放庫後,內建 git 仍開著、仍在磁碟上的存放庫會立刻加回集合,不等內建 git 再回報。
-**桌面 host**:主要來源是使用者曾開啟、clone 或 init 的資料夾,包括從命令列指名開啟的;此外還有三條路會把 worktree 加入集合:`openRepo` 開啟一個 worktree 時,連同它所屬存放庫的主 worktree 一起加入;`show` 把 Tab 切換到另一個 worktree 時,加入切換過去的那個 worktree;最近使用清單從舊格式遷移時,清單上每個 linked worktree 所屬存放庫的主 worktree 也加入([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。它不掃描子目錄,所以 submodule 要各自明確開啟,不會像 VS Code host 那樣自動列入。**最近使用清單**記的是**存放庫**(主 worktree 的路徑),不記個別的 worktree:從 linked worktree 開啟時，記的是它所屬的存放庫;Tab 顯示過的 worktree 也在集合裡(圖形的狀態存在那裡),但不列在清單上([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。
+**桌面 host**:主要來源是使用者曾開啟、clone 或 init 的資料夾,包括從命令列指名開啟的;此外還有三條路會把 worktree 加入集合:`openRepo` 開啟一個 worktree 時,連同它所屬存放庫的主 worktree 一起加入;`show` 把 Tab 切換到另一個 worktree 時,加入切換過去的那個 worktree;最近使用清單從舊格式遷移時,清單上每個 linked worktree 所屬存放庫的主 worktree 也加入([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。使用者在 **Home 頁** 指定的 **掃描目錄** 不是來源:掃描找到的存放庫只列進 **最近變更清單**,不加入集合,從清單開啟時才加入([#765](https://github.com/0Miles/vscode-ging-git-view/issues/765),ADR-0047)。Submodule 也因此要各自明確開啟,不會像 VS Code host 那樣自動列入。**最近使用清單**記的是**存放庫**(主 worktree 的路徑),不記個別的 worktree:從 linked worktree 開啟時，記的是它所屬的存放庫;Tab 顯示過的 worktree 也在集合裡(圖形的狀態存在那裡),但不列在清單上([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506))。
 _Avoid_: discovered repo, tracked repo
 
 **Worktree**:
@@ -48,16 +48,28 @@ _Avoid_: discovered repo, tracked repo
 _Avoid_: working copy, checkout
 
 **Tab**:
-桌面 host 分頁列上的一格，有自己的 view。開著一個**存放庫**的 Tab 是有自己圖形的工作空間;還沒開存放庫的 Tab 是 **新分頁**。視窗永遠至少有一個 Tab([#501](https://github.com/0Miles/vscode-ging-git-view/issues/501))。以下說的是存放庫 Tab:它有一個**目前的 worktree**,就是它的 current repository:圖形、側檢視、working tree 面板與檔案監看都跟著它;在 Worktrees 側檢視點另一個 worktree,就在同一個 Tab 內切換,不開新 Tab。同一個存放庫(以 common dir 認定,見 **Worktree**)同一時間**至多開在一個**分頁,所以同一個 working tree 同一時間也至多由那個存放庫的一個分頁顯示([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506));資料夾被換成另一個存放庫的之後，原來顯示它的分頁不動，新存放庫的分頁也可以顯示它(ADR-0034 的 #610 補記)。**獨立 worktree 分頁**是另一種 Tab,不算在「同一個存放庫至多一個分頁」之內:從 Worktrees 側檢視的「在新分頁開啟」打開(在獨立 worktree 分頁裡用分支選單的「Checkout in New Worktree…」新增的 worktree,也開在新的獨立 worktree 分頁，裁決 592-1,[#613](https://github.com/0Miles/vscode-ging-git-view/issues/613)),只顯示那一個 worktree,不能切換，沒有 Worktrees 側檢視;分頁列上以 worktree 圖示和資料夾名稱標示，跨工作階段保存為獨立分頁。它顯示的 working tree 不再由存放庫 Tab 顯示：在存放庫 Tab 點它，或從 Open Folder、最近使用清單開啟它，都是聚焦那個獨立分頁([#516](https://github.com/0Miles/vscode-ging-git-view/issues/516))。跨工作階段保存的分頁清單只有存放庫 Tab(含獨立 worktree 分頁),不含新分頁。中文寫作「分頁」—— 與 **Loaded commit window** 所避用的「分頁」(分頁載入)無關。桌面 host 專屬。
+桌面 host 分頁列上的一格，有自己的 view。開著一個**存放庫**的 Tab 是有自己圖形的工作空間;還沒開存放庫的 Tab 是 **新分頁**。視窗永遠至少有一個 Tab([#501](https://github.com/0Miles/vscode-ging-git-view/issues/501))。以下說的是存放庫 Tab:它有一個**目前的 worktree**,就是它的 current repository:圖形、側檢視、working tree 面板與檔案監看都跟著它;在 Worktrees 側檢視點另一個 worktree,就在同一個 Tab 內切換,不開新 Tab。同一個存放庫(以 common dir 認定,見 **Worktree**)同一時間**至多開在一個**分頁,所以同一個 working tree 同一時間也至多由那個存放庫的一個分頁顯示([#506](https://github.com/0Miles/vscode-ging-git-view/issues/506));資料夾被換成另一個存放庫的之後，原來顯示它的分頁不動，新存放庫的分頁也可以顯示它(ADR-0034 的 #610 補記)。**獨立 worktree 分頁**是另一種 Tab,不算在「同一個存放庫至多一個分頁」之內:從 Worktrees 側檢視的「在新分頁開啟」打開(在獨立 worktree 分頁裡用分支選單的「Checkout in New Worktree…」新增的 worktree,也開在新的獨立 worktree 分頁，裁決 592-1,[#613](https://github.com/0Miles/vscode-ging-git-view/issues/613)),只顯示那一個 worktree,不能切換，沒有 Worktrees 側檢視;分頁列上以 worktree 圖示和資料夾名稱標示，跨工作階段保存為獨立分頁。它顯示的 working tree 不再由存放庫 Tab 顯示：在存放庫 Tab 點它，或從 Open Folder、最近使用清單、最近變更清單開啟它，都是聚焦那個獨立分頁([#516](https://github.com/0Miles/vscode-ging-git-view/issues/516))。跨工作階段保存的分頁清單只有存放庫 Tab(含獨立 worktree 分頁),不含新分頁。中文寫作「分頁」—— 與 **Loaded commit window** 所避用的「分頁」(分頁載入)無關。桌面 host 專屬。
 _Avoid_: window, 視窗, panel
 
 **新分頁**:
-還沒開存放庫的 **Tab**,內容是 **Welcome page**。它和存放庫 Tab 一樣在分頁列上可以聚焦、可以關閉，每個新分頁有自己的 view,所以同時開著的兩個新分頁各自獨立。在它裡面以 Open Folder、最近使用清單、Clone 或 Init 開啟一個存放庫:那個存放庫還沒開在別的 Tab,新分頁就原地(同位置、Tab 數不變)變成它的 Tab;已經開在另一個 Tab,就聚焦那個 Tab、關掉這個新分頁。它發起的 clone 屬於它：進度畫在它上面，帳密提示也問在它裡面，切到別的 Tab 時 clone 在背景繼續;關掉它之前先問「取消 clone 並刪除資料夾？」,答應了才取消它的 clone —— 關閉任何忙碌的 Tab 都和切換它一樣先詢問([#589](https://github.com/0Miles/vscode-ging-git-view/issues/589))。啟動時沒有要開的存放庫、關掉最後一個存放庫 Tab、關掉唯一的新分頁之後，視窗都補一個新分頁並聚焦它。存放庫 Tab 聚焦時從選單 Clone 或 Init,在空的新分頁裡進行(沒有就開一個)。新分頁不跨工作階段保存。分頁列上寫作「新分頁」(英文 New Tab、简体「新标签页」)。桌面 host 專屬([#501](https://github.com/0Miles/vscode-ging-git-view/issues/501),ADR-0036)。
+還沒開存放庫的 **Tab**,內容是 **Home 頁**。它和存放庫 Tab 一樣在分頁列上可以聚焦、可以關閉，每個新分頁有自己的 view,所以同時開著的兩個新分頁各自獨立。在它裡面以 Open Folder、最近使用清單、最近變更清單、Clone 或 Init 開啟一個存放庫:那個存放庫還沒開在別的 Tab,新分頁就原地(同位置、Tab 數不變)變成它的 Tab;已經開在另一個 Tab,就聚焦那個 Tab、關掉這個新分頁。它發起的 clone 屬於它：進度畫在它上面，帳密提示也問在它裡面，切到別的 Tab 時 clone 在背景繼續;關掉它之前先問「取消 clone 並刪除資料夾？」,答應了才取消它的 clone —— 關閉任何忙碌的 Tab 都和切換它一樣先詢問([#589](https://github.com/0Miles/vscode-ging-git-view/issues/589))。啟動時沒有要開的存放庫、關掉最後一個存放庫 Tab、關掉唯一的新分頁之後，視窗都補一個新分頁並聚焦它。存放庫 Tab 聚焦時從選單 Clone 或 Init,在空的新分頁裡進行(沒有就開一個)。新分頁不跨工作階段保存。分頁列上寫作「新分頁」(英文 New Tab、简体「新标签页」)。桌面 host 專屬([#501](https://github.com/0Miles/vscode-ging-git-view/issues/501),ADR-0036)。
 _Avoid_: empty tab, blank tab, 空白分頁, Welcome tab
 
-**Welcome page**:
-**新分頁** 的內容，存放庫從這裡開始開啟:Open Folder、Clone、Init 三個入口，最近使用清單，以及啟動時沒開成的說明。它畫在新分頁自己的 view 裡，不在視窗自己的頁面(分頁列)上，也不再被帶到開著的 Tab 前面([#501](https://github.com/0Miles/vscode-ging-git-view/issues/501),取代 #461 的做法)。對應 VS Code host 的 ADR-0011。中文寫作「歡迎頁」。桌面 host 專屬。
-_Avoid_: start page, empty state
+**Home 頁**:
+**新分頁** 的內容，存放庫從這裡開始開啟。置左、兩欄:左欄是 Open Folder、Clone、Init 三個入口、**掃描目錄** 與最近使用清單;主區是啟動時沒開成的說明與 **最近變更清單**(版面見 ADR-0046)。它畫在新分頁自己的 view 裡，不在視窗自己的頁面(分頁列)上，也不再被帶到開著的 Tab 前面([#501](https://github.com/0Miles/vscode-ging-git-view/issues/501),取代 #461 的做法)。原名 Welcome page,只有文件改稱 Home 頁:程式識別名稱仍是 `welcome*`(包括協定、`data-ging-page="welcome"` 與 l10n 的 `desktop.welcome.*`),既有 ADR 與程式註解裡的 Welcome page 就是這一頁(ADR-0046)。UI 字串裡沒有這個名稱，分頁列上寫的是「新分頁」。對應 VS Code host 的 ADR-0011。桌面 host 專屬。
+_Avoid_: Welcome page, 歡迎頁, 首頁, start page, empty state
+
+**最近變更清單**:
+**Home 頁** 主區的清單，標題是「最近變更」(英文 Recent Changes、简体「最近更改」):每列一個 **Worktree**,依 **活動時間** 由新到舊排序，寫出存放庫名稱、分支、路徑、多久以前變更，並標記有未提交變更的。存放庫的來源是最近使用清單與 **掃描目錄**,以 common dir 認出同一個存放庫，同一個 worktree 只列一次;沒開啟過的 linked worktree 也列，bare、prunable 與資料夾不在的不列。點一列就開啟那個 worktree,和從最近使用清單開啟走同一條路。它不是最近使用清單(左欄的「最近使用」):那一份每列一個存放庫，依最後開啟的時間排序。桌面 host 專屬([#763](https://github.com/0Miles/vscode-ging-git-view/issues/763),來源的合併見 ADR-0047)。
+_Avoid_: 最近使用清單, 最近開啟清單(兩者都是左欄那一份), recent worktrees
+
+**活動時間**:
+一個 **Worktree** 最後一次變更的時間，**最近變更清單** 依它排序。它是以下兩者中較晚的一個:HEAD reflog 最後一筆紀錄的時間(沒有紀錄時用 HEAD commit 的時間),與 `git status` 列出的變更檔(含未追蹤)中最新的 mtime。`git status` 逾時或讀不出來時只用前者;兩者都沒有的 worktree 排在最後，不寫時間。commit、checkout、reset、merge、rebase、pull 會改變它，fetch 不會 —— 所以取的是紀錄裡的時間，不是 `logs/HEAD` 這個檔案的 mtime:fetch 觸發的 gc 會重寫那個檔案([#764](https://github.com/0Miles/vscode-ging-git-view/issues/764))。桌面 host 專屬。
+_Avoid_: 最後開啟時間, 最後修改時間, commit 時間
+
+**掃描目錄**:
+使用者在 **Home 頁** 左欄加入的根目錄(如 `~/code`),底下的存放庫與它們的 worktree 列進 **最近變更清單**,不必先開啟過，也不因此成為 **Known repository**。更新採混合做法:低頻率的淺層監看([#766](https://github.com/0Miles/vscode-ging-git-view/issues/766)),加上 Home 頁顯示時掃描;深度、間隔與讀不到時的處理見 ADR-0047。刻意不叫「工作目錄」:那是 git 的 working directory / working tree 的中文說法，會和 **Worktree** 混淆，而掃描目錄本身通常不是存放庫。英文 Scan Directories、简体「扫描目录」。桌面 host 專屬([#765](https://github.com/0Miles/vscode-ging-git-view/issues/765))。
+_Avoid_: 工作目錄, 工作區, workspace, working directory, 監看目錄
 
 **Host prompt**:
 宿主替 core 向使用者問的一個問題:從清單挑一列或幾列(pick、pickMany)、在幾個按鈕之間選一個(choose)、或輸入一行字(input),都經過 `Prompts` port。問的是 core 的命令服務與 askpass,不是圖形。VS Code host 用原生的 quick pick、輸入框與 modal;桌面 host 畫在 webview 的 **host prompt overlay** 裡 —— 疊在圖形的對話框之上,一次一個,先來先問,不取代、也不關閉圖形的對話框([#390](https://github.com/0Miles/vscode-ging-git-view/issues/390),ADR-0031)。
@@ -118,7 +130,7 @@ _Avoid_: dimmed branch, hidden branch
 _Avoid_: deletable branch, disposable branch, stale branch, 可刪除分支, 遺留分支
 
 **Worktree cleanup candidate**:
-被提議移除的 linked **Worktree** —— 它 checkout 的分支(detached 時就是它的 HEAD)merged、redundant、inactive 三個事實至少中一個,且不在豁免名單上([#756](https://github.com/0Miles/vscode-ging-git-view/issues/756))。它與 **Cleanup candidate** 的差別:作用單位是 worktree,不是分支;豁免名單多了主 worktree、locked 的、prunable 的(交給 Prune),其餘是 checkout default branch(或其同名本地分支)的、分支符合「總是顯示」樣式的;分支清理豁免的「被別的 worktree checkout」在這裡不適用 —— 佔著那條分支的正是這個 worktree 自己。它同樣只是**提議**,不宣稱移除安全:三個事實的強度一如分支,而且每一列另外標出 worktree 有沒有未提交的變更(讀不到就是「無法判斷」,不當成乾淨)。預設勾選的只有 merged 或 redundant、而且乾淨的。
+被提議移除的 linked **Worktree** —— 它 checkout 的分支(detached 時就是它的 HEAD)merged、redundant、inactive 三個事實至少中一個,且不在豁免名單上([#756](https://github.com/0Miles/vscode-ging-git-view/issues/756))。它與 **Cleanup candidate** 的差別:作用單位是 worktree,不是分支;豁免名單多了主 worktree、locked 的、prunable 的(交給 Prune),其餘是 checkout default branch(或其同名本地分支)的、分支符合「總是顯示」樣式的;分支清理豁免的「被別的 worktree checkout」在這裡不適用 —— 佔著那條分支的正是這個 worktree 自己。它同樣只是**提議**,不宣稱移除安全:三個事實的強度一如分支,而且每一列另外標出 worktree 有沒有未提交的變更(讀不到就是「無法判斷」,不當成乾淨;指向資料夾的連結不算變更,移除只拆掉連結本身)。rebase 或 bisect 進行中的 worktree 被 git 列為 detached,事實照樣量它的 HEAD,豁免則看被拿走 HEAD 的那條分支;有操作進行中的列會標示出來。預設勾選的只有 merged 或 redundant、乾淨、而且沒有操作進行中的。
 _Avoid_: stale worktree, removable worktree, 可刪除的 worktree, 遺留 worktree
 
 **Branch filter**:

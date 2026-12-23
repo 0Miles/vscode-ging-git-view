@@ -10,7 +10,7 @@ _取代 ADR-0036 中 Welcome page 的版面：啟動時沒開成的說明、三�
 
 ## 決定
 
-- **兩欄、置左、填滿寬度。** [welcomePage.ts](../../packages/webview/src/desktop/welcome/welcomePage.ts) 的左欄(`.welcomeSide`,固定 300px)放「用來開啟的東西」:Open Folder、Clone、Init 縱向排列，下面是最近使用清單。主區(`.welcomeMain`)佔其餘寬度，目前是空的，留給 #760 的最近變更清單。
+- **兩欄、置左、填滿寬度。** [welcomePage.ts](../../packages/webview/src/desktop/welcome/welcomePage.ts) 的左欄(`.welcomeSide`,固定 300px)放「用來開啟的東西」:Open Folder、Clone、Init 縱向排列，下面是最近使用清單。主區(`.welcomeMain`)佔其餘寬度，目前是空的，留給 #760 的最近變更清單。(2026-12-23,#763、#765:主區已放最近變更清單，左欄在入口與最近使用清單之間多了掃描目錄，見 ADR-0047。)
 - **啟動時沒開成的說明是主區頂端的橫幅**(`.welcomeNotice`)。它說的是這一次啟動的結果，不是入口之一。
 - **兩欄各自捲動。** 最近使用清單再長也不會帶走主區。兩欄的元素只建立一次，每次 `welcomeState` 只換裡面的內容：捲動位置在欄上，整頁重畫會讓使用者每 Forget 一筆就回到頂端。
 - **視窗窄於 600px 時，左欄疊到主區上方，整頁一起捲動。** 任何寬度都不出現水平捲軸：最近使用清單的一列放不下時先縮路徑、再縮名稱，橫幅裡的長路徑換行。

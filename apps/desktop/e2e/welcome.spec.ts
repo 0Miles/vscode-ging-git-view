@@ -23,8 +23,9 @@ import {
 } from "./tabPages";
 
 // The Welcome page's Open Folder and Initialize Repository, the menu's, and
-// the recently opened list (#394), the Welcome page a new tab's (#501), and
-// the worktrees that changed last beside it (#763). The
+// the recently opened list (#394), the Welcome page a new tab's (#501), the
+// worktrees that changed last beside it (#763), and the scan directories
+// (#765). The
 // system's folder dialog cannot be clicked, so it is answered in its place
 // through the seam the main process looks it up by (ADR-0032); the rest is
 // read from the pages and the log.
@@ -312,6 +313,76 @@ test("the recent changes list every worktree of what was opened, and a row opens
   expect(logged).toContain(`recent changes: opening ${linked}`);
   expect(logged).toContain(`recent changes: opening ${main}`);
   expect(logged).not.toContain("ERROR:");
+});
+
+test("the repositories in a scan directory are among the recent changes, not in Open Recent until one is opened from there (#765)", async () => {
+  const origin = fixtureRepo();
+  const [code, gone] = [path.join(scratch, "code"), path.join(scratch, "gone")];
+  mkdirSync(path.join(code, "group"), { recursive: true });
+  mkdirSync(gone);
+  const cloneTo = (...to: string[]) => {
+    const folder = path.resolve(code, ...to);
+    execFileSync("git", ["clone", "--quiet", origin.path, folder], { env });
+    return spelled(folder);
+  };
+  const [a, b, c] = [cloneTo("a"), cloneTo("b"), cloneTo("group", "c")];
+  const electronApp = await launch();
+  const window = await windowPage(electronApp);
+  let welcome = await focusedNewTabPage(electronApp);
+  const listed = async () => (await recentChanges(welcome)).map((row) => row.path).toSorted();
+  const openRecentIds = () =>
+    electronApp.evaluate(
+      ({ Menu }, id) =>
+        Menu.getApplicationMenu()
+          ?.getMenuItemById(id)
+          ?.submenu?.items.map((item) => item.id)
+          .filter((one) => one?.startsWith(`${id}:`)),
+      OPEN_RECENT
+    );
+
+  // Added: every repository in it, none of them opened.
+  const add = welcome.getByRole("button", { name: "Add Scan Directory..." });
+  await answerFolderDialog(electronApp, code);
+  await add.click();
+  await expect.poll(listed).toEqual([a, b, c].toSorted());
+  expect(await folderDialogs(electronApp)).toEqual([
+    expect.objectContaining({
+      properties: expect.arrayContaining(["openDirectory", "multiSelections"])
+    })
+  ]);
+  expect(await recentList(welcome)).toEqual([]);
+  expect(await openRecentIds()).toEqual([]);
+
+  // Another, gone since: marked, what it held with it, the first one's still
+  // listed. Gone only once what it held is listed: its own row is there
+  // before it is scanned, and a git still running in it holds the folder on
+  // Windows.
+  const inGone = cloneTo(gone, "e");
+  await answerFolderDialog(electronApp, gone);
+  await add.click();
+  await expect(welcome.locator(".scanDirectory")).toHaveCount(2);
+  await expect.poll(listed).toEqual([a, b, c, inGone].toSorted());
+  rmSync(gone, { recursive: true });
+  const rescan = welcome.getByRole("button", { name: "Rescan" });
+  // Cloned since: there once asked for.
+  const d = cloneTo("d");
+  await rescan.click();
+  await expect.poll(listed).toEqual([a, b, c, d].toSorted());
+  await expect(welcome.locator(".scanUnreadable")).toHaveText(["Cannot be read"]);
+
+  // Opened from there: on the recent list from then on, and still one row.
+  await welcome.locator(`.changedOpen[data-path="${c}"]`).click();
+  await firstGraphDrawn(await focusedTabPage(electronApp));
+  await expect.poll(openRecentIds).toEqual([`${OPEN_RECENT}:${c}`]);
+  welcome = await closeAllTabs(electronApp, window);
+  await expect.poll(listed).toEqual([a, b, c, d].toSorted());
+  expect((await recentList(welcome)).map((row) => row.path)).toEqual([c]);
+
+  // Taken off: only what was opened stays.
+  await welcome.locator(".scanRemove").first().click();
+  await expect.poll(listed).toEqual([c]);
+  await expect(welcome.locator(".scanDirectory")).toHaveCount(1);
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
 
 test("Initialize Repository makes a repository in the folder chosen and opens it", async () => {

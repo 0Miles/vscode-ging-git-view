@@ -26,7 +26,9 @@
  * asked of a row, the Tab that asked is refused by like any other while it
  * waits for an answer. A Tab the batch closed for a row that stayed, and
  * opened again, is on no later row: core skips the ones that row is in
- * (#778). */
+ * (#778). A row's worktree with another commit checked out than when the user
+ * was shown it is skipped while no branch keeps the commit (`headMoved`,
+ * #780). */
 
 import { repoContainingPath } from "@ging/core/backend/utils/repoMatch";
 import type {
@@ -38,6 +40,7 @@ import type {
 } from "@ging/core/extension/worktreeRemoval";
 import type { HostLogger, L10n } from "@ging/core/host/ports";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
+import type { WorktreeCleanupCandidate } from "@ging/shared/types";
 
 import type { Tab } from "./tabs";
 import {
@@ -100,7 +103,8 @@ export type WorktreeRemover = {
    * nothing. `list` reads git's listing of the repository's worktrees, as
    * `remove`'s `listed`: read once to start, and again before each row,
    * which is skipped when the rule the view greys Remove out by refuses it
-   * by then (`cannotRemove`), with why. Resolves to what came of each row,
+   * by then (`cannotRemove`), or its detached HEAD is not the one the user
+   * was shown (`headMoved`), with why. Resolves to what came of each row,
    * in order (core's `removeMany`); "busy" while another removal runs; null
    * when there is no such Tab, or `list` cannot be read to start.
    */
@@ -116,8 +120,18 @@ export type WorktreeRemover = {
 };
 
 /** One row of a batch: a worktree as git lists it, and whether what it
- *  would lose goes too. */
-export type WorktreeBatchRow = { worktree: string; force: boolean };
+ *  would lose goes too (`WorktreeBatchItem`). */
+export type WorktreeBatchRow = Pick<WorktreeBatchItem, "worktree" | "force" | "loseAutostash"> & {
+  /** What it had checked out as the user was shown it: what they said yes to
+   *  removing (#780). */
+  shown: Pick<WorktreeCleanupCandidate, "branch" | "head">;
+};
+
+/** Whether `now` has another commit checked out than `shown`, detached then
+ *  or now: a commit made on a detached HEAD is on no branch, and removing the
+ *  worktree leaves no ref to it. On a branch both times, the branch has it. */
+const headMoved = (shown: WorktreeBatchRow["shown"], now: WorktreeEntry) =>
+  (shown.branch === null || now.branch === null) && now.head !== shown.head;
 
 /** A Tab closed to let go of a worktree, as it was: to open it again. */
 type ClosedTab = { worktree: string; repository: string; standalone: boolean };
@@ -405,26 +419,37 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           deps.logger.log(`worktree.remove: ${row.worktree} skipped: ${why}`);
           return why;
         };
+        /** Git's listing as it is now — locked, say, since it was asked —
+         *  and where the row is in it, -1 when it is not; or why the row is
+         *  skipped. */
+        const look = async (): Promise<{ now: readonly WorktreeEntry[]; at: number } | string> => {
+          let now: readonly WorktreeEntry[];
+          try {
+            now = await list();
+          } catch (e: unknown) {
+            return deps.l10n.t("worktree.remove.failed", row.worktree) + ": " + String(e);
+          }
+          const at = now.findIndex((entry) => entry.path === row.worktree);
+          if (at !== -1 && headMoved(row.shown, now[at])) {
+            return deps.l10n.t("desktop.worktree.cannotRemove.headMoved");
+          }
+          return { now, at };
+        };
         return {
           repo: main,
           worktree: row.worktree,
           force: row.force,
+          loseAutostash: row.loseAutostash,
           release: async () => {
-            // Git's listing as it is now: locked, say, since it was asked.
-            let now: readonly WorktreeEntry[];
-            try {
-              now = await list();
-            } catch (e: unknown) {
-              return skip(deps.l10n.t("worktree.remove.failed", row.worktree) + ": " + String(e));
-            }
-            const at = now.findIndex((entry) => entry.path === row.worktree);
-            if (at === -1) return skip(deps.l10n.t("worktree.remove.failed", row.worktree));
+            const before = await look();
+            if (typeof before === "string") return skip(before);
+            if (before.at === -1) return skip(deps.l10n.t("worktree.remove.failed", row.worktree));
             // The Tab that asked shows it now — none it showed before, once
             // it went back to the main worktree for another row.
             const switchBack = window.tabs.list().includes(tab) && on.current();
             const kept = await letGo(window, tab, on, {
-              listed: now,
-              at,
+              listed: before.now,
+              at: before.at,
               agreed: (t) => said.includes(t),
               // The Tab that asked too: nothing is asked of a row, so a
               // question it waits on is one the batch would drop.
@@ -433,7 +458,14 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
               closed,
               openAgain
             });
-            return kept === null ? null : kept.why;
+            if (kept !== null) return kept.why;
+            // Again: a Tab it closed may have waited for the user, who may
+            // have committed there meanwhile (#780). One they removed goes
+            // on: core reads off the repository that it is gone (ADR-0030).
+            const after = await look();
+            if (typeof after !== "string") return null;
+            openAgain();
+            return skip(after);
           },
           reopen: openAgain,
           refresh: () => {

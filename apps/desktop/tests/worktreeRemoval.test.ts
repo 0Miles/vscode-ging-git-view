@@ -180,7 +180,9 @@ function setUp({ bare = false }: { bare?: boolean } = {}) {
       const client = clients.gitClientFor(repo);
       const raw = client.raw.bind(client) as (args: string[]) => Promise<string>;
       (client as unknown as { raw: (args: string[]) => Promise<string> }).raw = (args) => {
-        if (args[0] === "worktree" && args[1] === "remove") {
+        // Past any `-c <config>` before it.
+        const at = args.indexOf("worktree");
+        if (at !== -1 && args[at + 1] === "remove") {
           watchedWhenGitRan.push(pages.some((page) => inLinked(page.shows) && page.watching));
         }
         return raw(args);

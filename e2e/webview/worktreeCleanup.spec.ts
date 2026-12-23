@@ -51,7 +51,8 @@ const row = (n: number, extra: Record<string, unknown> = {}) => ({
     branch: `topic/${n}`,
     head: "0123456789abcdef0123456789abcdef01234567",
     facts: { merged: true, redundant: false, inactive: false },
-    changes: "clean"
+    changes: "clean",
+    inProgress: null
   },
   facts: ["Merged"],
   marks: [],

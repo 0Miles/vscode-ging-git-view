@@ -8,6 +8,11 @@ import { GitAbortedError } from "./utils/gitError";
 export type GitRunOptions = {
   gitPath: string;
   repoPath: string;
+  /** The folder git is started in, where that is not to be `repoPath`:
+   *  `globalArgs` then say where the repository is (`untrusted`). */
+  startedIn?: string;
+  /** Options of git itself, before the command's. */
+  globalArgs?: readonly string[];
   /** Epoch ms by which the run must be done; one budget can be shared by all
    *  the runs of a lookup. Each caller says what it defaults to. */
   deadline?: number;
@@ -30,8 +35,8 @@ export function runWithin(
   if (remaining <= 0) return null;
   return spawnGit({
     gitPath: git.gitPath,
-    cwd: git.repoPath,
-    args,
+    cwd: git.startedIn ?? git.repoPath,
+    args: [...(git.globalArgs ?? []), ...args],
     stdin,
     timeoutMs: remaining,
     onCommand: git.onCommand,

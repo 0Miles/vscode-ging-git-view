@@ -12,9 +12,12 @@ import type { WorktreeCleanupCandidate } from "@ging/shared/types";
  * Inactive is never enough, for the reason it is not for a branch (ADR-0015):
  * it says nothing about whether removing would lose work. A dirty worktree is
  * listed but left for the user to check, and so is one whose changes could
- * not be read: not knowing is not clean.
+ * not be read: not knowing is not clean. So is one with an operation in
+ * progress, which a removal abandons: paused, a rebase reads as merged and
+ * clean, its HEAD on the default branch and the changes in its autostash
+ * (#779).
  */
 export function isWorktreePreChecked(candidate: WorktreeCleanupCandidate): boolean {
   const onMainline = candidate.facts.merged || candidate.facts.redundant;
-  return onMainline && candidate.changes === "clean";
+  return onMainline && candidate.changes === "clean" && candidate.inProgress === null;
 }

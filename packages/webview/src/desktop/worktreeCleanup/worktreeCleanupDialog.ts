@@ -81,8 +81,6 @@ function nameOf({ label, at, path }: { label: string; at: string; path: string }
   return block;
 }
 
-const loses = (row: WorktreeCleanupRow): boolean => row.loss !== null;
-
 const line = (className: string, text: string) => el("div", className, text);
 
 /** Listen for the host's word on what the dialog shows, in the graph page that
@@ -172,8 +170,8 @@ export function startWorktreeCleanupDialog(
     /** The rows whose tick no longer follows what is found out about them: the
      *  user set it, or the row could not be removed and was unticked for it. */
     const settled = new Set<string>();
-    /** The rows drawn last that said something is lost. */
-    let losing = new Set<string>();
+    /** What each row drawn last said is lost. */
+    let losing = new Map<string, string | null>();
     /** The rows that can be ticked now. */
     let open: WorktreeCleanupRow[] = [];
     let drawn = "";
@@ -202,7 +200,11 @@ export function startWorktreeCleanupDialog(
       "remove",
       strings.remove,
       () => {
-        const rows = ticked().map((row) => ({ path: row.path, force: loses(row) }));
+        const rows = ticked().map(({ path, candidate }) => ({
+          path,
+          force: candidate.changes === "dirty",
+          loseAutostash: candidate.inProgress?.autostash === true
+        }));
         if (rows.length === 0) return;
         // Once: the host's next word is the batch's.
         remove.disabled = true;
@@ -276,13 +278,15 @@ export function startWorktreeCleanupDialog(
       if (rows === drawn) return;
       drawn = rows;
       for (const row of view.rows) {
-        // A row that says only now that something is lost was not ticked for
-        // that; one that cannot be removed now is unticked, not just drawn so.
-        // Once either is over, it must not tick itself behind the user.
+        // A row that says only now that something is lost, or says another
+        // loss than before, was not ticked for that; one that cannot be
+        // removed now is unticked, not just drawn so. Once either is over, it
+        // must not tick itself behind the user.
         if (row.refused !== null) settled.add(row.path);
-        if (row.refused !== null || (loses(row) && !losing.has(row.path))) checked.delete(row.path);
+        const lossIsNew = row.loss !== null && row.loss !== losing.get(row.path);
+        if (row.refused !== null || lossIsNew) checked.delete(row.path);
       }
-      losing = new Set(view.rows.filter(loses).map((row) => row.path));
+      losing = new Map(view.rows.map((row) => [row.path, row.loss]));
       open = view.rows.filter((row) => row.refused === null);
       // The deep check finds rows listed already, as idle, squash merged: one
       // the user has not touched is ticked by what is known of it now.

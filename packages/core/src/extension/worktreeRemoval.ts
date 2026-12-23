@@ -17,8 +17,12 @@
  * delete that one with it, whatever is not committed there included (#778).
  * Nor is it while the disk does not say in time where one of them is.
  *
+ * Changes an operation in progress set aside (`--autostash`) go with the
+ * worktree too, and git neither lists nor refuses over them: they are looked
+ * for here, and lost only once the user said so (#779).
+ *
  * A batch (`removeMany`, #758) takes the rows the user asked for at once,
- * each told whether what it would lose goes too: one at a time, each
+ * each told what of what it would lose goes too: one at a time, each
  * scanned, let go of and judged as above, nothing asked or said — what came
  * of each row is returned, for the caller to say at once. A row inside
  * another goes before it.
@@ -30,6 +34,7 @@ import * as path from "node:path";
 import type { SimpleGit } from "simple-git";
 
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
+import { inProgressIn, linkedGitDirs } from "@ging/core/backend/queries/worktreeInProgress";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
 import { getPathFromStr } from "@ging/core/backend/utils/path";
 import {
@@ -260,6 +265,10 @@ export type WorktreeBatchItem = Pick<
    *  goes too (`--force`): the user ticked it so. Not: the row fails if git
    *  refuses it for them, nothing asked. */
   force: boolean;
+  /** The changes its rebase or merge set aside (`--autostash`) go too: the
+   *  user ticked it told so, which `force` does not say (#779). Not: the row
+   *  fails if there are any, nothing asked. */
+  loseAutostash: boolean;
   /** Let go of the worktree, right before it is removed (as
    *  `WorktreeRemovalRequest.release`): null once it is; else why it cannot
    *  be now, which skips the row, nothing removed. */
@@ -280,27 +289,121 @@ export type WorktreeBatchOutcome =
 /** The worktree being removed, as git runs and its result is judged. */
 type RemovalTarget = Pick<WorktreeRemovalRequest, "repo" | "worktree" | "reopen" | "refresh">;
 
+/** What a removal loses, each asked for by itself: changes not committed and
+ *  files git does not track, or what an operation in progress set aside. */
+type Loss = "changes" | "autostash";
+
+/** The question each loss is asked in, which also says why a batch's row not
+ *  told to lose it stays. */
+const LOSS_PROMPT: Record<Loss, { prompt: string; detail: string }> = {
+  changes: { prompt: "worktree.remove.forcePrompt", detail: "worktree.remove.forceDetail" },
+  autostash: {
+    prompt: "worktree.remove.autostashPrompt",
+    detail: "worktree.remove.autostashDetail"
+  }
+};
+
 /** What git's run came to, read off the repository and the disk, and what to
  *  say of it. */
 type Judged = Extract<WorktreeBatchOutcome, { kind: "removed" | "folderLeft" | "failed" }>;
 
 export type WorktreeRemoval = ReturnType<typeof createWorktreeRemoval>;
 
+/** Untracked files are listed whatever the user's own
+ *  `status.showUntrackedFiles` says (#782): under `no`, git neither names them
+ *  nor refuses to delete them. Given as config, not as an option of `status`:
+ *  `git worktree remove` takes none, and hands it on to the `git status` it
+ *  checks with. */
+const SHOW_UNTRACKED = ["-c", "status.showUntrackedFiles=normal"];
+
 /** `file`, under `root`, as git spells it from there. */
 const toGitPath = (root: string, file: string) => path.relative(root, file).replace(/\\/g, "/");
 
-/** Each path `git status --porcelain -z` lists: a renamed or copied entry's
- *  both. */
-function changedPaths(out: string): string[] {
+/** An entry `git status --porcelain -z` lists: its two status letters, and its
+ *  path — a renamed or copied one's both. */
+type ChangedEntry = { status: string; paths: string[] };
+
+/** Each entry `git status --porcelain -z` lists. */
+export function changedEntries(out: string): ChangedEntry[] {
   const fields = out.split("\0");
-  const paths: string[] = [];
+  const entries: ChangedEntry[] = [];
   for (let i = 0; i < fields.length; i++) {
     const entry = fields[i];
     if (entry.length < 4) continue;
-    paths.push(entry.slice(3));
+    const paths = [entry.slice(3)];
     if (entry[0] === "R" || entry[0] === "C") paths.push(fields[++i] ?? "");
+    entries.push({ status: entry.slice(0, 2), paths });
   }
-  return paths;
+  return entries;
+}
+
+/** `changed`, a path git lists, as the link it may be: Git for Windows lists an
+ *  untracked junction as the folder it reaches, `?? shared/`, with the slash a
+ *  folder takes. */
+const asLinkPath = (changed: string) => (changed.endsWith("/") ? changed.slice(0, -1) : changed);
+
+/** `gitPath` in the one spelling a name has here: macOS takes composed and
+ *  decomposed letters for the same name, and git spells it composed whichever
+ *  the disk keeps. Elsewhere they are two names. */
+const sameName = (gitPath: string) =>
+  process.platform === "darwin" ? gitPath.normalize("NFC") : gitPath;
+
+/** How long links are looked through for `onlyLinksToFolders`, in all. */
+const LOOK_MS = 2_000;
+
+/** What each look through a link under way will come to, by where it goes. One
+ *  that never returns holds a thread every other file read needs, so asking
+ *  again waits for it instead of taking another. */
+const looking = new Map<string, Promise<boolean>>();
+
+/** Whether `link` leads to a folder. */
+async function leadsToFolder(link: string): Promise<boolean> {
+  const target = await nodeScanFs.readlink(link).catch(() => "");
+  const to = path.isAbsolute(target) ? target : link;
+  const already = looking.get(to);
+  if (already !== undefined) return already;
+  const look = nodeScanFs
+    .stat(to)
+    .then(
+      (stat) => stat.isDirectory(),
+      () => false
+    )
+    .finally(() => looking.delete(to));
+  looking.set(to, look);
+  return look;
+}
+
+/**
+ * Whether every one of `changed` — paths git lists in `worktree` — is a link to
+ * a folder, which a removal takes for no loss. The answer the removal gets from
+ * its scan for links, without the scan: only the paths listed are looked at. A
+ * path past a link is not one, as the scan follows none. Null when what a link
+ * points to does not answer in time, a mount that is gone: that every path is a
+ * link at all is told first, without following any.
+ */
+export async function onlyLinksToFolders(
+  worktree: string,
+  changed: readonly string[]
+): Promise<boolean | null> {
+  const links: string[] = [];
+  for (const listed of changed) {
+    const parts = asLinkPath(listed).split("/");
+    let at = worktree;
+    for (const [i, part] of parts.entries()) {
+      at = path.join(at, part);
+      // eslint-disable-next-line no-await-in-loop -- in turn: none after the first that is not one
+      const stat = await nodeScanFs.lstat(at).catch(() => null);
+      const fits = i === parts.length - 1 ? stat?.isSymbolicLink() : stat?.isDirectory();
+      if (fits !== true) return false;
+    }
+    links.push(at);
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), LOOK_MS);
+  });
+  const all = Promise.all(links.map(leadsToFolder)).then((folders) => folders.every(Boolean));
+  return Promise.race([all, late]).finally(() => clearTimeout(timer));
 }
 
 /** Each way a folder is spelled, with "/": as given, and as the disk has it. */
@@ -402,8 +505,8 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
       // A client is not made for a folder no longer there: git cannot say.
       const out = await deps
         .gitClientFor(worktree)
-        .raw(["status", "--porcelain", "-z", "--ignore-submodules=none"]);
-      return changedPaths(out);
+        .raw([...SHOW_UNTRACKED, "status", "--porcelain", "-z", "--ignore-submodules=none"]);
+      return changedEntries(out).flatMap((entry) => entry.paths);
     } catch {
       return null;
     }
@@ -413,6 +516,15 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   const dirty = async (worktree: string): Promise<boolean | null> => {
     const changed = await changes(worktree);
     return changed === null ? null : changed.length > 0;
+  };
+
+  /** Whether an operation in progress in `worktree` set changes aside. Not,
+   *  when its git dir is not found: git, run in the same repository to remove
+   *  it, does not find it either, and says so. */
+  const hasAutostash = async (repo: string, worktree: string): Promise<boolean> => {
+    const client = deps.gitClientFor(repo);
+    const gitDir = await (await linkedGitDirs(client))(worktree);
+    return gitDir !== null && (await inProgressIn(client, gitDir))?.autostash === true;
   };
 
   /** Whether git lists `worktree` among `repo`'s; null when it cannot say. */
@@ -472,17 +584,21 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     try {
       await deps
         .gitClientFor(repo)
-        .raw(["worktree", "remove", ...(force ? ["--force"] : []), worktree]);
+        .raw([...SHOW_UNTRACKED, "worktree", "remove", ...(force ? ["--force"] : []), worktree]);
       return null;
     } catch (e: unknown) {
       return e;
     }
   };
 
-  /** Asked whether to remove `worktree` with what it would lose. */
-  const askForce = async (prompts: WorktreeRemovalRequest["prompts"], worktree: string) =>
-    (await prompts.choose(l10n.t("worktree.remove.forcePrompt", worktree), {
-      detail: l10n.t("worktree.remove.forceDetail"),
+  /** Asked whether to remove `worktree` with the `loss` it would take. */
+  const askLoss = async (
+    prompts: WorktreeRemovalRequest["prompts"],
+    worktree: string,
+    loss: Loss
+  ) =>
+    (await prompts.choose(l10n.t(LOSS_PROMPT[loss].prompt, worktree), {
+      detail: l10n.t(LOSS_PROMPT[loss].detail),
       actions: [{ label: l10n.t("worktree.remove.forceAction"), value: true }]
     })) === true;
 
@@ -564,22 +680,27 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     return { kind: "failed", reason: why };
   };
 
-  /** From `release` on: the worktree let go of, git run. `mayForce` says
-   *  whether what `worktree` would lose may go — asked, or told up front; not
-   *  let go, nothing is removed and the worktree is let go of no more. `held`
-   *  is `heldBy`, looked at again once git is to delete anything: a worktree
-   *  may have been added inside while the user was asked. "kept" for that. */
+  /** From `release` on: the worktree let go of, git run. `mayLose` says
+   *  whether a loss `worktree` would take may be taken — asked, or told up
+   *  front; not, nothing is removed and the worktree is let go of no more.
+   *  `held` is `heldBy`, looked at again once git is to delete anything: a
+   *  worktree may have been added inside while the user was asked. "kept" for
+   *  that. */
   const removeReleased = async (
     target: RemovalTarget,
     links: readonly WorktreeLink[],
-    mayForce: () => Promise<boolean>,
+    mayLose: (loss: Loss) => Promise<boolean>,
     held: () => Promise<string | null>
-  ): Promise<Judged | { kind: "declined" } | { kind: "kept"; reason: string }> => {
+  ): Promise<Judged | { kind: "declined"; loss: Loss } | { kind: "kept"; reason: string }> => {
     const { repo, worktree } = target;
     const keptFor = (reason: string) => {
       target.reopen();
       return { kind: "kept" as const, reason };
     };
+    if ((await hasAutostash(repo, worktree)) && !(await mayLose("autostash"))) {
+      target.reopen();
+      return { kind: "declined", loss: "autostash" };
+    }
     if (links.length === 0) {
       const before = await held();
       if (before !== null) return keptFor(before);
@@ -591,9 +712,9 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         (await disk.exists(worktree)) &&
         (await dirty(worktree)) === true
       ) {
-        if (!(await mayForce())) {
+        if (!(await mayLose("changes"))) {
           target.reopen();
-          return { kind: "declined" };
+          return { kind: "declined", loss: "changes" };
         }
         const since = await held();
         if (since !== null) return keptFor(since);
@@ -603,18 +724,16 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     }
     // Judged as it is before any link is taken out (#617): a link is no loss
     // — what it points to stays — so what lists only links is clean.
-    const linkPaths = new Set(links.map((link) => toGitPath(worktree, link.path)));
-    // Git for Windows lists an untracked junction as the folder it reaches:
-    // `?? shared/`, with the slash a folder takes.
+    const linkPaths = new Set(links.map((link) => sameName(toGitPath(worktree, link.path))));
     const onlyLinks = (changed: readonly string[]) =>
-      changed.every((p) => linkPaths.has(p.endsWith("/") ? p.slice(0, -1) : p));
+      changed.every((p) => linkPaths.has(sameName(asLinkPath(p))));
     const before = await changes(worktree);
     // Asked before any link is taken out: dismissed, the worktree is as it was.
     let force = false;
     if (before !== null && !onlyLinks(before)) {
-      if (!(await mayForce())) {
+      if (!(await mayLose("changes"))) {
         target.reopen();
-        return { kind: "declined" };
+        return { kind: "declined", loss: "changes" };
       }
       force = true;
     }
@@ -672,16 +791,21 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     if (signal.aborted) return { kind: "notRun" };
     const kept = await item.release();
     if (kept !== null) return { kind: "skipped", reason: kept };
-    const judged = await removeReleased(item, links, async () => item.force, held);
+    const judged = await removeReleased(
+      item,
+      links,
+      async (loss) => (loss === "changes" ? item.force : item.loseAutostash),
+      held
+    );
     if (judged.kind === "kept") return { kind: "skipped", reason: judged.reason };
     if (judged.kind !== "declined") return judged;
-    // Not ticked to lose what it has: refused as git refuses it.
+    // Not ticked to lose what it has: refused as git refuses its changes.
     return {
       kind: "failed",
       reason:
         l10n.t("worktree.remove.failed", item.worktree) +
         ": " +
-        l10n.t("worktree.remove.forcePrompt", item.worktree)
+        l10n.t(LOSS_PROMPT[judged.loss].prompt, item.worktree)
     };
   };
 
@@ -728,7 +852,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         const judged = await removeReleased(
           request,
           links,
-          () => askForce(request.prompts, request.worktree),
+          (loss) => askLoss(request.prompts, request.worktree, loss),
           held
         );
         switch (judged.kind) {
