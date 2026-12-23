@@ -59,5 +59,5 @@ status: accepted
 - **還在 × 還在:失敗。** 用記下的目標重建拆掉的連結(有重建失敗的才逐條列出),被關掉的獨立分頁在背景重開;存放庫 Tab 不自動切回那個 worktree。
 - **還在 × 不在:** 表格之外的情況,照失敗回報 git 的那一行,不重建連結(沒有資料夾可放),也不重開分頁(沒有東西可顯示)。
 - **讀不到列表時,沿用指令本身的結果**,和本文一致。
-- **什麼時候提議 `--force` 也看狀態,不看措辭。** 沒有連結時先不加 force;失敗之後,仍有登記、資料夾還在,而且 `git status --porcelain --ignore-submodules=none`(git 自己判斷能不能移除時讀的同一件事)不是空的,才問要不要 force。有連結時在拆連結之前就讀這一次,好讓使用者取消時連結和 worktree 都原封不動。
+- **什麼時候提議 `--force` 也看狀態,不看措辭。** 沒有連結時先不加 force;失敗之後,仍有登記、資料夾還在,而且 `git status --porcelain --ignore-submodules=none`(git 自己判斷能不能移除時讀的同一件事)不是空的,才問要不要 force。有連結時在拆連結之前就讀這一次,好讓使用者取消時連結和 worktree 都原封不動。這次讀取和 `git worktree remove` 都帶 `-c status.showUntrackedFiles=normal`(#782):使用者設成 `no` 時,git 不列出也不保護未追蹤的檔案,會不問就刪掉。
 - **git 跑之前,連結先拆掉,watcher 先停。** 指向資料夾的 junction / symlink 不跟著走、不限深度、不跳過 ignored 地掃出來,逐一拆掉連結本身;開著這個 worktree 的分頁先切回主 worktree 或關掉,graph instance 的 dispose 先停 watcher,其他部分丟出錯誤也不影響。

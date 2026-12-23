@@ -269,6 +269,13 @@ type Judged = Extract<WorktreeBatchOutcome, { kind: "removed" | "folderLeft" | "
 
 export type WorktreeRemoval = ReturnType<typeof createWorktreeRemoval>;
 
+/** Untracked files are listed whatever the user's own
+ *  `status.showUntrackedFiles` says (#782): under `no`, git neither names them
+ *  nor refuses to delete them. Given as config, not as an option of `status`:
+ *  `git worktree remove` takes none, and hands it on to the `git status` it
+ *  checks with. */
+const SHOW_UNTRACKED = ["-c", "status.showUntrackedFiles=normal"];
+
 /** `file`, under `root`, as git spells it from there. */
 const toGitPath = (root: string, file: string) => path.relative(root, file).replace(/\\/g, "/");
 
@@ -304,7 +311,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
       // A client is not made for a folder no longer there: git cannot say.
       const out = await deps
         .gitClientFor(worktree)
-        .raw(["status", "--porcelain", "-z", "--ignore-submodules=none"]);
+        .raw([...SHOW_UNTRACKED, "status", "--porcelain", "-z", "--ignore-submodules=none"]);
       return changedPaths(out);
     } catch {
       return null;
@@ -332,7 +339,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     try {
       await deps
         .gitClientFor(repo)
-        .raw(["worktree", "remove", ...(force ? ["--force"] : []), worktree]);
+        .raw([...SHOW_UNTRACKED, "worktree", "remove", ...(force ? ["--force"] : []), worktree]);
       return null;
     } catch (e: unknown) {
       return e;
