@@ -31,7 +31,11 @@ import type { SimpleGit } from "simple-git";
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
 import { getPathFromStr } from "@ging/core/backend/utils/path";
-import { realpathInBackground, repoContainingPath } from "@ging/core/backend/utils/repoMatch";
+import {
+  type RealpathInBackground,
+  realpathInBackground,
+  repoContainingPath
+} from "@ging/core/backend/utils/repoMatch";
 import type { HostLogger, L10n, Prompts } from "@ging/core/host/ports";
 
 /** A link to a folder inside the worktree: where it is, and what it points
@@ -49,6 +53,9 @@ export type WorktreeRemovalDisk = {
   relink(link: WorktreeLink): Promise<void>;
   /** Whether anything is at `folder`. */
   exists(folder: string): Promise<boolean>;
+  /** The path the disk has `folder` at; null when it cannot be resolved. May
+   *  never settle, on a mount that answers nothing. */
+  realpath: RealpathInBackground;
 };
 
 /** How many folders a scan reads at once. */
@@ -190,7 +197,8 @@ export const nodeWorktreeDisk: WorktreeRemovalDisk = {
     fs.promises.lstat(folder).then(
       () => true,
       () => false
-    )
+    ),
+  realpath: realpathInBackground
 };
 
 export type WorktreeRemovalDeps = {
@@ -297,10 +305,50 @@ function changedPaths(out: string): string[] {
 /** Each way a folder is spelled, with "/": as given, and as the disk has it. */
 type Spellings = readonly string[];
 
-const spellingsOf = async (folder: string): Promise<Spellings> => {
-  const real = await realpathInBackground(folder);
-  return (real === null ? [folder] : [folder, real]).map(getPathFromStr);
-};
+/** Reads the spellings of a folder. */
+type ReadSpellings = (folder: string) => Promise<Spellings>;
+
+/** How long a real path is waited for: a listed worktree may be on a mount
+ *  that answers nothing, and has nothing to do with the one removed. */
+const REALPATH_WAIT_MS = 2_000;
+
+/** How long one that did not come in that time is waited for when it is asked
+ *  for again: long enough for a disk that has woken up since. */
+const REALPATH_WAIT_AGAIN_MS = 100;
+
+/** Reads spellings for one removal, or one batch, waiting in full for a real
+ *  path only once; a folder whose real path does not come is told by its
+ *  path as given alone. */
+function spellingReader(realpath: RealpathInBackground): ReadSpellings {
+  const silent = new Set<string>();
+  return async (folder) => {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(
+        () => resolve(undefined),
+        silent.has(folder) ? REALPATH_WAIT_AGAIN_MS : REALPATH_WAIT_MS
+      );
+    });
+    const real = await Promise.race([realpath(folder), late]);
+    clearTimeout(timer);
+    if (real === undefined) silent.add(folder);
+    else silent.delete(folder);
+    return [folder, ...(typeof real === "string" ? [real] : [])].map(getPathFromStr);
+  };
+}
+
+/** What `work` comes to, or null as soon as `signal` aborts: `work` only
+ *  reads, and may go on unheard. */
+function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<{ value: T } | null> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve(null);
+    if (signal.aborted) onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    work
+      .then((value) => resolve({ value }), reject)
+      .finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
 
 /** Whether the folder spelled `inner` is in the one spelled `outer`, and is
  *  not that one. */
@@ -310,7 +358,10 @@ const isInside = (inner: Spellings, outer: Spellings) =>
 
 /** The indexes of `folders`, in order but for one inside another, which
  *  comes before it. */
-async function innerFirst(folders: readonly string[]): Promise<number[]> {
+async function innerFirst(
+  folders: readonly string[],
+  spellingsOf: ReadSpellings
+): Promise<number[]> {
   const spelled = await Promise.all(folders.map(spellingsOf));
   const order = new Set<number>();
   const visit = (at: number) => {
@@ -373,6 +424,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
    *  disk not mounted now. */
   const heldBy = async (
     { repo, worktree }: Pick<RemovalTarget, "repo" | "worktree">,
+    spellingsOf: ReadSpellings,
     stayed: readonly string[] = []
   ): Promise<string | null> => {
     const locked = new Map(stayed.map((folder) => [folder, false]));
@@ -579,13 +631,14 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
    *  nothing asked or said. `stayed`: the rows before it not removed. */
   const removeConfirmed = async (
     item: WorktreeBatchItem,
+    spellingsOf: ReadSpellings,
     stayed: readonly string[],
     signal: AbortSignal
   ): Promise<WorktreeBatchOutcome> => {
-    const held = () => heldBy(item, stayed);
-    const holding = await held();
-    if (signal.aborted) return { kind: "notRun" };
-    if (holding !== null) return { kind: "skipped", reason: holding };
+    const held = () => heldBy(item, spellingsOf, stayed);
+    const holding = await unlessAborted(held(), signal);
+    if (holding === null || signal.aborted) return { kind: "notRun" };
+    if (holding.value !== null) return { kind: "skipped", reason: holding.value };
     let links: WorktreeLink[];
     try {
       links = await disk.findLinks(item.worktree, signal);
@@ -631,11 +684,12 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
       }
       running = true;
       try {
-        const held = () => heldBy(request);
-        const holding = await held();
-        if (request.signal.aborted) return "cancelled";
-        if (holding !== null) {
-          void request.prompts.showError(holding);
+        const spellingsOf = spellingReader(disk.realpath);
+        const held = () => heldBy(request, spellingsOf);
+        const holding = await unlessAborted(held(), request.signal);
+        if (holding === null || request.signal.aborted) return "cancelled";
+        if (holding.value !== null) {
+          void request.prompts.showError(holding.value);
           return "failed";
         }
         let links: WorktreeLink[];
@@ -701,7 +755,16 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         const outcomes = items.map((): WorktreeBatchOutcome => ({ kind: "notRun" }));
         /** The rows not removed, so far. */
         const stayed: string[] = [];
-        for (const index of await innerFirst(items.map((item) => item.worktree))) {
+        const spellingsOf = spellingReader(disk.realpath);
+        const order = await unlessAborted(
+          innerFirst(
+            items.map((item) => item.worktree),
+            spellingsOf
+          ),
+          options.signal
+        );
+        // Stopped before the order is known: no row is run, in any.
+        for (const index of order?.value ?? items.keys()) {
           const item = items[index];
           let outcome: WorktreeBatchOutcome;
           if (options.signal.aborted) outcome = { kind: "notRun" };
@@ -709,7 +772,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
             options.onProgress?.(index, { kind: "running" });
             try {
               // eslint-disable-next-line no-await-in-loop -- one at a time: git's list changes one entry at a time
-              outcome = await removeConfirmed(item, stayed, options.signal);
+              outcome = await removeConfirmed(item, spellingsOf, stayed, options.signal);
             } catch (e: unknown) {
               deps.logger?.log(`worktree.remove: ${item.worktree} failed: ${String(e)}`);
               outcome = {

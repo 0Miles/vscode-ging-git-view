@@ -79,8 +79,23 @@ function defaultRealpath(p: string): string | null {
  * thread pool, so a repository on an off-line share keeps a pool thread
  * waiting rather than the extension host (#622). `fs.promises.realpath` is the
  * OS's, like `realpathSync.native`; `fs.realpath` is Node's own.
+ *
+ * A path asked for again while the disk has not answered yet shares that one
+ * answer: on a mount that answers nothing each ask would keep a pool thread
+ * for good, and the pool has four (#778).
  */
-export async function realpathInBackground(p: string): Promise<string | null> {
+export function realpathInBackground(p: string): Promise<string | null> {
+  const asked = beingResolved.get(p);
+  if (asked !== undefined) return asked;
+  const answer = askRealpath(p).finally(() => beingResolved.delete(p));
+  beingResolved.set(p, answer);
+  return answer;
+}
+
+/** The paths `realpathInBackground` waits for now, each with its answer. */
+const beingResolved = new Map<string, Promise<string | null>>();
+
+async function askRealpath(p: string): Promise<string | null> {
   try {
     return await fs.promises.realpath(p);
   } catch {

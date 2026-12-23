@@ -1163,6 +1163,36 @@ const row = (
   ...overrides
 });
 
+/** A repository with a worktree to remove and an unrelated, locked one
+ *  whose real path never comes. */
+function besideSilent() {
+  const { main, linked } = repoWithWorktree();
+  const far = toRepoPath(path.join(place(), "far"));
+  git(["worktree", "add", far, "-b", "far"], main);
+  git(["worktree", "lock", far], main);
+  const asked = { far: () => {} };
+  /** Settles once the locked one's real path is asked for next. */
+  const farAsked = () =>
+    new Promise<void>((resolve) => {
+      asked.far = resolve;
+    });
+  const h = harness(main, {
+    realpath: (folder) => {
+      if (folder !== far) return nodeWorktreeDisk.realpath(folder);
+      asked.far();
+      return new Promise(() => {});
+    }
+  });
+  return { main, linked, far, farAsked, h };
+}
+
+/** What `removal` came to, or "pending" past any wait it may do. */
+const settled = <T>(removal: Promise<T>) =>
+  Promise.race([
+    removal,
+    new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 10_000))
+  ]);
+
 describe("a worktree inside the one to remove (#778)", () => {
   // `git worktree remove` deletes the whole folder: a worktree in a folder
   // git ignores does not make the outer one dirty, and would go with it.
@@ -1300,6 +1330,63 @@ describe("a worktree inside the one to remove (#778)", () => {
 
       expect(fs.existsSync(linked)).toBe(false);
       expect(h.errors()).toEqual([]);
+    });
+  });
+
+  describe("beside one whose real path is never read, on a mount that answers nothing", () => {
+    // Git lists a locked worktree without looking at its folder, so the list
+    // itself comes (#778, review 1).
+
+    it("removes it alone, and in a batch, and is not busy after", async () => {
+      const { main, linked, far, h } = besideSilent();
+      const other = `${linked}-other`;
+      git(["worktree", "add", other, "-b", "other"], main);
+      h.answer("worktree.remove.action");
+
+      expect(await settled(h.removal.remove(h.request(linked)))).toBe("removed");
+      expect(h.removal.busy()).toBe(false);
+      expect(await settled(run(h, [row(main, other)]))).toEqual([{ kind: "removed" }]);
+      expect(h.removal.busy()).toBe(false);
+
+      expect(worktreePaths(main)).toEqual([main, far]);
+      expect(h.errors()).toEqual([]);
+    });
+
+    it("still keeps it for one inside", async () => {
+      const { main, linked, h } = besideSilent();
+      const inner = addInside(main, linked);
+
+      expect(await settled(h.removal.remove(h.request(linked)))).toBe("failed");
+
+      expect(workIn(inner)).toBe(true);
+      expect(h.errors()).toEqual([[kept(linked, inner)]]);
+    });
+
+    it("stops at once when told to while it waits, and is not busy after", async () => {
+      const { main, linked, farAsked, h } = besideSilent();
+      const stopped = async (start: (signal: AbortSignal) => Promise<unknown>) => {
+        const stop = new AbortController();
+        const waiting = farAsked();
+        const started = start(stop.signal);
+        await waiting;
+        const from = Date.now();
+        stop.abort(new Error("cancelled"));
+        const outcome = await settled(started);
+        expect(Date.now() - from).toBeLessThan(1_000);
+        expect(h.removal.busy()).toBe(false);
+        return outcome;
+      };
+
+      expect(await stopped((signal) => h.removal.remove(h.request(linked, { signal })))).toBe(
+        "cancelled"
+      );
+      expect(await stopped((signal) => run(h, [row(main, linked)], signal))).toEqual([
+        { kind: "notRun" }
+      ]);
+
+      expect(h.questions()).toEqual([]);
+      expect(h.events).toEqual([]);
+      expect(fs.existsSync(linked)).toBe(true);
     });
   });
 
