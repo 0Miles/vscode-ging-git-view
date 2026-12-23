@@ -632,31 +632,39 @@ describe("createRecentChanges", () => {
     expect(rows?.map((entry) => entry.repo)).toEqual([main, main]);
   });
 
-  it("runs no program a scanned repository's own config names for watching its files, and lists it all the same (#765, real git)", async () => {
-    const dir = toRepoPath(makeTempDir("ging-untrusted-"));
-    const repo = toRepoPath(makeRepo());
-    onTestFinished(() => [dir, repo].forEach(rmrf));
-    // As a folder unpacked from an archive brings its `.git/config` along.
-    const [script, marker] = [`${dir}/monitor.sh`, `${dir}/ran`];
-    fs.writeFileSync(script, `#!/bin/sh\necho ran > '${marker}'\n`);
-    fs.chmodSync(script, 0o755);
-    git(["config", "core.fsmonitor", script], repo);
-    fs.writeFileSync(path.join(repo, "f"), "changed");
-    const { checked } = setUpScanned(
-      [],
-      [repo],
-      {},
-      {},
-      {
-        identify: (folder) => identifyRepository(folder, "git"),
-        activity: (folder) => loadWorktreeActivity(folder, "git"),
-        isUsable: undefined
-      }
-    );
+  it.each([{ key: "core.fsmonitor" }, { key: "filter.x.clean" }, { key: "filter.x.process" }])(
+    "runs no program a scanned repository's own config names as $key, and lists it all the same, its changes known (#765, real git)",
+    async ({ key }) => {
+      const dir = toRepoPath(makeTempDir("ging-untrusted-"));
+      const repo = toRepoPath(makeRepo());
+      onTestFinished(() => [dir, repo].forEach(rmrf));
+      // As a folder unpacked from an archive brings its `.git/config` along.
+      const [script, marker] = [`${dir}/named.sh`, `${dir}/ran`];
+      fs.writeFileSync(script, `#!/bin/sh\necho ran > '${marker}'\n`);
+      fs.chmodSync(script, 0o755);
+      git(["config", key, script], repo);
+      git(["config", "filter.x.required", "true"], repo);
+      fs.mkdirSync(path.join(repo, ".git", "info"), { recursive: true });
+      fs.writeFileSync(path.join(repo, ".git", "info", "attributes"), "* filter=x\n");
+      // As long as what is committed: git reads no other to know it has changed.
+      fs.writeFileSync(path.join(repo, "f"), "y");
+      fs.utimesSync(path.join(repo, "f"), 1_900_000_000, 1_900_000_000);
+      const { checked } = setUpScanned(
+        [],
+        [repo],
+        {},
+        {},
+        {
+          identify: (folder) => identifyRepository(folder, "git"),
+          activity: (folder) => loadWorktreeActivity(folder, "git"),
+          isUsable: undefined
+        }
+      );
 
-    expect((await checked())?.map(({ path: at, dirty }) => [at, dirty])).toEqual([[repo, true]]);
-    expect(fs.existsSync(marker)).toBe(false);
-  });
+      expect((await checked())?.map(({ path: at, dirty }) => [at, dirty])).toEqual([[repo, true]]);
+      expect(fs.existsSync(marker)).toBe(false);
+    }
+  );
 
   it("tells nothing once disposed of", async () => {
     let answer!: (activity: WorktreeActivity) => void;
