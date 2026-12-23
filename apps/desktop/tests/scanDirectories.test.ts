@@ -87,6 +87,15 @@ describe("createScanDirectories", () => {
     expect(onChange).toHaveBeenCalledTimes(3);
   });
 
+  it("scans a folder added once, though whoever hears of it has the folders checked", async () => {
+    const onChange = vi.fn<() => void>(() => scans.check());
+    const { scans, search } = setUp({ "/code": ["/code/a"] }, { onChange });
+    scans.add(["/code"]);
+    await expect.poll(() => scans.repos()).toEqual(["/code/a"]);
+    await settled();
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+
   it("lists a folder once, however its separators and end are written, and nothing new is not told", async () => {
     const { scans, onChange, kept } = setUp({ "C:/code": [], "/": [] });
     scans.add(["C:\\code", "C:/code/", "/"]);

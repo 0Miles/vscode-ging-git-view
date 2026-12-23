@@ -9,6 +9,7 @@ import {
 } from "@ging/core/backend/queries/worktreeActivity";
 import { identifyRepository, loadWorktreeActivity } from "@ging/core/extension/repoWorktrees";
 import { createRecentChanges, openIfListed } from "@ging/desktop/recentChanges";
+import { searchScanDirectory } from "@ging/desktop/scanDirectories";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 import type { RecentChangeEntry, RecentRepoEntry } from "@ging/webview/desktop/welcome/protocol";
 
@@ -23,7 +24,8 @@ import {
 } from "@ging/core/tests/helpers";
 
 // The recent changes (#763): the worktrees of the repositories on the
-// recently opened list, by when each last changed.
+// recently opened list, and of those in the scan directories (#765), by when
+// each last changed.
 
 type Deps = Parameters<typeof createRecentChanges>[0];
 
@@ -50,6 +52,13 @@ const worktree = (folder: string, more: Partial<WorktreeEntry> = {}): WorktreeEn
   ...more
 });
 
+/** What git says of a repository with these worktrees, the main one first. */
+const identified = (worktrees: WorktreeEntry[]) => ({
+  key: `${worktrees[0]?.path}/.git`,
+  main: worktrees[0]?.path ?? null,
+  worktrees
+});
+
 /** Recent changes over `repos` (the list, which a test may change), each
  *  repository's worktrees and each worktree's time as given. */
 function setUp(
@@ -63,8 +72,9 @@ function setUp(
   const clock = { now: 1_000_000 };
   const changes = createRecentChanges({
     recent: { list: () => repos },
+    scanned: { repos: () => [], pending: () => false },
     identify: async (folder) =>
-      worktrees[folder] === undefined ? null : { worktrees: worktrees[folder] },
+      worktrees[folder] === undefined ? null : identified(worktrees[folder]),
     activity: async (folder) => ({ changedAt: changedAt[folder] ?? null, dirty: false }),
     isUsable: async () => true,
     now: () => clock.now,
@@ -90,6 +100,9 @@ const hoursAgo = (hours: number) => Date.now() - hours * 3_600_000;
 const settled = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 const paths = (list: RecentChangeEntry[] | null) => list?.map((entry) => entry.path);
+
+const named = (list: RecentChangeEntry[] | null) =>
+  list?.map((entry) => [entry.path, entry.repo, entry.name]);
 
 describe("createRecentChanges", () => {
   it("lists every worktree of every repository, the one changed last first", async () => {
@@ -190,7 +203,7 @@ describe("createRecentChanges", () => {
 
   it("leaves out a repository whose folder is not there, without asking git, and one git cannot say anything of", async () => {
     const identify = vi.fn<Deps["identify"]>(async (folder) =>
-      folder === "/r/app" ? { worktrees: [worktree("/r/app")] } : null
+      folder === "/r/app" ? identified([worktree("/r/app")]) : null
     );
     const { checked } = setUp(
       [listed("/r/gone", { missing: true }), listed("/r/broken"), listed("/r/app")],
@@ -302,7 +315,7 @@ describe("createRecentChanges", () => {
 
   it("works a repository new on the list out at once, and it alone (#764)", async () => {
     const repos = [listed("/r/app")];
-    const identify = vi.fn<Deps["identify"]>(async (folder) => ({ worktrees: [worktree(folder)] }));
+    const identify = vi.fn<Deps["identify"]>(async (folder) => identified([worktree(folder)]));
     const { changes, checked, onChange } = setUp(
       repos,
       {},
@@ -373,9 +386,7 @@ describe("createRecentChanges", () => {
       {},
       {
         identify: (folder) =>
-          slowly({
-            worktrees: [worktree(folder), worktree(`${folder}-a`), worktree(`${folder}-b`)]
-          }),
+          slowly(identified([worktree(folder), worktree(`${folder}-a`), worktree(`${folder}-b`)])),
         activity: () => slowly({ changedAt: 1, dirty: false })
       }
     );
@@ -426,6 +437,199 @@ describe("createRecentChanges", () => {
     await run();
     expect(looksAtShare()).toHaveLength(2);
     expect(paths(changes.list())).toEqual(["/r/share", "/r/app"]);
+  });
+
+  /** Recent changes over the recent list and the scanned repositories, both
+   *  of which a test may change. */
+  function setUpScanned(
+    recent: RecentRepoEntry[],
+    scanned: string[],
+    worktrees: Record<string, WorktreeEntry[]>,
+    changedAt: Record<string, number | null> = {},
+    more: Partial<Deps> = {}
+  ) {
+    return setUp(recent, worktrees, changedAt, {
+      scanned: { repos: () => scanned, pending: () => false },
+      ...more
+    });
+  }
+
+  it("lists every worktree of the scanned repositories too, by their folders' names or those the app has for them (#765)", async () => {
+    const { checked } = setUpScanned(
+      [listed("/r/app", { name: "My App" })],
+      ["/code/lib", "/code/doc"],
+      {
+        "/r/app": [worktree("/r/app")],
+        "/code/lib": [worktree("/code/lib"), worktree("/code/lib-fix")],
+        "/code/doc": [worktree("/code/doc")]
+      },
+      { "/r/app": 200, "/code/lib": 100, "/code/lib-fix": 300, "/code/doc": 50 },
+      { nameOf: (repo) => (repo === "/code/doc" ? "Manual" : path.posix.basename(repo)) }
+    );
+
+    expect(named(await checked())).toEqual([
+      ["/code/lib-fix", "/code/lib", "lib"],
+      ["/r/app", "/r/app", "My App"],
+      ["/code/lib", "/code/lib", "lib"],
+      ["/code/doc", "/code/doc", "Manual"]
+    ]);
+  });
+
+  it("lists a repository found by several of its worktrees once, as the recent list has it, or by its main one (#765)", async () => {
+    const app = [worktree("/r/app"), worktree("/code/app-fix")];
+    const lib = [worktree("/code/z-lib"), worktree("/code/lib-fix")];
+    const recent = [listed("/r/app", { name: "My App" })];
+    const { changes, checked } = setUpScanned(
+      recent,
+      ["/code/app-fix", "/link/app", "/r/app", "/code/lib-fix", "/code/z-lib"],
+      {
+        "/r/app": app,
+        "/code/app-fix": app,
+        "/link/app": app,
+        "/code/lib-fix": lib,
+        "/code/z-lib": lib
+      }
+    );
+    expect(named(await checked())).toEqual([
+      ["/r/app", "/r/app", "My App"],
+      ["/code/app-fix", "/r/app", "My App"],
+      ["/code/z-lib", "/code/z-lib", "z-lib"],
+      ["/code/lib-fix", "/code/z-lib", "z-lib"]
+    ]);
+
+    // Taken off the recent list, it is still one the scan found.
+    recent.pop();
+    expect(named(changes.list())?.slice(0, 2)).toEqual([
+      ["/r/app", "/r/app", "app"],
+      ["/code/app-fix", "/r/app", "app"]
+    ]);
+  });
+
+  it("has every worktree any of its folders tells of, of a repository with no main one git can name (#765)", async () => {
+    // A git dir apart from its working tree: only that working tree tells
+    // where it is (#763).
+    const linked = { key: "/r/sep.git", main: null, worktrees: [worktree("/r/linked")] };
+    const { checked } = setUpScanned(
+      [listed("/r/linked", { name: "Mine" })],
+      ["/r/work"],
+      {},
+      {},
+      {
+        identify: async (folder) =>
+          folder === "/r/linked"
+            ? linked
+            : { ...linked, worktrees: [worktree("/r/work"), ...linked.worktrees] }
+      }
+    );
+    expect(named(await checked())).toEqual([
+      ["/r/linked", "/r/linked", "Mine"],
+      ["/r/work", "/r/linked", "Mine"]
+    ]);
+  });
+
+  it("drops at once what only a scan directory taken off had, and keeps what was opened too (#765)", async () => {
+    const scanned = ["/code/a", "/code/b"];
+    const { changes, checked } = setUpScanned([listed("/code/b")], scanned, {
+      "/code/a": [worktree("/code/a")],
+      "/code/b": [worktree("/code/b")]
+    });
+    expect(paths(await checked())).toEqual(["/code/b", "/code/a"]);
+
+    scanned.length = 0;
+    expect(paths(changes.list())).toEqual(["/code/b"]);
+  });
+
+  it("lists a scanned repository though the recent list last found it gone (#765)", async () => {
+    const { checked } = setUpScanned([listed("/code/a", { missing: true })], ["/code/a"], {
+      "/code/a": [worktree("/code/a")]
+    });
+    expect(paths(await checked())).toEqual(["/code/a"]);
+  });
+
+  it("is still working it out, not empty, until each folder has been scanned and what it holds worked out (#765)", async () => {
+    const scanned: string[] = [];
+    const scan = { pending: true };
+    const { changes, checked } = setUp(
+      [],
+      { "/code/a": [worktree("/code/a")] },
+      {},
+      {
+        scanned: { repos: () => scanned, pending: () => scan.pending }
+      }
+    );
+    expect(await checked()).toBeNull();
+    scan.pending = false;
+    expect(changes.list()).toEqual([]);
+    scanned.push("/code/a");
+    expect(changes.list()).toBeNull();
+    expect(paths(await checked())).toEqual(["/code/a"]);
+    // With something to list, it is listed.
+    scan.pending = true;
+    expect(paths(changes.list())).toEqual(["/code/a"]);
+  });
+
+  it("works everything out again when asked anew, however lately it was, and once more after a run under way (#765)", async () => {
+    const answers: (() => void)[] = [];
+    const gits = { hold: false };
+    const identify = vi.fn<Deps["identify"]>(async (folder) => {
+      if (gits.hold) await new Promise<void>((resolve) => answers.push(resolve));
+      return identified([worktree(folder)]);
+    });
+    const { changes, checked, onChange } = setUpScanned(
+      [listed("/r/app")],
+      ["/code/a"],
+      {},
+      {},
+      { identify }
+    );
+    await checked();
+    identify.mockClear();
+    changes.check();
+    await settled();
+    expect(identify).not.toHaveBeenCalled();
+
+    gits.hold = true;
+    changes.check(true);
+    await settled();
+    expect(identify.mock.calls).toEqual([["/r/app"], ["/code/a"]]);
+    changes.check(true);
+    changes.check();
+    onChange.mockClear();
+    gits.hold = false;
+    for (const answer of answers) answer();
+    await settled();
+    expect(identify).toHaveBeenCalledTimes(4);
+    expect(onChange).toHaveBeenCalledTimes(2);
+
+    // That was asked for once.
+    changes.check();
+    await settled();
+    expect(identify).toHaveBeenCalledTimes(4);
+  });
+
+  it("lists once a repository opened by its own path and found in a scan directory through a link (#765, real git)", async () => {
+    const dir = toRepoPath(makeTempDir("ging-scanned-"));
+    const main = toRepoPath(makeRepo());
+    onTestFinished(() => [dir, main, `${main}-fix`].forEach(rmrf));
+    git(["worktree", "add", `${main}-fix`, "-b", "fix"], main);
+    fs.symlinkSync(main, `${dir}/linked`, "junction");
+    const found = await searchScanDirectory(dir, "git");
+    expect(found).toEqual([`${dir}/linked`]);
+
+    const { checked } = setUpScanned(
+      [listed(main)],
+      [...found, `${main}-fix`],
+      {},
+      {},
+      {
+        identify: (folder) => identifyRepository(folder, "git"),
+        activity: (folder) => loadWorktreeActivity(folder, "git"),
+        isUsable: undefined
+      }
+    );
+    const rows = await checked();
+    expect(paths(rows)?.toSorted()).toEqual([main, `${main}-fix`].toSorted());
+    expect(rows?.map((entry) => entry.repo)).toEqual([main, main]);
   });
 
   it("tells nothing once disposed of", async () => {

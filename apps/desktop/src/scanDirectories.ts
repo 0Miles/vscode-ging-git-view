@@ -166,11 +166,10 @@ export function createScanDirectories({
     add: (added) => {
       const asked = [...new Set(added.map(spelled))];
       const fresh = asked.filter((directory) => !directories.includes(directory));
-      if (fresh.length > 0) {
-        keep([...directories, ...fresh]);
-        onChange();
-      }
+      if (fresh.length > 0) keep([...directories, ...fresh]);
+      // Under way when it is told: whoever hears of it may `check`.
       for (const directory of asked) void scan(directory);
+      if (fresh.length > 0) onChange();
     },
     remove: (directory) => {
       if (!directories.includes(directory)) return;

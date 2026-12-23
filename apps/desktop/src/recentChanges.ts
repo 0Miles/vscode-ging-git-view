@@ -1,9 +1,12 @@
 /* The recent changes (#763): on the desktop host, every worktree of the
- * repositories on the recently opened list (recentRepos.ts) — a linked one
- * the app never opened too — by when each last changed (core's
+ * repositories on the recently opened list (recentRepos.ts) and of those found
+ * in the scan directories (scanDirectories.ts, #765) — a linked one the app
+ * never opened too — by when each last changed (core's
  * `worktreeActivity`), the last first. Worked out when asked, off the
  * caller's thread, a few at once and not again within half a minute (#764);
  * kept in memory only, nothing of it across sessions. */
+
+import path from "node:path";
 
 import type { WorktreeActivity } from "@ging/core/backend/queries/worktreeActivity";
 import { answerBy, evalPromises } from "@ging/core/backend/utils/promise";
@@ -14,6 +17,7 @@ import type { HostLogger } from "@ging/core/host/ports";
 import type { RecentChangeEntry } from "@ging/webview/desktop/welcome/protocol";
 
 import type { RecentRepos } from "./recentRepos";
+import type { ScanDirectories } from "./scanDirectories";
 
 /** How many repositories, and then worktrees, are asked of at once: 20
  *  repositories with worktrees of their own must not start a git for each.
@@ -31,24 +35,30 @@ export const STANDS_FOR_MS = 30_000;
 const FOLDER_TIMEOUT_MS = 5000;
 
 export type RecentChanges = {
-  /** The worktrees as last worked out, less those of a repository no longer
-   *  on the recent list, or found gone, each repository named as that list
-   *  names it now; null until worked out once. */
+  /** The worktrees as last worked out, less those of a repository neither on
+   *  the recent list, or found gone, nor in a scan directory any more, each
+   *  repository named as that list names it now; null until worked out once,
+   *  and while there are none but a scan, or what it found, is still to be. */
   list(): RecentChangeEntry[] | null;
   /** Work them out again, without holding the caller — those of each
-   *  repository last worked out `STANDS_FOR_MS` ago or more, or never — told
-   *  through `onChange` once all are; nothing is told with none to work out.
-   *  Asked while that is under way, a repository come on the list meanwhile
-   *  is worked out after. */
-  check(): void;
+   *  repository last worked out `STANDS_FOR_MS` ago or more, or never, or of
+   *  every one when asked `anew` — told through `onChange` once all are;
+   *  nothing is told with none to work out. Asked while that is under way, a
+   *  repository come on the list meanwhile, or every one, is worked out
+   *  after. */
+  check(anew?: boolean): void;
   dispose(): void;
 };
 
 type RecentChangesDeps = {
   recent: Pick<RecentRepos, "list">;
-  /** The worktrees git lists for the repository at `folder`; null when git
-   *  cannot say. */
-  identify: (folder: string) => Promise<Pick<RepoIdentity, "worktrees"> | null>;
+  scanned: Pick<ScanDirectories, "repos" | "pending">;
+  /** The repository at `folder`, and the worktrees git lists for it; null
+   *  when git cannot say. */
+  identify: (folder: string) => Promise<RepoIdentity | null>;
+  /** What a scanned repository not on the recent list is called: its custom
+   *  name, when it was known once, or its folder's. */
+  nameOf?: (repo: string) => string;
   /** When `worktree` last changed. */
   activity: (worktree: string) => Promise<WorktreeActivity>;
   /** Whether a folder is there: one git lists may not be and still not be
@@ -60,9 +70,15 @@ type RecentChangesDeps = {
   onChange: () => void;
 };
 
-/** What was worked out of one repository: its worktrees, as git lists them,
- *  and when (epoch ms). Its name is the recent list's to say. */
-type WorkedOut = { at: number; entries: Omit<RecentChangeEntry, "name">[] };
+/** What was worked out of one repository: which it is and its main worktree
+ *  (`RepoIdentity`; both null when git could not say), its worktrees, as git
+ *  lists them, and when (epoch ms). Its name is the recent list's to say. */
+type WorkedOut = {
+  at: number;
+  key: string | null;
+  main: string | null;
+  entries: Omit<RecentChangeEntry, "repo" | "name">[];
+};
 
 /** The one changed last first, one nothing tells of last. Equals stay as they
  *  are: `toSorted` is stable. */
@@ -75,13 +91,15 @@ function byLastChange(a: RecentChangeEntry, b: RecentChangeEntry): number {
 
 export function createRecentChanges({
   recent,
+  scanned,
   identify,
   activity,
   isUsable = isUsableRepoPathAsync,
+  nameOf = (repo) => path.posix.basename(repo),
   now = Date.now,
   onChange
 }: RecentChangesDeps): RecentChanges {
-  /** By the repository's path on the recent list. */
+  /** By the repository's path on the recent list, or as a scan found it. */
   const workedOut = new Map<string, WorkedOut>();
   /** Folders being looked at now, some since an earlier run. */
   const looking = new Set<string>();
@@ -89,15 +107,28 @@ export function createRecentChanges({
   let once = false;
   let checking = false;
   let checkAgain = false;
+  let anewAgain = false;
   let disposed = false;
 
-  /** The listed repositories to work out now. */
-  const due = (): string[] =>
-    recent.list().flatMap(({ path, missing }) => {
-      const at = workedOut.get(path)?.at;
+  /** The repositories there are, each path once: the recent list's, less
+   *  those found gone, with the name it has for each; then the scanned ones,
+   *  which are named once it is known which they are (null). */
+  const sources = (): { folder: string; name: string | null }[] => {
+    const opened = recent
+      .list()
+      .flatMap((repo) => (repo.missing ? [] : [{ folder: repo.path, name: repo.name }]));
+    const listed = new Set(opened.map((repo) => repo.folder));
+    const found = scanned.repos().filter((folder) => !listed.has(folder));
+    return [...opened, ...found.map((folder) => ({ folder, name: null }))];
+  };
+
+  /** The repositories to work out now. */
+  const due = (anew: boolean): string[] =>
+    sources().flatMap(({ folder }) => {
+      const at = workedOut.get(folder)?.at;
       const passed = at === undefined ? Infinity : now() - at;
       // Less than none: the clock was set back, and says nothing.
-      return missing || (passed >= 0 && passed < STANDS_FOR_MS) ? [] : [path];
+      return !anew && passed >= 0 && passed < STANDS_FOR_MS ? [] : [folder];
     });
 
   /** Whether `folder` is there; null when it does not say in time, or a look
@@ -122,7 +153,12 @@ export function createRecentChanges({
     const listed = await evalPromises(repos, ASKED_AT_ONCE, async (repo) => {
       const identity = await identify(repo).catch(() => null);
       const worktrees = identity?.worktrees ?? [];
-      return { repo, worktrees: worktrees.filter((one) => listedWorktreeUnusable(one) === null) };
+      return {
+        repo,
+        key: identity?.key ?? null,
+        main: identity?.main ?? null,
+        worktrees: worktrees.filter((one) => listedWorktreeUnusable(one) === null)
+      };
     });
     const folders = new Set(listed.flatMap(({ worktrees }) => worktrees.map((one) => one.path)));
     const activities = new Map(
@@ -133,25 +169,26 @@ export function createRecentChanges({
       )
     );
     const at = now();
-    for (const { repo, worktrees } of listed) {
+    for (const { repo, key, main, worktrees } of listed) {
       const entries = worktrees.flatMap((one) => {
         const did = activities.get(one.path) ?? null;
         const branch = one.branch ?? abbrevCommit(one.head ?? "");
-        return did === null ? [] : [{ path: one.path, repo, branch, ...did }];
+        return did === null ? [] : [{ path: one.path, branch, ...did }];
       });
-      workedOut.set(repo, { at, entries });
+      workedOut.set(repo, { at, key, main, entries });
     }
-    const kept = new Set(recent.list().map((repo) => repo.path));
+    const kept = new Set([...recent.list().map((repo) => repo.path), ...scanned.repos()]);
     for (const repo of workedOut.keys()) if (!kept.has(repo)) workedOut.delete(repo);
   };
 
-  const check = () => {
+  const check = (anew = false) => {
     if (disposed) return;
     if (checking) {
       checkAgain = true;
+      anewAgain ||= anew;
       return;
     }
-    const repos = due();
+    const repos = due(anew);
     if (once && repos.length === 0) return;
     checking = true;
     void workOut(repos).then(() => {
@@ -160,26 +197,37 @@ export function createRecentChanges({
       once = true;
       onChange();
       if (!checkAgain) return;
+      const all = anewAgain;
       checkAgain = false;
-      check();
+      anewAgain = false;
+      check(all);
     });
   };
 
   return {
     // Every worktree there is to list, each once: the recent list's order,
-    // then git's, where nothing else orders them.
+    // then the scans', then git's, where nothing else orders them.
     list: () => {
       if (!once) return null;
+      const repos = sources();
+      /** How each repository is listed, by its key: as the first of the paths
+       *  it is there by. */
+      const listedAs = new Map<string, { repo: string; name: string }>();
       const seen = new Set<string>();
-      return recent
-        .list()
-        .flatMap(({ path, name, missing }) =>
-          missing
-            ? []
-            : (workedOut.get(path)?.entries ?? []).map((entry) => Object.assign({ name }, entry))
-        )
+      const entries = repos
+        .flatMap(({ folder, name }) => {
+          const known = workedOut.get(folder);
+          if (known === undefined) return [];
+          const repo = name === null ? (known.main ?? folder) : folder;
+          const as = listedAs.get(known.key ?? folder) ?? { repo, name: name ?? nameOf(repo) };
+          listedAs.set(known.key ?? folder, as);
+          return known.entries.map((entry) => Object.assign({}, as, entry));
+        })
         .filter((entry) => !seen.has(entry.path) && seen.add(entry.path))
         .toSorted(byLastChange);
+      // None yet, as far as is known: not to be said to be none.
+      const more = scanned.pending() || repos.some(({ folder }) => !workedOut.has(folder));
+      return entries.length === 0 && more ? null : entries;
     },
     check,
     dispose: () => {
