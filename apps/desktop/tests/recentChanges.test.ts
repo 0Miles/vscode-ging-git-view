@@ -12,7 +12,15 @@ import { createRecentChanges, openIfListed } from "@ging/desktop/recentChanges";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 import type { RecentChangeEntry, RecentRepoEntry } from "@ging/webview/desktop/welcome/protocol";
 
-import { git, makeRepo, makeTempDir, out, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+import {
+  dateLastReflogEntry,
+  git,
+  makeRepo,
+  makeTempDir,
+  out,
+  rmrf,
+  toRepoPath
+} from "@ging/core/tests/helpers";
 
 // The recent changes (#763): the worktrees of the repositories on the
 // recently opened list, by when each last changed.
@@ -74,13 +82,6 @@ function setUp(
     return changes.list();
   };
   return { changes, checked, clock, onChange };
-}
-
-/** Have HEAD last moved at `at` (epoch ms) in the worktree `folder`, by its
- *  reflog. */
-function moved(folder: string, at: number) {
-  const reflog = path.join(out(folder, "rev-parse", "--absolute-git-dir"), "logs", "HEAD");
-  fs.utimesSync(reflog, at / 1000, at / 1000);
 }
 
 /** Let whatever can go on without anything more do so. */
@@ -226,6 +227,29 @@ describe("createRecentChanges", () => {
     expect(paths(await checked())).toEqual(["/r/app", "/r/app-fix"]);
   });
 
+  it("keeps a repository's worktrees as they were while they are worked out again (#764)", async () => {
+    const answers: ((activity: WorktreeActivity) => void)[] = [];
+    const { changes, clock, onChange } = setUp(
+      [listed("/r/app")],
+      { "/r/app": [worktree("/r/app")] },
+      {},
+      { activity: () => new Promise((resolve) => void answers.push(resolve)) }
+    );
+    changes.check();
+    await expect.poll(() => answers.length).toBe(1);
+    answers[0]({ changedAt: 1, dirty: false });
+    await expect.poll(() => onChange.mock.calls.length).toBe(1);
+
+    clock.now += 60_000;
+    changes.check();
+    await expect.poll(() => answers.length).toBe(2);
+    expect(changes.list()).toEqual([expect.objectContaining({ path: "/r/app", changedAt: 1 })]);
+
+    answers[1]({ changedAt: 2, dirty: true });
+    await expect.poll(() => onChange.mock.calls.length).toBe(2);
+    expect(changes.list()).toEqual([expect.objectContaining({ changedAt: 2, dirty: true })]);
+  });
+
   it("drops a repository taken off the recent list, or found gone, before it is worked out again", async () => {
     const repos = [listed("/r/app"), listed("/r/lib"), listed("/r/doc")];
     const { changes, checked } = setUp(repos, {
@@ -361,20 +385,45 @@ describe("createRecentChanges", () => {
   it("leaves out a worktree whose folder does not answer, and lists the others (#764)", async () => {
     vi.useFakeTimers();
     onTestFinished(() => void vi.useRealTimers());
-    const { changes, onChange } = setUp(
-      [listed("/r/app")],
-      { "/r/app": [worktree("/r/dead-share"), worktree("/r/app")] },
-      {},
-      {
-        isUsable: (folder) =>
-          folder === "/r/dead-share" ? new Promise(() => {}) : Promise.resolve(true)
-      }
+    const share = { back: false };
+    let answer!: (usable: boolean) => void;
+    const isUsable = vi.fn<NonNullable<Deps["isUsable"]>>((folder) =>
+      folder === "/r/share" && !share.back
+        ? new Promise((resolve) => (answer = resolve))
+        : Promise.resolve(true)
     );
-    changes.check();
-    await vi.advanceTimersByTimeAsync(10_000);
-
+    const { changes, clock, onChange } = setUp(
+      [listed("/r/app")],
+      { "/r/app": [worktree("/r/share"), worktree("/r/app")] },
+      {},
+      { isUsable }
+    );
+    const run = async () => {
+      clock.now += 60_000;
+      changes.check();
+      await vi.advanceTimersByTimeAsync(10_000);
+    };
+    const looksAtShare = () => isUsable.mock.calls.filter(([folder]) => folder === "/r/share");
+    await run();
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(paths(changes.list())).toEqual(["/r/app"]);
+
+    // Each look not answered holds a thread every read of the disk needs: no
+    // other is started for the folder until that one has ended.
+    await run();
+    await run();
+    await run();
+    await run();
+    expect(onChange).toHaveBeenCalledTimes(5);
+    expect(looksAtShare()).toHaveLength(1);
+    expect(paths(changes.list())).toEqual(["/r/app"]);
+
+    // The share is back, that look ended: looked at anew, and listed.
+    share.back = true;
+    answer(true);
+    await run();
+    expect(looksAtShare()).toHaveLength(2);
+    expect(paths(changes.list())).toEqual(["/r/share", "/r/app"]);
   });
 
   it("tells nothing once disposed of", async () => {
@@ -410,7 +459,7 @@ describe("createRecentChanges", () => {
     git(["worktree", "add", `${main}-gone`], main);
     rmrf(`${main}-gone`);
     const sameTime = Date.UTC(2020, 0, 1);
-    for (const at of [main, linked, `${main}-look`]) moved(at, sameTime);
+    for (const at of [main, linked, `${main}-look`]) dateLastReflogEntry(at, sameTime);
     onTestFinished(() => [linked, `${main}-look`, main].forEach(rmrf));
     const { checked } = setUp(
       [listed(main), listed(`${main}-no-such`)],
@@ -442,8 +491,9 @@ describe("createRecentChanges", () => {
     git(["clone", origin, main], path.dirname(origin));
     git(["worktree", "add", linked, "-b", "feature"], main);
     git(["branch", "other"], main);
-    moved(main, Date.UTC(2020, 0, 1));
-    moved(linked, Date.UTC(2020, 0, 2));
+    // Not so long ago that git would expire them.
+    dateLastReflogEntry(main, Date.now() - 3_600_000);
+    dateLastReflogEntry(linked, Date.now() - 2 * 3_600_000);
     const { checked } = setUp(
       [listed(main)],
       {},
@@ -453,14 +503,17 @@ describe("createRecentChanges", () => {
         activity: (folder) => loadWorktreeActivity(folder, "git")
       }
     );
-    expect(paths(await checked())).toEqual([linked, main]);
+    expect(paths(await checked())).toEqual([main, linked]);
 
     git(["commit", "--allow-empty", "-m", "news"], origin);
     git(["fetch"], main);
-    expect(paths(await checked())).toEqual([linked, main]);
-
-    git(["checkout", "other"], main);
     expect(paths(await checked())).toEqual([main, linked]);
+    // What the gc a fetch may start does: every worktree's reflog rewritten.
+    git(["reflog", "expire", "--all"], main);
+    expect(paths(await checked())).toEqual([main, linked]);
+
+    git(["checkout", "other"], linked);
+    expect(paths(await checked())).toEqual([linked, main]);
   });
 
   // Stands in for git with a shell script, which Windows cannot run as one.
@@ -473,7 +526,7 @@ describe("createRecentChanges", () => {
       onTestFinished(() => [...linked, main, scratch].forEach(rmrf));
       for (const at of linked) git(["worktree", "add", "--detach", at], main);
       const stuck = linked[2];
-      moved(stuck, Date.now() + 60_000);
+      dateLastReflogEntry(stuck, Date.now() + 60_000);
       const gitPath = path.join(scratch, "git");
       const log = path.join(scratch, "log");
       fs.writeFileSync(

@@ -82,6 +82,8 @@ export function createRecentChanges({
 }: RecentChangesDeps): RecentChanges {
   /** By the repository's path on the recent list. */
   const workedOut = new Map<string, WorkedOut>();
+  /** Folders being looked at now, some since an earlier run. */
+  const looking = new Set<string>();
   /** The list was worked out once, if only to be empty. */
   let once = false;
   let checking = false;
@@ -97,12 +99,21 @@ export function createRecentChanges({
       return missing || (passed >= 0 && passed < STANDS_FOR_MS) ? [] : [path];
     });
 
+  /** Whether `folder` is there; null when it does not say in time, or a look
+   *  at it from an earlier run has still not ended. Such a look holds one of
+   *  the few threads every read of the disk shares, so no other is started
+   *  beside it. */
+  const usable = async (folder: string): Promise<boolean | null> => {
+    if (looking.has(folder)) return null;
+    looking.add(folder);
+    const look = isUsable(folder).finally(() => looking.delete(folder));
+    return answerBy(Date.now() + FOLDER_TIMEOUT_MS, look);
+  };
+
   /** What `worktree` did last; null when its folder is not there, or does not
    *  say so in time. */
   const activityOf = async (worktree: string): Promise<WorktreeActivity | null> =>
-    (await answerBy(Date.now() + FOLDER_TIMEOUT_MS, isUsable(worktree))) === true
-      ? activity(worktree)
-      : null;
+    (await usable(worktree)) === true ? activity(worktree) : null;
 
   /** Work out every worktree of `repos`, each worktree once though two of
    *  them have it. */

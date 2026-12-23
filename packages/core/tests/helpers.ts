@@ -65,6 +65,17 @@ export function gitMayFail(args: string[], cwd: string): void {
   }
 }
 
+/** Date the last entry of HEAD's reflog in the worktree `repo` at `at` (epoch
+ *  ms, whole seconds), as had HEAD last moved then. The file's own mtime is
+ *  now's. */
+export function dateLastReflogEntry(repo: string, at: number): void {
+  const file = path.join(out(repo, "rev-parse", "--absolute-git-dir"), "logs", "HEAD");
+  const dated = fs
+    .readFileSync(file, "utf8")
+    .replace(/> \d+( [+-]\d{4}(?:\t[^\n]*)?\n)$/, `> ${Math.floor(at / 1000)}$1`);
+  fs.writeFileSync(file, dated);
+}
+
 /** What `git rev-parse <revision>` prints in `repo`, trimmed. */
 export function rev(repo: string, revision: string): string {
   return out(repo, "rev-parse", revision);

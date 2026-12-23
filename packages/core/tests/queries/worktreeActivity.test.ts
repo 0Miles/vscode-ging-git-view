@@ -5,11 +5,18 @@ import { describe, expect, it, onTestFinished } from "vitest";
 
 import { worktreeActivity } from "@ging/core/backend/queries/worktreeActivity";
 
-import { git, makeRepo, makeTempDir, out, rmrf } from "@ging/core/tests/helpers";
+import {
+  dateLastReflogEntry,
+  git,
+  makeRepo,
+  makeTempDir,
+  out,
+  rmrf
+} from "@ging/core/tests/helpers";
 
 // When a worktree last changed (#763), read from real repositories: HEAD's
-// reflog (#764) and the files' mtimes set with `utimes`, the commits dated by
-// hand.
+// last reflog entry (#764) and the commits dated by hand, the files' mtimes set
+// with `utimes`.
 
 /** When HEAD last moved, by its reflog. */
 const MOVED = Date.UTC(2026, 0, 10, 12, 0, 0);
@@ -33,8 +40,9 @@ function datedRepo(): string {
 const reflog = (repo: string) =>
   path.resolve(repo, out(repo, "rev-parse", "--git-dir"), "logs", "HEAD");
 
-/** Have HEAD last moved at `at` in the worktree `repo`, by its reflog. */
-const moved = (repo: string, at: number) => fs.utimesSync(reflog(repo), at / 1000, at / 1000);
+/** Have HEAD last moved at `at` in the worktree `repo`, by the last entry of
+ *  its reflog. */
+const moved = (repo: string, at: number) => dateLastReflogEntry(repo, at);
 
 /** Date `repo`'s HEAD commit: committed at `at`, authored long before. */
 function amendDated(repo: string, at: number) {
@@ -196,6 +204,30 @@ describe("worktreeActivity (real git)", () => {
 
     expect(out(repo, "rev-parse", "origin/main")).toBe(out(origin, "rev-parse", "main"));
     expect(await activity(repo)).toEqual({ changedAt: MOVED, dirty: false });
+  });
+
+  it("does not move when git rewrites the reflog to expire its old entries, as the gc a fetch may start does", async () => {
+    const repo = datedRepo();
+    const hourAgo = Math.floor(Date.now() / 1000) * 1000 - 3_600_000;
+    moved(repo, hourAgo);
+    git(["reflog", "expire", "--all"], repo);
+
+    expect(fs.statSync(reflog(repo)).mtimeMs).toBeGreaterThan(hourAgo + 1_800_000);
+    expect(await activity(repo)).toEqual({ changedAt: hourAgo, dirty: false });
+  });
+
+  it("reads the reflog's time whatever log.date says", async () => {
+    const repo = datedRepo();
+    git(["config", "log.date", "iso"], repo);
+
+    expect(await activity(repo)).toEqual({ changedAt: MOVED, dirty: false });
+  });
+
+  it("falls back on the HEAD commit's committer date where HEAD's reflog has no entry left", async () => {
+    const repo = datedRepo();
+    git(["reflog", "expire", "--expire=now", "--all"], repo);
+
+    expect(await activity(repo)).toEqual({ changedAt: COMMITTED, dirty: false });
   });
 
   it("falls back on the HEAD commit's committer date where HEAD has no reflog", async () => {

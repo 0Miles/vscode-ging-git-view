@@ -2,7 +2,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { type GitRunOptions, runWithin } from "@ging/core/backend/gitRun";
-import { findGitDirs } from "@ging/core/backend/queries/gitDirs";
 import { parseWorkingTreeStatus } from "@ging/core/backend/queries/workingTreeStatus";
 import { answerBy } from "@ging/core/backend/utils/promise";
 
@@ -45,18 +44,28 @@ async function mtimeOf(file: string): Promise<number | null> {
 }
 
 /** Epoch ms of when the HEAD of the worktree `git.repoPath` last moved: the
- *  mtime of its own reflog (`logs/HEAD` in its git dir), which a commit,
- *  checkout, reset, merge, rebase or pull appends to and a fetch does not
- *  (#764). Without one (`core.logAllRefUpdates` false), its commit's committer
- *  date; null when there is neither, or git could not say. */
+ *  time of the last entry of its own reflog, which a commit, checkout, reset,
+ *  merge, rebase or pull adds to and a fetch does not (#764). Not the mtime
+ *  of the file it is in: git rewrites that to expire old entries, in every
+ *  worktree, as the gc a fetch may start does. With no entry (all expired, or
+ *  `core.logAllRefUpdates` false), its commit's committer date; null when
+ *  there is neither, or git could not say. */
 async function headMovedAt(git: GitRunOptions, deadline: number): Promise<number | null> {
-  const dirs = await findGitDirs({ ...git, deadline });
-  if (dirs === null) return null;
-  const reflog = await answerBy(deadline, mtimeOf(path.join(dirs.gitDir, "logs", "HEAD")));
-  if (reflog !== null) return reflog;
-  const committed = await ask(git, deadline, ["log", "-1", "--format=%ct", "HEAD", "--"]);
-  const seconds = Number.parseInt(committed ?? "", 10);
-  return Number.isNaN(seconds) ? null : seconds * 1000;
+  // `HEAD@{1700000000}`, `--date` overruling `log.date`; nothing with no entry.
+  const entry = await ask(git, deadline, [
+    "log",
+    "-g",
+    "-1",
+    "--format=%gd",
+    "--date=unix",
+    "HEAD",
+    "--"
+  ]);
+  const moved = /@\{(\d+)\}/.exec(entry ?? "")?.[1];
+  const seconds =
+    moved ?? (await ask(git, deadline, ["log", "-1", "--format=%ct", "HEAD", "--"])) ?? "";
+  const at = Number.parseInt(seconds, 10);
+  return Number.isNaN(at) ? null : at * 1000;
 }
 
 /**
