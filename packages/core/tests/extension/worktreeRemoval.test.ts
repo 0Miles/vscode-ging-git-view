@@ -84,9 +84,17 @@ function repoWithNestedChange(): { main: string; linked: string; changed: string
   return { main, linked, changed };
 }
 
-/** `repoWithSubmodule`, the submodule holding a committed link `shared` to
- *  `kept`. */
+/** `repoWithSubmodule`, the submodule holding a link `shared` to `kept`, which
+ *  git does not track there. */
 function repoWithLinkInSubmodule(kept: string): { main: string; linked: string } {
+  const { main, linked } = repoWithSubmodule();
+  linkFolder(kept, path.join(linked, "sub", "shared"));
+  return { main, linked };
+}
+
+/** `repoWithSubmodule`, the submodule holding a committed link `shared` to
+ *  `kept`. Not on Windows: a junction committed is not checked out as a link. */
+function repoWithTrackedLinkInSubmodule(kept: string): { main: string; linked: string } {
   const main = toRepoPath(makeRepo());
   const library = addSubmodule(main);
   made.push(main, library);
@@ -885,20 +893,37 @@ describe("remove", () => {
       expect(worktreePaths(main)).toEqual([main, linked]);
     });
 
-    it("removes one holding links, in the worktree and committed in the submodule, and leaves what they point to", async () => {
-      const kept = sentinel();
-      const { main, linked } = repoWithLinkInSubmodule(kept);
-      ignore(main, "node_modules");
-      linkFolder(kept, path.join(linked, "node_modules"));
-      const h = harness(main);
-      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+    // A link git tracks is a symlink git checks out; a junction, on Windows, is not.
+    const linksInSubmodule: [string, (kept: string) => { main: string; linked: string }][] = [
+      ["not tracked", repoWithLinkInSubmodule]
+    ];
+    if (process.platform !== "win32") {
+      linksInSubmodule.push(["committed", repoWithTrackedLinkInSubmodule]);
+    }
+    it.each(linksInSubmodule)(
+      "removes one holding links, in the worktree and in the submodule, %s there, and leaves what they point to",
+      async (_, make) => {
+        const kept = sentinel();
+        const { main, linked } = make(kept);
+        ignore(main, "node_modules");
+        linkFolder(kept, path.join(linked, "node_modules"));
+        const unlinked: string[] = [];
+        const h = harness(main, {
+          unlink: async (link) => {
+            await nodeWorktreeDisk.unlink(link);
+            unlinked.push(toRepoPath(link));
+          }
+        });
+        h.answer("worktree.remove.action", "worktree.remove.forceAction");
 
-      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+        expect(await h.removal.remove(h.request(linked))).toBe("removed");
 
-      expect(h.questions()).toHaveLength(2);
-      expect(worktreePaths(main)).toEqual([main]);
-      expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
-    });
+        expect(unlinked).toEqual([`${linked}/node_modules`, `${linked}/sub/shared`]);
+        expect(h.questions()).toHaveLength(2);
+        expect(worktreePaths(main)).toEqual([main]);
+        expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+      }
+    );
 
     it("removes a clean one whose only link is outside the submodule and ignored", async () => {
       const { main, linked } = repoWithSubmodule();
@@ -1630,6 +1655,17 @@ describe("removeMany", () => {
         }
       ]);
       expect(fs.readFileSync(changed, "utf8")).toBe("changed");
+    });
+
+    it("removes one whose submodule holds a link to a folder, told of nothing else, and leaves what it points to", async () => {
+      const kept = sentinel();
+      const { main, linked } = repoWithLinkInSubmodule(kept);
+      const h = harness(main);
+
+      expect(await run(h, [item(h, main, linked, { loseSubmodules: true })])).toEqual([
+        { kind: "removed" }
+      ]);
+      expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
     });
 
     it("does not force away a change made in the submodule as its link is taken out", async () => {
