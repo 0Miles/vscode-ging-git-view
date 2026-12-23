@@ -848,6 +848,74 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     expect(asked).toEqual([]);
   });
 
+  it("ticks a merged worktree whose only change is a link to a folder, warning of nothing, and leaves what the link points at whole once removed (#784)", async () => {
+    const made = setUp();
+    const { main, a, b, window, asked } = made;
+    const kept = sentinel();
+    for (const worktree of [a, b]) {
+      const link = path.join(worktree, "node_modules");
+      fs.symlinkSync(kept, link, process.platform === "win32" ? "junction" : "dir");
+    }
+    fs.writeFileSync(path.join(b, "untracked.txt"), "work");
+    const tab = await window.openRepo(main);
+    const { dialog, views } = cleanupDialog(made, tab.id);
+
+    await dialog.receive({ command: "sideViewCleanUpWorktrees" });
+    const choosing = views.at(-1)!;
+    expect(
+      choosing.phase === "choosing" &&
+        choosing.rows
+          .filter((row) => row.path === a || row.path === b)
+          .map((row) => [row.path, isWorktreePreChecked(row.candidate), row.loss])
+    ).toEqual([
+      [a, true, null],
+      [b, false, "Its uncommitted changes and untracked files will be lost."]
+    ]);
+    await dialog.receive({
+      command: "sideViewWorktreeCleanupRun",
+      rows: [{ path: a, force: false, loseAutostash: false }],
+      deleteBranches: false
+    });
+
+    expect(views.at(-1)).toMatchObject({
+      phase: "done",
+      rows: [{ outcome: { kind: "removed" } }]
+    });
+    expect(fs.existsSync(a)).toBe(false);
+    expect(fs.readFileSync(path.join(kept, "keep.txt"), "utf8")).toBe("still here");
+    expect(asked).toEqual([]);
+  });
+
+  it("removes a worktree listed clean for a link whose name the disk keeps decomposed, as macOS may, where git spells it composed (#784)", async () => {
+    const made = setUp();
+    const { main, a, window, asked } = made;
+    const kept = sentinel();
+    const link = path.join(a, "cafe\u0301");
+    fs.symlinkSync(kept, link, process.platform === "win32" ? "junction" : "dir");
+    const tab = await window.openRepo(main);
+    const { dialog, views } = cleanupDialog(made, tab.id);
+
+    await dialog.receive({ command: "sideViewCleanUpWorktrees" });
+    const choosing = views.at(-1)!;
+    expect(
+      choosing.phase === "choosing" &&
+        choosing.rows.find((row) => row.path === a)?.candidate.changes
+    ).toBe("clean");
+    await dialog.receive({
+      command: "sideViewWorktreeCleanupRun",
+      rows: [{ path: a, force: false, loseAutostash: false }],
+      deleteBranches: false
+    });
+
+    expect(views.at(-1)).toMatchObject({
+      phase: "done",
+      rows: [{ outcome: { kind: "removed" } }]
+    });
+    expect(fs.existsSync(a)).toBe(false);
+    expect(fs.readFileSync(path.join(kept, "keep.txt"), "utf8")).toBe("still here");
+    expect(asked).toEqual([]);
+  });
+
   it("keeps a detached worktree committed in while the deep check ran, listed as merged and clean at the commit it had, and removes one left as it was (#780)", async () => {
     const made = setUp();
     const { main, a, b, c, window } = made;
