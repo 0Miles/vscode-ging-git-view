@@ -130,6 +130,10 @@ body.welcomePage { margin: 0; padding: 0; overflow: hidden; }
 
 const post: (message: WelcomeRequest) => void = postToHost;
 
+/** How often the page says anew how long ago each worktree changed (#764):
+ *  the least it says is a minute. */
+const RETELL_TIMES_EVERY_MS = 60_000;
+
 /** Fill a clone's progress bar to `percent`, or sweep it while unknown. */
 function setCloneBar(bar: HTMLElement, fill: HTMLElement, percent: number | null): void {
   bar.classList.toggle("indeterminate", percent === null);
@@ -155,16 +159,22 @@ function sideHtml({ recent, strings }: WelcomeContent): string {
   }</section>`;
 }
 
+/** How long ago `entry` changed; nothing when nothing tells. */
+function changedTime(entry: RecentChangeEntry, now: number, locale: string): string {
+  return entry.changedAt === null ? "" : relativeTime(entry.changedAt, now, locale);
+}
+
 function changedHtml(
   entry: RecentChangeEntry,
   { strings, locale }: WelcomeContent,
   now: number
 ): string {
   const path = escapeHtml(entry.path);
+  // Not known (null) is not marked, nor said to be an error.
   const mark = entry.dirty
     ? `<span class="changedMark dirty" role="img" title="${escapeHtml(strings.dirty)}" aria-label="${escapeHtml(strings.dirty)}"></span>`
     : '<span class="changedMark"></span>';
-  const time = entry.changedAt === null ? "" : relativeTime(entry.changedAt, now, locale);
+  const time = changedTime(entry, now, locale);
   return `<li><button class="changedOpen" type="button" data-path="${path}" title="${path}">${mark}<span class="changedName">${escapeHtml(entry.name)}</span><span class="changedBranch">${escapeHtml(entry.branch)}</span><span class="changedPath">${path}</span><span class="changedTime">${escapeHtml(time)}</span></button></li>`;
 }
 
@@ -230,6 +240,18 @@ function fillColumn(column: HTMLElement, html: string): void {
 function render({ side, main }: WelcomeColumns, state: WelcomeStateMessage): void {
   fillColumn(side, sideHtml(state.welcome));
   fillColumn(main, mainHtml(state));
+}
+
+/** Say anew how long ago each worktree listed in the main area changed, the
+ *  host having sent nothing since `state` (#764). In place, the rows as they
+ *  are: one being pressed must be the one still there when the press ends. */
+function retellTimes({ main }: WelcomeColumns, { welcome }: WelcomeStateMessage): void {
+  const now = Date.now();
+  const times = main.querySelectorAll<HTMLElement>(".changedTime");
+  welcome.changed?.forEach((entry, i) => {
+    const said = changedTime(entry, now, welcome.locale);
+    if (times[i].textContent !== said) times[i].textContent = said;
+  });
 }
 
 /** The clone panel's parts (#395). Made once and changed in place as the
@@ -324,10 +346,15 @@ export function startWelcomePage(welcome: HTMLElement): void {
   const clonePanel = createClonePanel();
   welcome.after(clonePanel.root);
   clonePanel.cancel.addEventListener("click", () => post({ command: "cancelClone" }));
+  let state: WelcomeStateMessage | null = null;
   window.addEventListener("message", (event: MessageEvent) => {
     if (!isWelcomeStateMessage(event.data)) return;
-    render(columns, event.data);
-    showClonePanel(clonePanel, welcome, event.data.clone ?? null);
+    state = event.data;
+    render(columns, state);
+    showClonePanel(clonePanel, welcome, state.clone ?? null);
   });
+  window.setInterval(() => {
+    if (state !== null) retellTimes(columns, state);
+  }, RETELL_TIMES_EVERY_MS);
   post({ command: "welcomeReady" });
 }

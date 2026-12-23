@@ -3,13 +3,24 @@ import * as path from "node:path";
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import type { WorktreeActivity } from "@ging/core/backend/queries/worktreeActivity";
+import {
+  type WorktreeActivity,
+  worktreeActivity
+} from "@ging/core/backend/queries/worktreeActivity";
 import { identifyRepository, loadWorktreeActivity } from "@ging/core/extension/repoWorktrees";
 import { createRecentChanges, openIfListed } from "@ging/desktop/recentChanges";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 import type { RecentChangeEntry, RecentRepoEntry } from "@ging/webview/desktop/welcome/protocol";
 
-import { git, makeRepo, makeTempDir, out, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+import {
+  dateLastReflogEntry,
+  git,
+  makeRepo,
+  makeTempDir,
+  out,
+  rmrf,
+  toRepoPath
+} from "@ging/core/tests/helpers";
 
 // The recent changes (#763): the worktrees of the repositories on the
 // recently opened list, by when each last changed.
@@ -48,25 +59,35 @@ function setUp(
   more: Partial<Deps> = {}
 ) {
   const onChange = vi.fn<() => void>();
+  /** The time it is, moved on by hand. */
+  const clock = { now: 1_000_000 };
   const changes = createRecentChanges({
     recent: { list: () => repos },
     identify: async (folder) =>
       worktrees[folder] === undefined ? null : { worktrees: worktrees[folder] },
     activity: async (folder) => ({ changedAt: changedAt[folder] ?? null, dirty: false }),
     isUsable: async () => true,
+    now: () => clock.now,
     onChange,
     ...more
   });
   onTestFinished(() => changes.dispose());
-  /** Work the list out, and wait until it is told. */
+  /** Work the whole list out, long after the last time, and wait until it is
+   *  told. */
   const checked = async () => {
     const told = onChange.mock.calls.length;
+    clock.now += 60_000;
     changes.check();
     await expect.poll(() => onChange.mock.calls.length).toBeGreaterThan(told);
     return changes.list();
   };
-  return { changes, checked, onChange };
+  return { changes, checked, clock, onChange };
 }
+
+const hoursAgo = (hours: number) => Date.now() - hours * 3_600_000;
+
+/** Let whatever can go on without anything more do so. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 const paths = (list: RecentChangeEntry[] | null) => list?.map((entry) => entry.path);
 
@@ -208,6 +229,29 @@ describe("createRecentChanges", () => {
     expect(paths(await checked())).toEqual(["/r/app", "/r/app-fix"]);
   });
 
+  it("keeps a repository's worktrees as they were while they are worked out again (#764)", async () => {
+    const answers: ((activity: WorktreeActivity) => void)[] = [];
+    const { changes, clock, onChange } = setUp(
+      [listed("/r/app")],
+      { "/r/app": [worktree("/r/app")] },
+      {},
+      { activity: () => new Promise((resolve) => void answers.push(resolve)) }
+    );
+    changes.check();
+    await expect.poll(() => answers.length).toBe(1);
+    answers[0]({ changedAt: 1, dirty: false });
+    await expect.poll(() => onChange.mock.calls.length).toBe(1);
+
+    clock.now += 60_000;
+    changes.check();
+    await expect.poll(() => answers.length).toBe(2);
+    expect(changes.list()).toEqual([expect.objectContaining({ path: "/r/app", changedAt: 1 })]);
+
+    answers[1]({ changedAt: 2, dirty: true });
+    await expect.poll(() => onChange.mock.calls.length).toBe(2);
+    expect(changes.list()).toEqual([expect.objectContaining({ changedAt: 2, dirty: true })]);
+  });
+
   it("drops a repository taken off the recent list, or found gone, before it is worked out again", async () => {
     const repos = [listed("/r/app"), listed("/r/lib"), listed("/r/doc")];
     const { changes, checked } = setUp(repos, {
@@ -230,32 +274,158 @@ describe("createRecentChanges", () => {
     expect(changes.list()).toEqual([expect.objectContaining({ name: "My App" })]);
   });
 
-  it("works it out one at a time, once more after for what was asked meanwhile", async () => {
-    const answers: ((activity: WorktreeActivity) => void)[] = [];
-    const activity = vi.fn<Deps["activity"]>(
-      () => new Promise((resolve) => void answers.push(resolve))
-    );
-    const { changes, onChange } = setUp(
+  it("works nothing out again within 30 seconds of the last time, and does after (#764)", async () => {
+    const activity = vi.fn<Deps["activity"]>(async () => ({ changedAt: 1, dirty: false }));
+    const { changes, checked, clock, onChange } = setUp(
       [listed("/r/app")],
       { "/r/app": [worktree("/r/app")] },
       {},
       { activity }
     );
+    await checked();
+    expect(activity).toHaveBeenCalledTimes(1);
+
+    changes.check();
+    await settled();
+    clock.now += 29_999;
+    changes.check();
+    changes.check();
+    await settled();
+    expect(activity).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledTimes(1);
+
+    clock.now += 1;
+    changes.check();
+    await expect.poll(() => onChange.mock.calls.length).toBe(2);
+    expect(activity).toHaveBeenCalledTimes(2);
+  });
+
+  it("works a repository new on the list out at once, and it alone (#764)", async () => {
+    const repos = [listed("/r/app")];
+    const identify = vi.fn<Deps["identify"]>(async (folder) => ({ worktrees: [worktree(folder)] }));
+    const { changes, checked, onChange } = setUp(
+      repos,
+      {},
+      { "/r/app": 1, "/r/new": 2 },
+      { identify }
+    );
+    await checked();
+
+    repos.unshift(listed("/r/new"));
+    changes.check();
+    await expect.poll(() => onChange.mock.calls.length).toBe(2);
+    expect(paths(changes.list())).toEqual(["/r/new", "/r/app"]);
+    expect(identify.mock.calls).toEqual([["/r/app"], ["/r/new"]]);
+  });
+
+  it("calls a repository what the recent list calls it now, without working it out again (#764)", async () => {
+    const repos = [listed("/r/app")];
+    const { changes, checked } = setUp(repos, { "/r/app": [worktree("/r/app")] });
+    await checked();
+
+    repos[0] = listed("/r/app", { name: "Renamed" });
+    expect(changes.list()?.[0].name).toBe("Renamed");
+  });
+
+  it("works it out one at a time, then what came on the list meanwhile", async () => {
+    const answers: ((activity: WorktreeActivity) => void)[] = [];
+    const activity = vi.fn<Deps["activity"]>(
+      () => new Promise((resolve) => void answers.push(resolve))
+    );
+    const repos = [listed("/r/app")];
+    const { changes, onChange } = setUp(
+      repos,
+      { "/r/app": [worktree("/r/app")], "/r/new": [worktree("/r/new")] },
+      {},
+      { activity }
+    );
     changes.check();
     await expect.poll(() => activity.mock.calls.length).toBe(1);
+    repos.push(listed("/r/new"));
     changes.check();
     changes.check();
-    changes.check();
+    await settled();
+    expect(activity).toHaveBeenCalledTimes(1);
 
     answers[0]({ changedAt: 1, dirty: false });
     await expect.poll(() => activity.mock.calls.length).toBe(2);
-    expect(changes.list()).toEqual([expect.objectContaining({ changedAt: 1 })]);
+    expect(paths(changes.list())).toEqual(["/r/app"]);
     answers[1]({ changedAt: 2, dirty: false });
     await expect.poll(() => onChange.mock.calls.length).toBe(2);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settled();
 
-    expect(changes.list()).toEqual([expect.objectContaining({ changedAt: 2 })]);
-    expect(activity).toHaveBeenCalledTimes(2);
+    expect(paths(changes.list())).toEqual(["/r/new", "/r/app"]);
+    expect(activity.mock.calls).toEqual([["/r/app"], ["/r/new"]]);
+  });
+
+  it("asks of no more than four repositories or worktrees at once (#764)", async () => {
+    let running = 0;
+    let most = 0;
+    const slowly = async <T>(answer: T): Promise<T> => {
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      running--;
+      return answer;
+    };
+    const { checked } = setUp(
+      Array.from({ length: 20 }, (_, i) => listed(`/r/${i}`)),
+      {},
+      {},
+      {
+        identify: (folder) =>
+          slowly({
+            worktrees: [worktree(folder), worktree(`${folder}-a`), worktree(`${folder}-b`)]
+          }),
+        activity: () => slowly({ changedAt: 1, dirty: false })
+      }
+    );
+
+    expect(await checked()).toHaveLength(60);
+    expect(most).toBe(4);
+  });
+
+  it("leaves out a worktree whose folder does not answer, and lists the others (#764)", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const share = { back: false };
+    let answer!: (usable: boolean) => void;
+    const isUsable = vi.fn<NonNullable<Deps["isUsable"]>>((folder) =>
+      folder === "/r/share" && !share.back
+        ? new Promise((resolve) => (answer = resolve))
+        : Promise.resolve(true)
+    );
+    const { changes, clock, onChange } = setUp(
+      [listed("/r/app")],
+      { "/r/app": [worktree("/r/share"), worktree("/r/app")] },
+      {},
+      { isUsable }
+    );
+    const run = async () => {
+      clock.now += 60_000;
+      changes.check();
+      await vi.advanceTimersByTimeAsync(10_000);
+    };
+    const looksAtShare = () => isUsable.mock.calls.filter(([folder]) => folder === "/r/share");
+    await run();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(paths(changes.list())).toEqual(["/r/app"]);
+
+    // Each look not answered holds a thread every read of the disk needs: no
+    // other is started for the folder until that one has ended.
+    await run();
+    await run();
+    await run();
+    await run();
+    expect(onChange).toHaveBeenCalledTimes(5);
+    expect(looksAtShare()).toHaveLength(1);
+    expect(paths(changes.list())).toEqual(["/r/app"]);
+
+    // The share is back, that look ended: looked at anew, and listed.
+    share.back = true;
+    answer(true);
+    await run();
+    expect(looksAtShare()).toHaveLength(2);
+    expect(paths(changes.list())).toEqual(["/r/share", "/r/app"]);
   });
 
   it("tells nothing once disposed of", async () => {
@@ -295,7 +465,7 @@ describe("createRecentChanges", () => {
         : Promise.resolve(true)
     );
     const times: Record<string, number> = { "/r/app": 1, "/r/lib": 2, "/r/net": 9 };
-    const { changes, onChange } = setUp(
+    const { changes, clock, onChange } = setUp(
       [listed("/r/app"), listed("/r/lib")],
       {
         "/r/app": [worktree("/r/app"), worktree("/r/net", { locked: true })],
@@ -311,10 +481,11 @@ describe("createRecentChanges", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(paths(changes.list())).toEqual(["/r/lib", "/r/app"]);
 
-    // Asked again, it is worked out again — at once, no second look started
-    // at the folder whose first has not ended: each holds a thread every read
-    // of the disk needs.
+    // Asked again once the last no longer stands (#764), it is worked out
+    // again — at once, no second look started at the folder whose first has
+    // not ended: each holds a thread every read of the disk needs.
     times["/r/app"] = 3;
+    clock.now += 60_000;
     changes.check();
     await vi.advanceTimersByTimeAsync(0);
     expect(onChange).toHaveBeenCalledTimes(2);
@@ -324,6 +495,7 @@ describe("createRecentChanges", () => {
     // That look ended at last, the folder is looked at anew, and listed.
     answer(true);
     await vi.advanceTimersByTimeAsync(0);
+    clock.now += 60_000;
     changes.check();
     await vi.advanceTimersByTimeAsync(0);
     answer(true);
@@ -364,6 +536,8 @@ describe("createRecentChanges", () => {
     git(["worktree", "add", "--detach", `${main}-look`], main);
     git(["worktree", "add", `${main}-gone`], main);
     rmrf(`${main}-gone`);
+    const sameTime = Date.UTC(2020, 0, 1);
+    for (const at of [main, linked, `${main}-look`]) dateLastReflogEntry(at, sameTime);
     onTestFinished(() => [linked, `${main}-look`, main].forEach(rmrf));
     const { checked } = setUp(
       [listed(main), listed(`${main}-no-such`)],
@@ -386,6 +560,124 @@ describe("createRecentChanges", () => {
     fs.utimesSync(path.join(linked, "f"), later, later);
     expect((await checked())?.[0]).toMatchObject({ path: linked, repo: main, dirty: true });
   });
+
+  it("puts a worktree first once another branch is checked out in it, and leaves the order after a fetch (#764, real git)", async () => {
+    const origin = toRepoPath(makeRepo());
+    const main = `${origin}-clone`;
+    const linked = `${origin}-linked`;
+    onTestFinished(() => [linked, main, origin].forEach(rmrf));
+    git(["clone", origin, main], path.dirname(origin));
+    git(["worktree", "add", linked, "-b", "feature"], main);
+    git(["branch", "other"], main);
+    // Not so long ago that git would expire them.
+    dateLastReflogEntry(main, Date.now() - 3_600_000);
+    dateLastReflogEntry(linked, Date.now() - 2 * 3_600_000);
+    const { checked } = setUp(
+      [listed(main)],
+      {},
+      {},
+      {
+        identify: (folder) => identifyRepository(folder, "git"),
+        activity: (folder) => loadWorktreeActivity(folder, "git")
+      }
+    );
+    expect(paths(await checked())).toEqual([main, linked]);
+
+    git(["commit", "--allow-empty", "-m", "news"], origin);
+    git(["fetch"], main);
+    expect(paths(await checked())).toEqual([main, linked]);
+    // What the gc a fetch may start does: every worktree's reflog rewritten.
+    git(["reflog", "expire", "--all"], main);
+    expect(paths(await checked())).toEqual([main, linked]);
+
+    git(["checkout", "other"], linked);
+    expect(paths(await checked())).toEqual([linked, main]);
+  });
+
+  it("leaves a worktree in its place once it is on a branch with no commit yet, after a fetch and a gc too (#764, real git)", async () => {
+    const origin = toRepoPath(makeRepo());
+    const [main, linked, other] = ["clone", "linked", "other"].map((name) => `${origin}-${name}`);
+    onTestFinished(() => [linked, other, main, origin].forEach(rmrf));
+    git(["clone", origin, main], path.dirname(origin));
+    git(["worktree", "add", linked, "-b", "feature"], main);
+    git(["worktree", "add", other, "-b", "other"], main);
+    dateLastReflogEntry(other, hoursAgo(20));
+    dateLastReflogEntry(linked, hoursAgo(30));
+    dateLastReflogEntry(main, hoursAgo(40));
+    const { checked } = setUp(
+      [listed(main)],
+      {},
+      {},
+      {
+        identify: (folder) => identifyRepository(folder, "git"),
+        activity: (folder) => loadWorktreeActivity(folder, "git")
+      }
+    );
+    const order = [other, linked, main];
+    expect(paths(await checked())).toEqual(order);
+
+    git(["switch", "--orphan", "pages"], linked);
+    expect(paths(await checked())).toEqual(order);
+    git(["commit", "--allow-empty", "-m", "news"], origin);
+    git(["fetch"], main);
+    git(["reflog", "expire", "--all"], main);
+    expect(paths(await checked())).toEqual(order);
+  });
+
+  // Stands in for git with a shell script, which Windows cannot run as one.
+  it.skipIf(process.platform === "win32")(
+    "lists a worktree whose status hangs once its time is up, by its reflog, with never more than four gits running (#764)",
+    async () => {
+      const main = toRepoPath(makeRepo());
+      const linked = Array.from({ length: 7 }, (_, i) => `${main}-${i}`);
+      const scratch = makeTempDir("ging-fake-git-");
+      onTestFinished(() => [...linked, main, scratch].forEach(rmrf));
+      for (const at of linked) git(["worktree", "add", "--detach", at], main);
+      const stuck = linked[2];
+      dateLastReflogEntry(stuck, Date.now() + 60_000);
+      const gitPath = path.join(scratch, "git");
+      const log = path.join(scratch, "log");
+      fs.writeFileSync(
+        gitPath,
+        `#!/bin/sh
+echo + >> "${log}"
+sleep 0.05
+case "$PWD $* " in *"${path.basename(stuck)} "*" status "*) exec sleep 60 ;; esac
+git "$@"
+code=$?
+echo - >> "${log}"
+exit $code
+`,
+        { mode: 0o755 }
+      );
+      const { checked } = setUp(
+        [listed(main)],
+        {},
+        {},
+        {
+          identify: (folder) => identifyRepository(folder, gitPath),
+          activity: (folder) =>
+            worktreeActivity({ gitPath, repoPath: folder, deadline: Date.now() + 2_000 })
+        }
+      );
+      const started = Date.now();
+      const told = (await checked())!;
+
+      expect(Date.now() - started).toBeLessThan(8_000);
+      expect(told).toHaveLength(8);
+      expect(told[0]).toMatchObject({ path: stuck, dirty: null });
+      expect(told.slice(1).every(({ dirty }) => dirty === false)).toBe(true);
+      let running = 0;
+      const each = fs
+        .readFileSync(log, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => (running += line === "+" ? 1 : -1));
+      expect(Math.max(...each)).toBeGreaterThan(1);
+      expect(Math.max(...each)).toBeLessThanOrEqual(4);
+    },
+    15_000
+  );
 });
 
 /** A worktree of the list a page was sent. */

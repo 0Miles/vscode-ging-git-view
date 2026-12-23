@@ -759,8 +759,9 @@ if (cliArgs !== null) {
   };
 
   /** Look at the recent list's folders again, and at when their worktrees
-   *  last changed (#763), while a new tab in front shows them: what is found
-   *  comes back through `refreshWelcomePages`. */
+   *  last changed (#763) — not again within half a minute (#764) — while a
+   *  new tab in front shows them: what is found comes back through
+   *  `refreshWelcomePages`. */
   const checkRecentWhileShown = () => {
     const focused = focusedTab();
     if (focused === null || !isNewTab(focused)) return;
