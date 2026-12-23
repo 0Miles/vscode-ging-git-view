@@ -223,6 +223,23 @@ describe("worktreeActivity (real git)", () => {
     expect(await activity(repo)).toEqual({ changedAt: MOVED, dirty: false });
   });
 
+  it("keeps when HEAD last moved on a branch with no commit yet, in a linked worktree too", async () => {
+    const repo = datedRepo();
+    const linked = `${repo}-linked`;
+    onTestFinished(() => rmrf(linked));
+    // What a last entry's name or message may hold beside its time.
+    git(["config", "user.name", "A 1 +0000 b"], repo);
+    git(["worktree", "add", linked, "-b", "linked"], repo);
+    git(["commit", "--allow-empty", "-m", "x> 12 +0000"], linked);
+    moved(linked, LATER);
+    for (const at of [repo, linked]) git(["switch", "--orphan", `none-${path.basename(at)}`], at);
+
+    expect(await activity(repo)).toEqual({ changedAt: MOVED, dirty: false });
+    expect(await activity(linked)).toEqual({ changedAt: LATER, dirty: false });
+    write(repo, "first", AFTER);
+    expect(await activity(repo)).toEqual({ changedAt: AFTER, dirty: true });
+  });
+
   it("falls back on the HEAD commit's committer date where HEAD's reflog has no entry left", async () => {
     const repo = datedRepo();
     git(["reflog", "expire", "--expire=now", "--all"], repo);

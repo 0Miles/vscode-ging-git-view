@@ -84,6 +84,8 @@ function setUp(
   return { changes, checked, clock, onChange };
 }
 
+const hoursAgo = (hours: number) => Date.now() - hours * 3_600_000;
+
 /** Let whatever can go on without anything more do so. */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -514,6 +516,36 @@ describe("createRecentChanges", () => {
 
     git(["checkout", "other"], linked);
     expect(paths(await checked())).toEqual([linked, main]);
+  });
+
+  it("leaves a worktree in its place once it is on a branch with no commit yet, after a fetch and a gc too (#764, real git)", async () => {
+    const origin = toRepoPath(makeRepo());
+    const [main, linked, other] = ["clone", "linked", "other"].map((name) => `${origin}-${name}`);
+    onTestFinished(() => [linked, other, main, origin].forEach(rmrf));
+    git(["clone", origin, main], path.dirname(origin));
+    git(["worktree", "add", linked, "-b", "feature"], main);
+    git(["worktree", "add", other, "-b", "other"], main);
+    dateLastReflogEntry(other, hoursAgo(20));
+    dateLastReflogEntry(linked, hoursAgo(30));
+    dateLastReflogEntry(main, hoursAgo(40));
+    const { checked } = setUp(
+      [listed(main)],
+      {},
+      {},
+      {
+        identify: (folder) => identifyRepository(folder, "git"),
+        activity: (folder) => loadWorktreeActivity(folder, "git")
+      }
+    );
+    const order = [other, linked, main];
+    expect(paths(await checked())).toEqual(order);
+
+    git(["switch", "--orphan", "pages"], linked);
+    expect(paths(await checked())).toEqual(order);
+    git(["commit", "--allow-empty", "-m", "news"], origin);
+    git(["fetch"], main);
+    git(["reflog", "expire", "--all"], main);
+    expect(paths(await checked())).toEqual(order);
   });
 
   // Stands in for git with a shell script, which Windows cannot run as one.

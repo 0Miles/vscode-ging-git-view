@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { type GitRunOptions, runWithin } from "@ging/core/backend/gitRun";
+import { findGitDirs } from "@ging/core/backend/queries/gitDirs";
 import { parseWorkingTreeStatus } from "@ging/core/backend/queries/workingTreeStatus";
 import { answerBy } from "@ging/core/backend/utils/promise";
 
@@ -43,11 +44,30 @@ async function mtimeOf(file: string): Promise<number | null> {
   }
 }
 
+/** The time, in epoch seconds, of the last entry in the file of HEAD's own
+ *  reflog (`logs/HEAD` in the worktree's git dir); null with no such file or
+ *  entry. */
+async function lastEntryInFile(git: GitRunOptions, deadline: number): Promise<string | null> {
+  const dirs = await findGitDirs({ ...git, deadline });
+  if (dirs === null) return null;
+  const file = path.join(dirs.gitDir, "logs", "HEAD");
+  const reflog = await answerBy(
+    deadline,
+    fs.promises.readFile(file, "utf8").catch(() => null)
+  );
+  // `<old> <new> <name> <<email>> <seconds> <zone>`, then a tab and the
+  // message; git keeps `<` and `>` out of the name and the email.
+  const last = reflog?.trimEnd().split("\n").at(-1) ?? "";
+  return /^[^<>]*<[^<>]*> (\d+) [+-]\d+(?:\t|$)/.exec(last)?.[1] ?? null;
+}
+
 /** Epoch ms of when the HEAD of the worktree `git.repoPath` last moved: the
  *  time of the last entry of its own reflog, which a commit, checkout, reset,
  *  merge, rebase or pull adds to and a fetch does not (#764). Not the mtime
  *  of the file it is in: git rewrites that to expire old entries, in every
- *  worktree, as the gc a fetch may start does. With no entry (all expired, or
+ *  worktree, as the gc a fetch may start does. Git reads no reflog of a HEAD
+ *  on a branch with no commit yet (`git switch --orphan`), whose entries stay:
+ *  that one is read from the file. With no entry (all expired, or
  *  `core.logAllRefUpdates` false), its commit's committer date; null when
  *  there is neither, or git could not say. */
 async function headMovedAt(git: GitRunOptions, deadline: number): Promise<number | null> {
@@ -61,7 +81,8 @@ async function headMovedAt(git: GitRunOptions, deadline: number): Promise<number
     "HEAD",
     "--"
   ]);
-  const moved = /@\{(\d+)\}/.exec(entry ?? "")?.[1];
+  const moved =
+    entry === null ? await lastEntryInFile(git, deadline) : (/@\{(\d+)\}/.exec(entry)?.[1] ?? null);
   const seconds =
     moved ?? (await ask(git, deadline, ["log", "-1", "--format=%ct", "HEAD", "--"])) ?? "";
   const at = Number.parseInt(seconds, 10);
