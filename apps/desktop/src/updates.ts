@@ -7,7 +7,9 @@
  *
  * - Which copies update themselves, and which only tell (`updateKind`).
  *   Elsewhere nothing is made, so nothing goes on the network: the .deb
- *   (installing one needs root) and an unpackaged build.
+ *   (installing one needs root) and an unpackaged build. A copy installed
+ *   from a clone (ADR-0043) updates from that clone instead, on every
+ *   platform (sourceUpdate.ts).
  * - When: a minute after the app starts, then once a day while it runs, one
  *   check at a time. A version found is downloaded in the background; on
  *   macOS, the user is told of it.
@@ -37,7 +39,7 @@ export const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
  *  packaged mac app, `notify`: it tells of a new version, which the user
  *  downloads (it is ad-hoc signed, and Squirrel.Mac replaces only a Developer
  *  ID signed app). */
-export type UpdateKind = "nsis" | "appImage" | "notify";
+export type UpdateKind = "nsis" | "appImage" | "notify" | "source";
 
 /** The copies electron-updater updates. */
 export type SelfUpdateKind = Exclude<UpdateKind, "notify">;
@@ -50,6 +52,8 @@ export type UpdateWhere = {
   env: Readonly<Record<string, string | undefined>>;
   /** `process.execPath`: the executable this process runs. */
   execPath: string;
+  /** Whether this copy was installed from a clone (sourceUpdate.ts). */
+  fromSource: boolean;
 };
 
 /** Whether `file` is inside the folder `dir`, as POSIX paths: Linux's. */
@@ -71,9 +75,20 @@ function isInside(file: string, dir: string): boolean {
  * that app's image, which electron-updater's AppImageUpdater would delete and
  * replace with GING's (#711 F1). So this copy is an AppImage only when its
  * own executable is inside APPDIR.
+ *
+ * A copy installed from a clone, on any platform, updates from that clone
+ * (`source`, ADR-0043): never from the Releases, whose version would replace
+ * it with another kind of copy.
  */
-export function updateKind({ platform, packaged, env, execPath }: UpdateWhere): UpdateKind | null {
+export function updateKind({
+  platform,
+  packaged,
+  env,
+  execPath,
+  fromSource
+}: UpdateWhere): UpdateKind | null {
   if (!packaged) return null;
+  if (fromSource) return "source";
   if (platform === "win32") return "nsis";
   if (platform === "darwin") return "notify";
   if (platform !== "linux") return null;
@@ -362,7 +377,14 @@ export function createUpdateController({
         return;
       }
       const sayDownloading = (version: string) =>
-        void show({ type: "info", message: l10n.t("desktop.update.downloading", version) });
+        void show({
+          type: "info",
+          // From a clone, "downloading" is building it there.
+          message: l10n.t(
+            kind === "source" ? "desktop.update.building" : "desktop.update.downloading",
+            version
+          )
+        });
       let outcome: Outcome;
       if (running === null) {
         askedFor = true;

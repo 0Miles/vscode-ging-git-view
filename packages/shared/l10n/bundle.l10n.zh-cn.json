@@ -625,6 +625,7 @@
   "desktop.update.unavailable": "此 GING 副本不会自动更新，请从 Releases 页面下载新版本。",
   "desktop.update.upToDate": "GING {0} 已是最新版本。",
   "desktop.update.downloading": "正在下载 GING {0}，下载完成后会询问是否重新启动。",
+  "desktop.update.building": "正在从你的 clone 构建 GING {0}，构建完成后会询问是否重新启动。",
   "desktop.update.ready": "GING {0} 已可安装。",
   "desktop.update.readyDetail": "立即重新启动以完成更新，或稍后再说：GING 退出时会安装。",
   "desktop.update.restartNow": "立即重新启动",

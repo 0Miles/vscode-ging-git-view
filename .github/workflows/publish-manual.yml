@@ -16,22 +16,25 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      # The unit tests run on Node, the extension's and the app's runtime
+      # (scripts/vitest-on-node.js, ADR-0044).
       - uses: actions/setup-node@v7
         with:
           node-version: 20
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run test
-      # vsce 4 needs Node 22; --oidc arrived in 4.1.0
+      - run: bun install --frozen-lockfile
+      - run: bun run test
+      # The .vsix, packaged on bun: apps/vscode's `vsix` builds it and runs
+      # vsce (dependencies are bundled by esbuild, so --no-dependencies).
+      - run: bun run vsix
+      # vsce 4 needs Node 22; --oidc arrived in 4.1.0. Publishing stays on
+      # Node: Trusted Publishing's token exchange is not run on bun anywhere
+      # before it would be here (ADR-0044).
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      # dependencies are bundled by esbuild and pnpm's node_modules layout
-      # cannot be scanned by vsce, so --no-dependencies is required. The
-      # extension is the apps/vscode workspace package; vsce runs there.
-      - run: npx @vscode/vsce@4.1.0 package --no-dependencies
-        working-directory: apps/vscode
       - name: Publish to VS Code Marketplace
         run: npx @vscode/vsce@4.1.0 publish --oidc --no-dependencies --packagePath ./*.vsix
         working-directory: apps/vscode

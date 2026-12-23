@@ -34,7 +34,7 @@ on:
       - apps/desktop/build-resources/**
       - apps/desktop/package.json
       - apps/desktop/esbuild.js
-      - pnpm-lock.yaml
+      - bun.lock
       # The update controller (#711), and the main process that starts it.
       - apps/desktop/src/update*.ts
       - apps/desktop/src/main.ts
@@ -68,13 +68,10 @@ jobs:
       GING_UPDATE_FEED: http://127.0.0.1:47123/
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: oven-sh/setup-bun@v2
         with:
-          # electron and its dependencies require Node >=22.12
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
       # `--config` alone (localFeedConfig.js says why), the version and the
       # output folder through the env. No CSC_* secrets: unsigned, as the
       # release's are.
@@ -83,7 +80,7 @@ jobs:
         run: |
           for version in 0.0.2 0.0.1; do
             GING_UPDATE_VERSION="$version" GING_UPDATE_OUTPUT="dist-update/$version" \
-              pnpm --filter @ging/desktop run package ${{ matrix.target }} \
+              bun run --filter @ging/desktop package ${{ matrix.target }} \
                 --config smoke/localFeedConfig.js
             ls apps/desktop/dist-update/$version
           done
@@ -100,7 +97,7 @@ jobs:
           grep -q "provider: generic" "$yml"
           grep -qF "$GING_UPDATE_FEED" "$yml"
           for version in 0.0.1 0.0.2; do
-            node apps/desktop/smoke/updateFeed.js "$(ls apps/desktop/dist-update/$version/latest*.yml)" "$version"
+            bun apps/desktop/smoke/updateFeed.js "$(ls apps/desktop/dist-update/$version/latest*.yml)" "$version"
           done
       - name: Install 0.0.1 (Windows)
         if: runner.os == 'Windows'
@@ -135,16 +132,16 @@ jobs:
           echo "GING_E2E_UPDATE_INSTALLED=$dir" >> "$GITHUB_ENV"
       - name: Make the inspectable copy
         shell: bash
-        run: node apps/desktop/smoke/installedApp.js inspectable "$GING_EXE" "$RUNNER_TEMP/ging-inspectable"
+        run: bun apps/desktop/smoke/installedApp.js inspectable "$GING_EXE" "$RUNNER_TEMP/ging-inspectable"
       - name: Run the update E2E on the inspectable copy
         shell: bash
         run: |
           echo "GING_E2E_APP=$GING_INSPECTABLE_EXE GING_E2E_UPDATE_INSTALLED=$GING_E2E_UPDATE_INSTALLED"
           export GING_E2E_APP="$GING_INSPECTABLE_EXE"
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a pnpm --filter @ging/desktop exec playwright test e2e/autoUpdate.spec.ts
+            xvfb-run -a bun run --filter @ging/desktop test:e2e e2e/autoUpdate.spec.ts
           else
-            pnpm --filter @ging/desktop exec playwright test e2e/autoUpdate.spec.ts
+            bun run --filter @ging/desktop test:e2e e2e/autoUpdate.spec.ts
           fi
         env:
           GING_E2E_UPDATE_FEED: ${{ env.GING_UPDATE_FEED }}

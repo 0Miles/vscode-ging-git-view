@@ -107,13 +107,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag }}
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: oven-sh/setup-bun@v2
         with:
-          # electron and its dependencies require Node >=22.12
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
       # The installers carry the release's version; a dry run's keep the
       # package's own 0.0.0.
       # No CSC_* secrets: the macOS app is ad-hoc signed (electron-builder.yml)
@@ -123,7 +120,7 @@ jobs:
         shell: bash
         run: |
           version="${TAG#v}"
-          pnpm --filter @ging/desktop run package ${{ matrix.target }} \
+          bun run --filter @ging/desktop package ${{ matrix.target }} \
             ${version:+"-c.extraMetadata.version=$version"}
         env:
           TAG: ${{ inputs.tag }}
@@ -138,7 +135,7 @@ jobs:
           version="${TAG#v}"
           read -r feed flags <<< "$FEED"
           # shellcheck disable=SC2086 # flags: none, or --blockmap
-          node apps/desktop/smoke/updateFeed.js "apps/desktop/dist/$feed" "${version:-0.0.0}" $flags
+          bun apps/desktop/smoke/updateFeed.js "apps/desktop/dist/$feed" "${version:-0.0.0}" $flags
         env:
           TAG: ${{ inputs.tag }}
           FEED: ${{ matrix.feed }}
@@ -188,7 +185,7 @@ jobs:
           echo "GING_EXE=$exe" >> "$GITHUB_ENV"
       - name: Read the installed app's fuses
         shell: bash
-        run: node apps/desktop/smoke/installedApp.js fuses "$GING_EXE"
+        run: bun apps/desktop/smoke/installedApp.js fuses "$GING_EXE"
       # A diagnosis, not a check (ADR-0039): on windows-latest every start of
       # the installed app that went past its main script died 0x80000003.
       # The files electron-builder put in win-unpacked that the install lacks,
@@ -208,20 +205,20 @@ jobs:
           comm -12 "$RUNNER_TEMP/unpacked.txt" "$RUNNER_TEMP/installed.txt" | while read -r f; do
             cmp -s "apps/desktop/dist/win-unpacked/$f" "$installed/$f" || echo "$f"
           done | head -50
-          node apps/desktop/smoke/installedApp.js starts "$GING_EXE"
-          node apps/desktop/smoke/installedApp.js starts apps/desktop/dist/win-unpacked/GING.exe
-          pnpm --filter @ging/desktop exec install-electron
-          electron=$(cd apps/desktop && node -p "require('electron')")
-          node apps/desktop/smoke/installedApp.js starts "$electron" "$PWD/apps/desktop"
+          bun apps/desktop/smoke/installedApp.js starts "$GING_EXE"
+          bun apps/desktop/smoke/installedApp.js starts apps/desktop/dist/win-unpacked/GING.exe
+          bun run --filter @ging/desktop electron:install
+          electron=$(cd apps/desktop && bun -p "require('electron')")
+          bun apps/desktop/smoke/installedApp.js starts "$electron" "$PWD/apps/desktop"
       # The app draws nothing as a helper, but Electron on Linux needs a
       # display to start at all; git, run by the app, would have the app's.
       - name: Run git's helpers through the installed app
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a node apps/desktop/smoke/installedApp.js helpers "$GING_EXE"
+            xvfb-run -a bun apps/desktop/smoke/installedApp.js helpers "$GING_EXE"
           else
-            node apps/desktop/smoke/installedApp.js helpers "$GING_EXE"
+            bun apps/desktop/smoke/installedApp.js helpers "$GING_EXE"
           fi
       # Playwright drives Electron through --inspect, which the installed
       # app's fuse refuses: a copy with that one fuse on, made here and
@@ -229,7 +226,7 @@ jobs:
       # helpers run as the installed app's do.
       - name: Make the inspectable copy
         shell: bash
-        run: node apps/desktop/smoke/installedApp.js inspectable "$GING_EXE" "$RUNNER_TEMP/ging-inspectable"
+        run: bun apps/desktop/smoke/installedApp.js inspectable "$GING_EXE" "$RUNNER_TEMP/ging-inspectable"
       - name: Run the askpass and interactive rebase E2E on the inspectable copy
         shell: bash
         run: |
@@ -237,10 +234,10 @@ jobs:
           tests=(e2e/askpass.spec.ts e2e/interactiveRebase.spec.ts)
           if [ "$RUNNER_OS" = Linux ]; then
             GING_E2E_APP="$GING_INSPECTABLE_EXE" xvfb-run -a \
-              pnpm --filter @ging/desktop exec playwright test "${tests[@]}"
+              bun run --filter @ging/desktop test:e2e "${tests[@]}"
           else
             GING_E2E_APP="$GING_INSPECTABLE_EXE" \
-              pnpm --filter @ging/desktop exec playwright test "${tests[@]}"
+              bun run --filter @ging/desktop test:e2e "${tests[@]}"
           fi
       # The `ging` command (#710): where each platform's installer put it.
       # GING_CLI is that command, for the steps after this one.
@@ -282,10 +279,10 @@ jobs:
           echo "GING_E2E_CLI=$GING_CLI GING_E2E_APP=$GING_INSPECTABLE_EXE"
           if [ "$RUNNER_OS" = Linux ]; then
             GING_E2E_CLI="$GING_CLI" GING_E2E_APP="$GING_INSPECTABLE_EXE" xvfb-run -a \
-              pnpm --filter @ging/desktop exec playwright test e2e/cliShim.spec.ts
+              bun run --filter @ging/desktop test:e2e e2e/cliShim.spec.ts
           else
             GING_E2E_CLI="$GING_CLI" GING_E2E_APP="$GING_INSPECTABLE_EXE" \
-              pnpm --filter @ging/desktop exec playwright test e2e/cliShim.spec.ts
+              bun run --filter @ging/desktop test:e2e e2e/cliShim.spec.ts
           fi
       # And the command goes with the app: last, as nothing after it runs the
       # installed app.

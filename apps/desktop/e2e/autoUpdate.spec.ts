@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -124,9 +124,10 @@ async function requested(
     .toBe(true);
 }
 
-/** Until `running` has exited, by itself. */
-async function exitOf(running: ElectronApplication, timeout: number): Promise<void> {
-  const child = running.process();
+/** Until the app's process has exited, by itself. The process rather than the
+ *  ElectronApplication: Playwright drops what is behind that once the app is
+ *  gone, and its `process()` throws from then on. */
+async function exitOf(child: ChildProcess, timeout: number): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(
@@ -331,7 +332,9 @@ test("an installer that does not match the channel file's sha512 is not installe
 test("0.0.1 downloads 0.0.2, is answered Restart Now, and 0.0.2 is what is installed", async () => {
   const installers = newInstallers();
   feed = await serve(wanted("GING_E2E_UPDATE_NEW"));
-  const running = await launchOld();
+  // Taken now: the app quits as soon as its box is answered, which may be
+  // before the test sees the box.
+  const child = (await launchOld()).process();
 
   await expect
     .poll(() => boxes().length, {
@@ -341,7 +344,7 @@ test("0.0.1 downloads 0.0.2, is answered Restart Now, and 0.0.2 is what is insta
     .toBeGreaterThan(0);
   // The stand-in answered the first button: Restart Now, #711's first.
   expect(boxes()[0]?.buttons?.[0]).toBe("Restart Now");
-  await exitOf(running, 60_000);
+  await exitOf(child, 60_000);
   app = null;
 
   await expect

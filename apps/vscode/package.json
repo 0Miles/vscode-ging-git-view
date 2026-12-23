@@ -35,14 +35,14 @@
   "main": "./out/extension.js",
   "scripts": {
     "typecheck": "tsc -p . --noEmit && tsc -p tests --noEmit",
-    "vscode:prepublish": "pnpm run clean && pnpm run copy-docs && pnpm run package",
-    "package": "pnpm -w run typecheck && pnpm -w run lint && node esbuild.js --production",
-    "clean": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\"",
-    "copy-docs": "node -e \"for (const f of ['README.md', 'CHANGELOG.md', 'LICENSE', 'resources/icon.png']) require('fs').copyFileSync('../../' + f, f)\"",
-    "compile": "pnpm run clean && node esbuild.js",
-    "test:ext": "pnpm run compile && pnpm run compile-tests && vscode-test",
+    "vsix": "bun run clean && bun run copy-docs && bun run package && bun x --bun @vscode/vsce@4.1.0 package --no-dependencies",
+    "package": "bun run --cwd ../.. typecheck && bun run --cwd ../.. lint && bun esbuild.js --production",
+    "clean": "bun -e \"require('fs').rmSync('out',{recursive:true,force:true})\"",
+    "copy-docs": "bun -e \"for (const f of ['README.md', 'CHANGELOG.md', 'LICENSE', 'resources/icon.png']) require('fs').copyFileSync('../../' + f, f)\"",
+    "compile": "bun run clean && bun esbuild.js",
+    "test:ext": "bun run compile && bun run compile-tests && vscode-test",
     "compile-tests": "tsc -p tests/extension/tsconfig.json && tsc-alias -p tests/extension/tsconfig.json",
-    "watch:esbuild": "node esbuild.js --watch",
+    "watch:esbuild": "bun esbuild.js --watch",
     "watch:tsc": "tsc -p . --noEmit --watch"
   },
   "dependencies": {

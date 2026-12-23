@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { rmrf } from "@ging/core/tests/helpers";
 
 /**
- * `scripts/check-l10n.js` is what CI runs (`pnpm run l10n:check`), so, as with
+ * `scripts/check-l10n.js` is what CI runs (`bun run l10n:check`), so, as with
  * `checkAdr.test.ts`, these tests spawn the real script against a throwaway
  * workspace and hold it to its exit code and the key it names. The workspace has
  * the repo's own split layout — manifest and package.nls.* in apps/vscode, the

@@ -6,11 +6,12 @@
   "main": "./out/main.js",
   "scripts": {
     "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.web.json --noEmit",
-    "clean": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\"",
-    "compile": "pnpm run clean && node esbuild.js",
+    "clean": "bun -e \"require('fs').rmSync('out',{recursive:true,force:true})\"",
+    "compile": "bun run clean && bun esbuild.js",
     "start": "electron .",
+    "electron:install": "install-electron",
     "test:e2e": "playwright test",
-    "package": "pnpm run clean && node esbuild.js --production && electron-builder --publish never"
+    "package": "bun run clean && bun esbuild.js --production && electron-builder --publish never"
   },
   "devDependencies": {
     "@electron/fuses": "1.8.0",

@@ -7,7 +7,7 @@ import { getWebviewLocalizedStrings } from "@ging/webview/webviewL10n";
 
 /**
  * Every key the webview asks for must exist in every shipped l10n bundle.
- * A key missing from all three bundles slips past `pnpm l10n:check` (which only
+ * A key missing from all three bundles slips past `bun run l10n:check` (which only
  * compares the translations against English) and the webview then shows the
  * raw key string as its label or tooltip.
  */

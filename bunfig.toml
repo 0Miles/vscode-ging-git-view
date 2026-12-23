@@ -1,0 +1,12 @@
+# bun is this repo's package manager and the runtime its scripts and tools run
+# on (ADR-0044).
+
+[install]
+# Each package sees only what it lists, as pnpm's layout did: the internal
+# packages' boundaries rest on it (ADR-0026).
+linker = "isolated"
+
+[run]
+# `bun run` runs a tool whose shebang says node (vitest, tsc, electron-builder,
+# playwright) on bun.
+bun = true

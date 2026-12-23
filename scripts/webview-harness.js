@@ -14,7 +14,7 @@
  *
  * The page loads one of the webview's two entries (ADR-0031):
  *   --entry=vscode   (the default) apps/vscode/out/web.min.js, the bundle the
- *                    extension ships, so `pnpm run compile` has to run first.
+ *                    extension ships, so `bun run compile` has to run first.
  *   --entry=desktop  packages/webview/src/desktop/main.ts as the desktop app
  *                    starts it (apps/desktop/src/web/page.ts), bundled here.
  *
@@ -29,7 +29,7 @@
  * and loads; the suites that check the pages build theirs elsewhere (#603).
  *
  * Usage:
- *   pnpm run compile                                  # for --entry=vscode
+ *   bun run compile                                  # for --entry=vscode
  *   node scripts/webview-harness.js [--entry=desktop [--page=settings|window|welcome]] [--out=<folder>]
  *                                                     # writes out/webview-harness/<entry>/
  *   (cd out/webview-harness/vscode && python3 -m http.server 8771)
@@ -245,14 +245,19 @@ function shippedPalette() {
  * @param {{ stylesheet: string, script: string }} assets
  */
 function placeEntryBundle(entry, out, assets) {
+  // Read and written, not copied: bun's copyFileSync clones the file on
+  // macOS, keeping its modification time, and the specs ask that every file
+  // be written by this run (#603, ADR-0044).
+  /** @type {(from: string, to: string) => void} */
+  const copy = (from, to) => fs.writeFileSync(to, fs.readFileSync(from));
   if (entry === "vscode") {
     // Both come out of the extension's compile: the bundle and the stylesheet it serves.
     const bundle = path.join(APP, "out", "web.min.js");
     if (!fs.existsSync(bundle)) {
-      throw new Error(bundle + " is missing; run `pnpm run compile` first.");
+      throw new Error(bundle + " is missing; run `bun run compile` first.");
     }
-    fs.copyFileSync(bundle, path.join(out, assets.script));
-    fs.copyFileSync(path.join(APP, "media", "main.css"), path.join(out, assets.stylesheet));
+    copy(bundle, path.join(out, assets.script));
+    copy(path.join(APP, "media", "main.css"), path.join(out, assets.stylesheet));
   } else {
     // The desktop entry as the app starts it (apps/desktop/src/web/page.ts),
     // with the options apps/vscode/esbuild.js builds the VS Code entry with.
@@ -266,7 +271,7 @@ function placeEntryBundle(entry, out, assets) {
       outfile: path.join(out, assets.script),
       logLevel: "silent"
     });
-    fs.copyFileSync(path.join(WEBVIEW, "media", "main.css"), path.join(out, assets.stylesheet));
+    copy(path.join(WEBVIEW, "media", "main.css"), path.join(out, assets.stylesheet));
   }
 }
 
