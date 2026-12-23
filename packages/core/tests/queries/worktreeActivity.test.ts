@@ -269,6 +269,143 @@ describe("worktreeActivity (real git)", () => {
   });
 });
 
+// The repository may be one the user never opened, found by a scan (#765): what
+// its own config names is not theirs, and no program of it runs.
+describe("worktreeActivity, whose config names programs (real git)", () => {
+  /** A script that leaves a mark when it runs, then does `body`. */
+  function marking(body = "cat") {
+    const dir = makeTempDir("ging-marking-").replaceAll("\\", "/");
+    onTestFinished(() => rmrf(dir));
+    const [script, mark] = [`${dir}/run.sh`, `${dir}/ran`];
+    fs.writeFileSync(script, `#!/bin/sh\necho ran >> '${mark}'\n${body}\n`);
+    fs.chmodSync(script, 0o755);
+    return {
+      dir,
+      script,
+      ran: () => fs.existsSync(mark),
+      forget: () => fs.rmSync(mark, { force: true })
+    };
+  }
+
+  /** Have the filter `name` stand on every file of `repo`, and `f` be as long
+   *  as committed but written since: only then does git run its filter to know
+   *  whether it changed. */
+  function filtered(repo: string, name: string, content: string, at = AFTER) {
+    const info = path.resolve(repo, out(repo, "rev-parse", "--git-path", "info"));
+    fs.mkdirSync(info, { recursive: true });
+    fs.writeFileSync(path.join(info, "attributes"), `* filter=${name}\n`);
+    write(repo, "f", at, content);
+  }
+
+  it.each(["x", "a.b", "q'x", "Ünï"])(
+    "runs no filter of the repository's own named %s, and still tells whether the file changed",
+    async (name) => {
+      const { script, ran } = marking();
+      const repo = datedRepo();
+      git(["config", `filter.${name}.clean`, script], repo);
+      git(["config", `filter.${name}.process`, script], repo);
+      git(["config", `filter.${name}.required`, "true"], repo);
+
+      filtered(repo, name, "y");
+      expect(await activity(repo)).toEqual({ changedAt: AFTER, dirty: true });
+      filtered(repo, name, "x");
+      expect(await activity(repo)).toEqual({ changedAt: MOVED, dirty: false });
+      expect(ran()).toBe(false);
+    }
+  );
+
+  it("runs none set in a file its config includes, or for one worktree alone", async () => {
+    const { dir, script, ran } = marking();
+    const repo = datedRepo();
+    fs.writeFileSync(`${dir}/included`, `[filter "x"]\n\tclean = ${script}\n`);
+    git(["config", "include.path", `${dir}/included`], repo);
+    filtered(repo, "x", "y");
+    expect(await activity(repo)).toEqual({ changedAt: AFTER, dirty: true });
+
+    git(["config", "--unset", "include.path"], repo);
+    git(["config", "extensions.worktreeConfig", "true"], repo);
+    git(["config", "--worktree", "filter.x.clean", script], repo);
+    expect(await activity(repo)).toEqual({ changedAt: AFTER, dirty: true });
+    expect(ran()).toBe(false);
+  });
+
+  it("does not say whether it has changes where a filter's name is one git takes no setting for from outside", async () => {
+    const { script, ran } = marking();
+    const repo = datedRepo();
+    git(["config", "filter.a=b.clean", script], repo);
+    filtered(repo, "a=b", "y");
+    expect(await activity(repo)).toEqual({ changedAt: MOVED, dirty: null });
+    expect(ran()).toBe(false);
+  });
+
+  it("runs the user's own filters, over one the repository has by the same name", async () => {
+    const own = marking("tr y x");
+    const theirs = marking();
+    const repo = datedRepo();
+    const gitconfig = `${own.dir}/gitconfig`;
+    fs.writeFileSync(gitconfig, `[filter "x"]\n\tclean = ${own.script}\n\trequired\n`);
+    const asUser = () =>
+      worktreeActivity({
+        gitPath: "git",
+        repoPath: repo,
+        gitEnv: { GIT_CONFIG_GLOBAL: gitconfig }
+      });
+
+    // Clean, as the filter has it: what is committed is "x".
+    filtered(repo, "x", "y");
+    expect(await asUser()).toEqual({ changedAt: MOVED, dirty: false });
+    expect(own.ran()).toBe(true);
+
+    git(["config", "filter.x.clean", theirs.script], repo);
+    git(["config", "filter.x.required", "false"], repo);
+    expect(await asUser()).toEqual({ changedAt: MOVED, dirty: false });
+    expect(theirs.ran()).toBe(false);
+  });
+
+  it("runs nothing a submodule's own config names, and sees it on another commit but not changes in it", async () => {
+    const { script, ran, forget } = marking();
+    const repo = datedRepo();
+    const from = makeRepo();
+    onTestFinished(() => rmrf(from));
+    git(["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from, "sub"], repo);
+    git(["commit", "-m", "sub"], repo);
+    moved(repo, MOVED);
+    const sub = path.join(repo, "sub");
+    git(["config", "core.fsmonitor", script], sub);
+    git(["config", "filter.x.clean", script], sub);
+    filtered(sub, "x", "y");
+    forget();
+    expect(await activity(repo)).toEqual({ changedAt: MOVED, dirty: false });
+    expect(ran()).toBe(false);
+
+    git(
+      ["-c", "user.name=T", "-c", "user.email=t@t.com", "commit", "--allow-empty", "-m", "n"],
+      sub
+    );
+    forget();
+    expect((await activity(repo)).dirty).toBe(true);
+    expect(ran()).toBe(false);
+  });
+
+  it("fetches nothing a partial clone lacks, by a command its config names", async () => {
+    const { script, ran } = marking("exit 1");
+    const repo = datedRepo();
+    git(["config", "core.repositoryFormatVersion", "1"], repo);
+    git(["config", "extensions.partialClone", "origin"], repo);
+    git(["config", "remote.origin.url", "ssh://host/repo"], repo);
+    git(["config", "remote.origin.promisor", "true"], repo);
+    git(["config", "protocol.allow", "always"], repo);
+    git(["config", "core.sshCommand", script], repo);
+    const head = out(repo, "rev-parse", "HEAD");
+    const object = path.join(repo, ".git", "objects", head.slice(0, 2), head.slice(2));
+    // Read-only, which Windows does not remove.
+    fs.chmodSync(object, 0o666);
+    fs.rmSync(object);
+    expect(await activity(repo)).toEqual({ changedAt: expect.any(Number), dirty: null });
+    expect(ran()).toBe(false);
+  });
+});
+
 // Stands in for git with a shell script, which Windows cannot run as one.
 describe.skipIf(process.platform === "win32")("worktreeActivity, git slow", () => {
   /** A git that runs `body` first, its arguments in `$*`. */
@@ -291,6 +428,24 @@ describe.skipIf(process.platform === "win32")("worktreeActivity, git slow", () =
       dirty: null
     });
     expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("asks for no status where its config cannot be read, or not in time: its changes unknown (#765)", async () => {
+    const repo = datedRepo();
+    write(repo, "f", AFTER);
+    const asked = path.join(makeTempDir("ging-git-status-"), "asked");
+    onTestFinished(() => rmrf(path.dirname(asked)));
+    for (const config of ["exit 129", "exec sleep 60"]) {
+      const gitPath = gitThat(
+        `case " $* " in *" config "*) ${config} ;; *" status "*) echo x > "${asked}" ;; esac\nexec git "$@"`
+      );
+      const started = Date.now();
+      // eslint-disable-next-line no-await-in-loop -- each timed on its own
+      const did = await worktreeActivity({ gitPath, repoPath: repo, deadline: started + 1_500 });
+      expect(did).toEqual({ changedAt: MOVED, dirty: null });
+      expect(Date.now() - started).toBeLessThan(5_000);
+    }
+    expect(fs.existsSync(asked)).toBe(false);
   });
 
   it("runs one git at a time, with a reflog or without", async () => {
