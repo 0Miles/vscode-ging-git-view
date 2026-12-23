@@ -14,6 +14,14 @@ import type { SimpleGit } from "simple-git";
 const submodulePath = (entry: string): string | null =>
   entry.startsWith("160000 ") ? entry.slice(entry.indexOf("\t") + 1) : null;
 
+/** The submodules in `index` (`git ls-files --stage -z`) that are initialised
+ *  in the working tree `folder`: their paths, as git spells them. */
+export const initialisedIn = (index: string, folder: string): string[] => {
+  const paths = index.split("\0").flatMap((entry) => submodulePath(entry) ?? []);
+  // Once each: one in conflict has an entry for each side.
+  return [...new Set(paths)].filter((at) => fs.existsSync(path.join(folder, at, ".git")));
+};
+
 /**
  * The submodules initialised in the linked worktree `worktree`, whose git dir
  * is `gitDir`, `git` bound to any worktree of its repository: their paths, as
@@ -32,10 +40,7 @@ export async function submodulesIn(
   } catch {
     /* an index git cannot read: nor can it tell what a removal would lose */
   }
-  const populated = index.split("\0").flatMap((entry) => {
-    const at = submodulePath(entry);
-    return at !== null && fs.existsSync(path.join(worktree, at, ".git")) ? [at] : [];
-  });
-  if (populated.length > 0) return populated;
+  const initialised = initialisedIn(index, worktree);
+  if (initialised.length > 0) return initialised;
   return fs.existsSync(path.join(gitDir, "modules")) ? [] : null;
 }

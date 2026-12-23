@@ -297,9 +297,23 @@ export function addSubmodule(repo: string): string {
   return library;
 }
 
-/** Initialise the submodules of `worktree`. */
+/** `addSubmodule`, `sub` with a submodule of its own, `sub/nested`, which its
+ *  `.gitmodules` sets to `ignore = all`; the folders for the caller to remove. */
+export function addNestedSubmodule(repo: string): string[] {
+  const add = ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add"];
+  const [library, inner] = [makeRepo(), makeRepo()];
+  git([...add, inner, "nested"], library);
+  git(["config", "-f", ".gitmodules", "submodule.nested.ignore", "all"], library);
+  git(["add", ".gitmodules"], library);
+  git(["commit", "-qm", "add a submodule"], library);
+  git([...add, library, "sub"], repo);
+  git(["commit", "-qm", "add a submodule"], repo);
+  return [library, inner];
+}
+
+/** Initialise the submodules of `worktree`, and theirs. */
 export function initSubmodules(worktree: string): void {
-  const update = ["submodule", "--quiet", "update", "--init"];
+  const update = ["submodule", "--quiet", "update", "--init", "--recursive"];
   git(["-c", "protocol.file.allow=always", ...update], worktree);
 }
 

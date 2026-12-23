@@ -17,6 +17,7 @@ import type { SimpleGit } from "simple-git";
 
 import { basisDate } from "@ging/core/backend/queries/branchRedundancy";
 import { scanBranchRedundancy } from "@ging/core/backend/queries/scanBranchRedundancy";
+import { changesIn } from "@ging/core/backend/queries/worktreeChanges";
 import {
   detachedFromIn,
   inProgressIn,
@@ -34,7 +35,6 @@ import {
   type WorktreeCleanupCandidates,
   type WorktreeCleanupInput
 } from "./worktreeCleanup";
-import { SHOW_UNTRACKED } from "./worktreeRemoval";
 
 export type WorktreeCleanupDeps = {
   branchFacts: BranchFacts;
@@ -125,28 +125,12 @@ async function readDetachedFrom(
   return from;
 }
 
-/** The worktree's changes as `git status --porcelain` lists them, untracked
- *  files included whatever `status.showUntrackedFiles` says, and what changed
- *  in a submodule whatever its `ignore` does (#783): a forced removal loses
- *  those as well. A failed read is `unknown`, never clean.
- *
- *  `--branch` puts a `## <branch>` header first in every successful read, so
- *  a read that printed nothing failed: simple-git reports a git that exits
- *  non-zero, or is killed, without a word on stderr as a success with empty
- *  output, and empty output is what a clean worktree gives without it. */
+/** Whether the worktree has changes a forced removal loses, those in its
+ *  submodules included. A failed read is `unknown`, never clean. */
 async function readChanges(git: SimpleGit, worktree: string): Promise<WorktreeChanges> {
-  const status = await tryRaw(git, [
-    "-C",
-    worktree,
-    ...SHOW_UNTRACKED,
-    "status",
-    "--porcelain",
-    "--branch",
-    "--ignore-submodules=none"
-  ]);
-  const lines = (status ?? "").split(/\r?\n/).filter((line) => line !== "");
-  if (lines.length === 0 || !lines[0].startsWith("## ")) return "unknown";
-  return lines.length === 1 ? "clean" : "dirty";
+  const changed = await changesIn(git, worktree);
+  if (changed === null) return "unknown";
+  return changed.length === 0 ? "clean" : "dirty";
 }
 
 export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {

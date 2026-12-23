@@ -32,6 +32,7 @@ import * as path from "node:path";
 import type { SimpleGit } from "simple-git";
 
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
+import { changesIn, SHOW_UNTRACKED } from "@ging/core/backend/queries/worktreeChanges";
 import { inProgressIn, linkedGitDirs } from "@ging/core/backend/queries/worktreeInProgress";
 import { submodulesIn } from "@ging/core/backend/queries/worktreeSubmodules";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
@@ -306,29 +307,8 @@ type Judged = Extract<WorktreeBatchOutcome, { kind: "removed" | "folderLeft" | "
 
 export type WorktreeRemoval = ReturnType<typeof createWorktreeRemoval>;
 
-/** Untracked files are listed whatever the user's own
- *  `status.showUntrackedFiles` says (#782): under `no`, git neither names them
- *  nor refuses to delete them. Given as config, not as an option of `status`:
- *  `git worktree remove` takes none, and hands it on to the `git status` it
- *  checks with; so does `git status`, to the one it runs in each submodule. */
-export const SHOW_UNTRACKED = ["-c", "status.showUntrackedFiles=normal"];
-
 /** `file`, under `root`, as git spells it from there. */
 const toGitPath = (root: string, file: string) => path.relative(root, file).replace(/\\/g, "/");
-
-/** Each path `git status --porcelain -z` lists: a renamed or copied entry's
- *  both. */
-function changedPaths(out: string): string[] {
-  const fields = out.split("\0");
-  const paths: string[] = [];
-  for (let i = 0; i < fields.length; i++) {
-    const entry = fields[i];
-    if (entry.length < 4) continue;
-    paths.push(entry.slice(3));
-    if (entry[0] === "R" || entry[0] === "C") paths.push(fields[++i] ?? "");
-  }
-  return paths;
-}
 
 /** `link` as a list line: its place in `root`, and what it points to. */
 const linkLine = (root: string, link: WorktreeLink) =>
@@ -340,34 +320,13 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   /** A removal under way: a second is not started meanwhile. */
   let running = false;
 
-  /** What `worktree` has to lose: each path changed or untracked — what
-   *  `git worktree remove` itself refuses to delete without `--force` — as
-   *  git spells it from the worktree's root. Null when git cannot say, which a
-   *  read without the header `--branch` puts first is: simple-git reports a
-   *  git that failed without a word as one that printed nothing. */
-  const changes = async (worktree: string): Promise<string[] | null> => {
-    try {
-      // A client is not made for a folder no longer there: git cannot say.
-      const out = await deps
-        .gitClientFor(worktree)
-        .raw([
-          ...SHOW_UNTRACKED,
-          "status",
-          "--porcelain",
-          "--branch",
-          "-z",
-          "--ignore-submodules=none"
-        ]);
-      const header = out.startsWith("## ") ? out.indexOf("\0") : -1;
-      return header === -1 ? null : changedPaths(out.slice(header + 1));
-    } catch {
-      return null;
-    }
-  };
+  /** What `worktree`, of `repo`'s, has to lose, its submodules' changes
+   *  included; null when git cannot say. */
+  const changes = (repo: string, worktree: string) => changesIn(deps.gitClientFor(repo), worktree);
 
   /** Whether `worktree` has anything to lose; null when git cannot say. */
-  const dirty = async (worktree: string): Promise<boolean | null> => {
-    const changed = await changes(worktree);
+  const dirty = async (repo: string, worktree: string): Promise<boolean | null> => {
+    const changed = await changes(repo, worktree);
     return changed === null ? null : changed.length > 0;
   };
 
@@ -521,7 +480,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     if (links.length === 0) {
       // With submodules only `--force` removes it, and git then checks
       // nothing: whether it has changes to lose is looked at here, before.
-      const changed = submodules === null ? null : await dirty(worktree);
+      const changed = submodules === null ? null : await dirty(repo, worktree);
       if (changed !== null) {
         if (changed && !(await mayLose("changes"))) {
           target.reopen();
@@ -535,7 +494,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         failure !== null &&
         (await registered(repo, worktree)) === true &&
         (await disk.exists(worktree)) &&
-        (await dirty(worktree)) === true
+        (await dirty(repo, worktree)) === true
       ) {
         if (!(await mayLose("changes"))) {
           target.reopen();
@@ -550,9 +509,9 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     const linkPaths = new Set(links.map((link) => toGitPath(worktree, link.path)));
     // Git for Windows lists an untracked junction as the folder it reaches:
     // `?? shared/`, with the slash a folder takes.
-    const onlyLinks = (changed: readonly string[], also: readonly string[] = []) =>
-      changed.every((p) => linkPaths.has(p.endsWith("/") ? p.slice(0, -1) : p) || also.includes(p));
-    const before = await changes(worktree);
+    const onlyLinks = (changed: readonly string[]) =>
+      changed.every((p) => linkPaths.has(p.endsWith("/") ? p.slice(0, -1) : p));
+    const before = await changes(repo, worktree);
     // Asked before any link is taken out: dismissed, the worktree is as it was.
     let force = false;
     if (before !== null && !onlyLinks(before)) {
@@ -575,17 +534,14 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     }
     // Clean before: a tracked link taken out is a deletion git will not
     // remove without `--force`, so it is added — unasked, as nothing but the
-    // links goes. One in a submodule makes the submodule the change. Changed
-    // past the links meanwhile, it is not: git refuses, and that is said as
-    // such. With submodules, whose going was said yes to, git needs it anyway.
+    // links goes. Changed past the links meanwhile, in a submodule or not, it
+    // is not: git refuses, and that is said as such. With submodules, whose
+    // going was said yes to, git needs it anyway.
     let changedOnceUnlinked = false;
     if (!force && before !== null) {
-      const after = await changes(worktree);
+      const after = await changes(repo, worktree);
       if (after !== null) {
-        const unlinkedIn = (submodules ?? []).filter((submodule) =>
-          [...linkPaths].some((link) => link.startsWith(`${submodule}/`))
-        );
-        if (onlyLinks(after, unlinkedIn)) force = after.length > 0 || submodules !== null;
+        if (onlyLinks(after)) force = after.length > 0 || submodules !== null;
         else changedOnceUnlinked = true;
       }
     }

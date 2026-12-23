@@ -16,6 +16,7 @@ import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup
 import type { WorktreeCleanupCandidate } from "@ging/shared/types";
 
 import {
+  addNestedSubmodule,
   addSubmodule,
   git,
   initSubmodules,
@@ -582,6 +583,25 @@ describe("a worktree with submodules (#783)", () => {
       clean: "clean",
       changed: "dirty",
       untracked: "dirty"
+    });
+  });
+
+  it("has the changes counted in a submodule of a submodule, set to `ignore = all` there", async () => {
+    const main = makeRepo();
+    const folders = [main, makeTempDir("ngg-wtc-"), ...addNestedSubmodule(main)];
+    onTestFinished(() => folders.forEach(rmrf));
+    for (const name of ["clean", "changed"]) {
+      const worktree = path.join(folders[1], name);
+      git(["worktree", "add", "-q", "-b", name, worktree, "main"], main);
+      initSubmodules(worktree);
+    }
+    fs.writeFileSync(path.join(folders[1], "changed", "sub", "nested", "f"), "changed");
+
+    const { payload } = await cleanupFor().build(main);
+
+    expect(byName(payload.candidates, (c) => c.changes)).toEqual({
+      clean: "clean",
+      changed: "dirty"
     });
   });
 });

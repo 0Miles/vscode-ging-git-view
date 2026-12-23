@@ -17,6 +17,7 @@ import {
 } from "@ging/core/extension/worktreeRemoval";
 
 import {
+  addNestedSubmodule,
   addSubmodule,
   fakePorts,
   git,
@@ -67,6 +68,44 @@ function repoWithSubmodule(initialised = true): { main: string; linked: string }
   if (initialised) initSubmodules(linked);
   return { main, linked };
 }
+
+/** `repoWithSubmodule`, `sub` holding a submodule `nested` set to `ignore = all`
+ *  there, with a change not committed in it. */
+function repoWithNestedChange(): { main: string; linked: string; changed: string } {
+  const main = toRepoPath(makeRepo());
+  made.push(main, ...addNestedSubmodule(main));
+  const linked = toRepoPath(path.join(place(), "linked"));
+  git(["worktree", "add", linked, "-b", "linked"], main);
+  initSubmodules(linked);
+  const changed = path.join(linked, "sub", "nested", "f");
+  fs.writeFileSync(changed, "changed");
+  return { main, linked, changed };
+}
+
+/** `repoWithSubmodule`, the submodule holding a committed link `shared` to
+ *  `kept`. */
+function repoWithLinkInSubmodule(kept: string): { main: string; linked: string } {
+  const main = toRepoPath(makeRepo());
+  const library = addSubmodule(main);
+  made.push(main, library);
+  linkFolder(kept, path.join(library, "shared"));
+  git(["add", "shared"], library);
+  git(["commit", "-qm", "a link"], library);
+  git(["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--remote"], main);
+  git(["commit", "-qam", "move the submodule"], main);
+  const linked = toRepoPath(path.join(place(), "linked"));
+  git(["worktree", "add", linked, "-b", "linked"], main);
+  initSubmodules(linked);
+  return { main, linked };
+}
+
+/** A disk on which `file` is written as a link is taken out. */
+const writingMeanwhile = (file: string): Partial<WorktreeRemovalDisk> => ({
+  unlink: async (link) => {
+    await nodeWorktreeDisk.unlink(link);
+    fs.writeFileSync(file, "meanwhile");
+  }
+});
 
 /** A link at `link` to the folder `target`: a junction on Windows, which
  *  needs no privilege, a symlink elsewhere. */
@@ -845,19 +884,9 @@ describe("remove", () => {
     });
 
     it("removes one holding links, in the worktree and committed in the submodule, and leaves what they point to", async () => {
-      const main = toRepoPath(makeRepo());
       const kept = sentinel();
-      const library = addSubmodule(main);
-      made.push(main, library);
-      linkFolder(kept, path.join(library, "shared"));
-      git(["add", "shared"], library);
-      git(["commit", "-qm", "a link"], library);
-      git(["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--remote"], main);
-      git(["commit", "-qam", "move the submodule"], main);
+      const { main, linked } = repoWithLinkInSubmodule(kept);
       ignore(main, "node_modules");
-      const linked = toRepoPath(path.join(place(), "linked"));
-      git(["worktree", "add", linked, "-b", "linked"], main);
-      initSubmodules(linked);
       linkFolder(kept, path.join(linked, "node_modules"));
       const h = harness(main);
       h.answer("worktree.remove.action", "worktree.remove.forceAction");
@@ -867,6 +896,61 @@ describe("remove", () => {
       expect(h.questions()).toHaveLength(2);
       expect(worktreePaths(main)).toEqual([main]);
       expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+    });
+
+    it("removes a clean one whose only link is outside the submodule and ignored", async () => {
+      const { main, linked } = repoWithSubmodule();
+      const kept = sentinel();
+      ignore(main, "node_modules");
+      linkFolder(kept, path.join(linked, "node_modules"));
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+
+      expect(h.questions()).toHaveLength(2);
+      expect(h.events).toEqual(["release", `git worktree remove --force ${linked}`, "refresh"]);
+      expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+    });
+
+    it.each([
+      ["in the submodule it was taken out of", true],
+      ["in a submodule no link was taken out of", false]
+    ])("does not force away a change made %s as a link is taken out", async (_, inside) => {
+      const kept = sentinel();
+      const { main, linked } = inside ? repoWithLinkInSubmodule(kept) : repoWithSubmodule();
+      const link = path.join(linked, inside ? "sub/shared" : "node_modules");
+      if (!inside) {
+        ignore(main, "node_modules");
+        linkFolder(kept, link);
+      }
+      const file = path.join(linked, "sub", "f");
+      const h = harness(main, writingMeanwhile(file));
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+      expect(h.errors()).toEqual([
+        [expect.stringContaining(`worktree.remove.unlinkNeedsForce|${linked}`)]
+      ]);
+      expect(h.events).toEqual(["release", `git worktree remove ${linked}`, "refresh", "reopen"]);
+      expect(fs.readFileSync(file, "utf8")).toBe("meanwhile");
+      expect(fs.realpathSync.native(link)).toBe(fs.realpathSync.native(kept));
+    });
+
+    it("asks of a change in a submodule's own submodule, which is set to `ignore = all`", async () => {
+      const { main, linked, changed } = repoWithNestedChange();
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction", undefined);
+
+      expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+
+      expect(h.questions().map(({ message }) => message)).toEqual([
+        `worktree.remove.confirm|${linked}`,
+        `worktree.remove.submodulesPrompt|${linked}`,
+        `worktree.remove.forcePrompt|${linked}`
+      ]);
+      expect(fs.readFileSync(changed, "utf8")).toBe("changed");
     });
 
     it("does not force one whose changes git cannot say", async () => {
@@ -1490,6 +1574,33 @@ describe("removeMany", () => {
       ]);
       expect(worktreePaths(main)).toEqual([main, b]);
       expect(fs.existsSync(path.join(b, "sub", "untracked.txt"))).toBe(true);
+    });
+
+    it("fails for a change in a submodule's own submodule it was not told of", async () => {
+      const { main, linked, changed } = repoWithNestedChange();
+      const h = harness(main);
+
+      expect(await run(h, [item(h, main, linked, { loseSubmodules: true })])).toEqual([
+        {
+          kind: "failed",
+          reason: `worktree.remove.failed|${linked}: worktree.remove.forcePrompt|${linked}`
+        }
+      ]);
+      expect(fs.readFileSync(changed, "utf8")).toBe("changed");
+    });
+
+    it("does not force away a change made in the submodule as its link is taken out", async () => {
+      const { main, linked } = repoWithLinkInSubmodule(sentinel());
+      const file = path.join(linked, "sub", "f");
+      const h = harness(main, writingMeanwhile(file));
+
+      expect(await run(h, [item(h, main, linked, { loseSubmodules: true })])).toEqual([
+        {
+          kind: "failed",
+          reason: expect.stringContaining(`worktree.remove.unlinkNeedsForce|${linked}`)
+        }
+      ]);
+      expect(fs.readFileSync(file, "utf8")).toBe("meanwhile");
     });
 
     it("removes one whose submodule is not initialised unforced, told nothing", async () => {
