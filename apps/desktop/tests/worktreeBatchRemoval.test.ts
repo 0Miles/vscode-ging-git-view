@@ -656,6 +656,22 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
       expect(shown()).toEqual([{ shows: a, focused: true, standalone: false }]);
     });
 
+    it("skips the row holding a detached one it skipped too, whose new commit stays (#778)", async () => {
+      const { main, a, window, removeMany } = setUp();
+      const inner = `${a}/inner`;
+      git(["worktree", "add", "--detach", inner], main);
+      const tab = await window.openRepo(main);
+      const ticked = [rowOf(a, { force: true }), rowOf(inner, { force: true })];
+      const commit = commitIn(inner);
+
+      expect(await removeMany(tab.id, ticked)).toEqual([
+        { kind: "skipped", reason: `worktree.remove.holdsWorktree|${a}|${inner}` },
+        moved
+      ]);
+
+      expect(out(inner, "rev-parse", "HEAD")).toBe(commit);
+    });
+
     it("skips one listed on its branch and detached since", async () => {
       const { a, window, main, removeMany } = setUp();
       const tab = await window.openRepo(main);
