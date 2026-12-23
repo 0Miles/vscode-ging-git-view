@@ -32,7 +32,7 @@ describe("evalPromises", () => {
   });
 });
 
-// A look at a disk that does not answer never ends (#764).
+// A look at a disk that does not answer never ends (#763).
 describe("answerBy", () => {
   it("answers what the reading does in time", async () => {
     await expect(answerBy(Date.now() + 5_000, Promise.resolve("there"))).resolves.toBe("there");

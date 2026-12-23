@@ -820,7 +820,7 @@
   "desktop.worktreeCleanup.merged": "已合并",
   "desktop.worktreeCleanup.squashMerged": "已 squash merge",
   "desktop.worktreeCleanup.idleDays": "闲置 {0} 天",
-  "desktop.worktreeCleanup.dirty": "有未提交的变更",
+  "desktop.worktreeCleanup.dirty": "有未提交的更改",
   "desktop.worktreeCleanup.unknownChanges": "无法判断有没有更改",
   "desktop.worktreeCleanup.current": "当前的 worktree",
   "desktop.worktreeCleanup.openElsewhere": "在独立标签页中打开",

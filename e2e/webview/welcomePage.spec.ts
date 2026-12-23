@@ -286,6 +286,32 @@ for (const width of [900, 320]) {
   });
 }
 
+for (const { pressed, selector, asks } of [
+  { pressed: "Open Folder", selector: ".welcomeAction", asks: { command: "openFolder" } },
+  {
+    pressed: "a recent repository",
+    selector: ".recentOpen",
+    asks: { command: "openRecent", path: WELCOME.recent[0].path }
+  },
+  {
+    pressed: "a worktree of the recent changes",
+    selector: ".changedOpen",
+    asks: { command: "openChangedWorktree", path: WELCOME.changed[0].path }
+  }
+]) {
+  test(`a press on ${pressed} is not lost when the host sends the same state before it ends (#763)`, async ({
+    page
+  }) => {
+    await hostSays(page, welcomeState());
+    await page.locator(selector).first().hover();
+    await page.mouse.down();
+    await hostSays(page, welcomeState());
+    await page.mouse.up();
+
+    expect((await posted(page)).slice(2)).toEqual([asks]);
+  });
+}
+
 test("the main area says the recent changes are being worked out, then that there are none", async ({
   page
 }) => {
@@ -324,6 +350,35 @@ test("the keyboard goes on from the left column down the recent changes, each st
   });
 });
 
+test("a recent repository's name is whole while its long path is cut", async ({ page }) => {
+  const recent = ["my-project", "client-portal", "ging-git-view"].map((name) => ({
+    path: `/Users/someone/projects/work/clients/${name}`,
+    name,
+    missing: false
+  }));
+  await hostSays(page, welcomeState({ ...WELCOME, recent }));
+
+  // Measured in fractions of a pixel: a box any narrower than its text is
+  // drawn with an ellipsis, though scrollWidth and clientWidth round alike.
+  const rows = await page.locator(".welcomeSide .recentOpen").evaluateAll((els) =>
+    els.map((el) => {
+      const name = el.querySelector(".recentName")!;
+      const path = el.querySelector(".recentPath")!;
+      const text = el.ownerDocument.createRange();
+      text.selectNodeContents(name);
+      return {
+        name: name.textContent,
+        nameCutBy: Math.max(
+          0,
+          text.getBoundingClientRect().width - name.getBoundingClientRect().width
+        ),
+        pathCut: path.scrollWidth > path.clientWidth
+      };
+    })
+  );
+  expect(rows).toEqual(recent.map(({ name }) => ({ name, nameCutBy: 0, pathCut: true })));
+});
+
 test("a recent repository's long name is cut short, its remove button still in the row", async ({
   page
 }) => {
@@ -333,7 +388,9 @@ test("a recent repository's long name is cut short, its remove button still in t
   expect(await sidewaysOverflow(page)).toEqual([0, 0, 0, 0]);
   await expect(side.locator(".recentMissing")).toBeVisible();
   const row = (await side.locator(".recentRepo").boundingBox())!;
+  const missing = (await side.locator(".recentMissing").boundingBox())!;
   const forget = (await side.locator(".recentForget").boundingBox())!;
+  expect(missing.x + missing.width).toBeLessThanOrEqual(forget.x);
   expect(forget.x + forget.width).toBeLessThanOrEqual(row.x + row.width);
 });
 

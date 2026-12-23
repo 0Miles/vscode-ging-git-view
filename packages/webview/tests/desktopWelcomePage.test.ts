@@ -133,6 +133,21 @@ describe("the desktop entry on a new tab's page", () => {
     expect(main()).toBe(columns[1]);
   });
 
+  it("leaves a column's elements in place when a state says the same of it, so a press spanning the state is not lost", async () => {
+    await load();
+    hear(STATE);
+    const buttons = () => Array.from(welcome().querySelectorAll("button"));
+    const before = buttons();
+
+    hear(structuredClone(STATE));
+    expect(buttons().map((button) => before.indexOf(button))).toEqual(before.map((_, i) => i));
+
+    // Only the recent changes worked out anew: the left column stays.
+    hear({ ...STATE, welcome: { ...WELCOME, changed: WELCOME.changed!.slice(1) } });
+    expect(main().querySelectorAll("button")).toHaveLength(1);
+    expect(side().querySelector("button")).toBe(before[0]);
+  });
+
   it("offers Open Folder, Clone Repository, Initialize Repository and the recent list, a folder that is gone marked", async () => {
     await load();
     hear(STATE);

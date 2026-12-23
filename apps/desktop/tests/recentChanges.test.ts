@@ -453,6 +453,82 @@ describe("createRecentChanges", () => {
     expect(activity).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves out a worktree whose folder does not answer, lists the others, and works the list out again when asked", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    let answer!: (usable: boolean) => void;
+    const isUsable = vi.fn<NonNullable<Deps["isUsable"]>>((folder) =>
+      folder === "/r/net"
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : Promise.resolve(true)
+    );
+    const times: Record<string, number> = { "/r/app": 1, "/r/lib": 2, "/r/net": 9 };
+    const { changes, clock, onChange } = setUp(
+      [listed("/r/app"), listed("/r/lib")],
+      {
+        "/r/app": [worktree("/r/app"), worktree("/r/net", { locked: true })],
+        "/r/lib": [worktree("/r/lib")]
+      },
+      times,
+      { isUsable }
+    );
+
+    changes.check();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(changes.list()).toBeNull();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(paths(changes.list())).toEqual(["/r/lib", "/r/app"]);
+
+    // Asked again once the last no longer stands (#764), it is worked out
+    // again — at once, no second look started at the folder whose first has
+    // not ended: each holds a thread every read of the disk needs.
+    times["/r/app"] = 3;
+    clock.now += 60_000;
+    changes.check();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(paths(changes.list())).toEqual(["/r/app", "/r/lib"]);
+    expect(isUsable.mock.calls.filter(([folder]) => folder === "/r/net")).toHaveLength(1);
+
+    // That look ended at last, the folder is looked at anew, and listed.
+    answer(true);
+    await vi.advanceTimersByTimeAsync(0);
+    clock.now += 60_000;
+    changes.check();
+    await vi.advanceTimersByTimeAsync(0);
+    answer(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(paths(changes.list())).toEqual(["/r/net", "/r/app", "/r/lib"]);
+  });
+
+  it("lists the working tree of a repository whose git dir is apart from it, first once a file changes in it, and no row for the git dir (real git)", async () => {
+    const base = toRepoPath(makeTempDir("ging-separate-"));
+    const other = toRepoPath(makeRepo());
+    onTestFinished(() => [base, other].forEach(rmrf));
+    const work = `${base}/work`;
+    git(["init", "--template=", "-b", "main", `--separate-git-dir=${base}/sep.git`, work], base);
+    fs.writeFileSync(path.join(work, "f"), "new");
+    const later = Date.now() / 1000 + 60;
+    fs.utimesSync(path.join(work, "f"), later, later);
+    const { checked } = setUp(
+      [listed(other), listed(work)],
+      {},
+      {},
+      {
+        identify: (folder) => identifyRepository(folder, "git"),
+        activity: (folder) => loadWorktreeActivity(folder, "git"),
+        isUsable: undefined
+      }
+    );
+
+    expect((await checked())?.map(({ path: at, dirty }) => [at, dirty])).toEqual([
+      [work, true],
+      [other, false]
+    ]);
+  });
+
   it("lists a linked worktree the app never opened, first once a file changes in it (real git)", async () => {
     const main = toRepoPath(makeRepo());
     const linked = `${main}-feature`;

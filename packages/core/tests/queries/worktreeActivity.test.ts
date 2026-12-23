@@ -8,6 +8,7 @@ import { worktreeActivity } from "@ging/core/backend/queries/worktreeActivity";
 import {
   dateLastReflogEntry,
   git,
+  makeMergeConflict,
   makeRepo,
   makeTempDir,
   out,
@@ -99,6 +100,16 @@ describe("worktreeActivity (real git)", () => {
     fs.utimesSync(path.join(repo, "new folder"), BEFORE / 1000, BEFORE / 1000);
 
     expect(await activity(repo)).toEqual({ changedAt: LATER, dirty: true });
+  });
+
+  it("counts a file in conflict, in a worktree stopped in a merge", async () => {
+    const repo = makeMergeConflict(["f"]);
+    onTestFinished(() => rmrf(repo));
+    // Later than the merge's commits, which are made now.
+    const later = (Math.floor(Date.now() / 1000) + 3600) * 1000;
+    fs.utimesSync(path.join(repo, "f"), later / 1000, later / 1000);
+
+    expect(await activity(repo)).toEqual({ changedAt: later, dirty: true });
   });
 
   it("sees untracked files whatever status.showUntrackedFiles says", async () => {
