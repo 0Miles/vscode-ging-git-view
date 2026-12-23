@@ -405,7 +405,10 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
         ticked.map(({ row, asked: { force, loseAutostash } }) => ({
           worktree: row.path,
           force,
-          loseAutostash
+          loseAutostash,
+          // As the facts were measured, not as `listed`: that is read after
+          // the deep check, which a commit may be made during (#780).
+          shown: { branch: row.candidate.branch, head: row.candidate.head }
         })),
         // From the main worktree: the Tab's own may be gone by then.
         () => deps.list(main),

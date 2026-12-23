@@ -813,6 +813,7 @@
   "desktop.worktree.cannotRemove.asking": "The Tab it is open in is waiting for your answer",
   "desktop.worktree.cannotRemove.mainElsewhere": "The main worktree is open in another Tab: close that Tab to go back to it here",
   "desktop.worktree.cannotRemove.openedMeanwhile": "{0} was opened in another Tab while you were asked: nothing was removed",
+  "desktop.worktree.cannotRemove.headMoved": "Another commit is checked out there than when it was listed: it was not removed",
   "desktop.worktree.cannotRemove.noMain": "This Tab has no main worktree to go back to",
   "desktop.worktree.cannotRemove.kept": "A Tab showing it stayed on it: nothing was removed",
   "desktop.sideView.cleanUpWorktrees": "Clean Up Worktrees…",

@@ -22,10 +22,11 @@ const wt = (name: string) => `/repos/alpha-${name}`;
 /** 2026-01-11T00:00:00Z. */
 const NOW_SEC = 1_768_089_600;
 const DAY = 86_400;
+const HEAD = "0123456789abcdef0123456789abcdef01234567";
 
 const entry = (path: string, extra: Partial<WorktreeEntry> = {}): WorktreeEntry => ({
   path,
-  head: "0123456789abcdef0123456789abcdef01234567",
+  head: HEAD,
   branch: path.slice("/repos/alpha-".length) || "main",
   detached: false,
   bare: false,
@@ -44,7 +45,7 @@ function candidate(
   return {
     path: wt(name),
     branch: name,
-    head: "0123456789abcdef0123456789abcdef01234567",
+    head: HEAD,
     facts: { merged: false, redundant: false, inactive: false, ...facts },
     changes: "clean",
     inProgress: null,
@@ -76,7 +77,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 type Scan = Awaited<ReturnType<WorktreeCleanupTabDeps["cleanup"]["scan"]>>;
 type Batch = {
-  rows: { worktree: string; force: boolean; loseAutostash: boolean }[];
+  rows: Parameters<WorktreeCleanupTabDeps["removeMany"]>[0][number][];
   list: () => Promise<WorktreeEntry[]>;
   signal: AbortSignal;
   onProgress: (index: number, outcome: WorktreeBatchOutcome | { kind: "running" }) => void;
@@ -411,8 +412,8 @@ describe("removing the worktrees ticked", () => {
       deleteBranches: false
     });
     expect(batches[0].rows).toEqual([
-      { worktree: wt("a"), force: false, loseAutostash: false },
-      { worktree: wt("c"), force: true, loseAutostash: true }
+      { worktree: wt("a"), force: false, loseAutostash: false, shown: { branch: "a", head: HEAD } },
+      { worktree: wt("c"), force: true, loseAutostash: true, shown: { branch: null, head: HEAD } }
     ]);
     await batches[0].list();
     expect(listedAt).toEqual([MAIN]);
@@ -431,7 +432,7 @@ describe("removing the worktrees ticked", () => {
       ],
       deleteBranches: false
     });
-    expect(batches[0].rows).toEqual([
+    expect(batches[0].rows).toMatchObject([
       { worktree: wt("a"), force: true, loseAutostash: false },
       { worktree: wt("b"), force: false, loseAutostash: true }
     ]);
