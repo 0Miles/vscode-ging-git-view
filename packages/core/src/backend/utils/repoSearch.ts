@@ -37,6 +37,9 @@ async function submoduleRepos(repo: string): Promise<string[]> {
   return checks.filter((d): d is string => d !== null);
 }
 
+/** Told a folder a search walked, and the names of the folders in it. */
+type OnRead = (folder: string, names: string[]) => void;
+
 /**
  * The repositories in `directory` and up to `maxDepth` folders below it, each
  * with the initialised submodules its `.gitmodules` declares. Folders in or
@@ -52,17 +55,24 @@ async function submoduleRepos(repo: string): Promise<string[]> {
  * without a `.git` entry is walked though it lies inside a working tree, whose
  * repository is not among those found (#765). With `untrusted`, what is found
  * may be nobody's the user knows: git is asked by `isUntrustedRepository`.
+ * `onRead` is told each folder walked, one before those below it, with the
+ * names of the folders seen in it, and `.git` where it has one git takes for
+ * no repository (#766).
  */
 export function searchDirectoryForRepos(
   directory: string,
   maxDepth: number,
   gitPath: string,
   knownRepoPaths: string[],
-  { onlyBelow = false, untrusted = false }: { onlyBelow?: boolean; untrusted?: boolean } = {}
+  {
+    onlyBelow = false,
+    untrusted = false,
+    onRead
+  }: { onlyBelow?: boolean; untrusted?: boolean; onRead?: OnRead } = {}
 ): Promise<string[]> {
   const ask = untrusted ? isUntrustedRepository : isGitRepository;
   const isRepository = (folder: string) => ask(folder, gitPath);
-  return search(directory, maxDepth, isRepository, knownRepoPaths, !onlyBelow);
+  return search(directory, maxDepth, isRepository, knownRepoPaths, !onlyBelow, onRead);
 }
 
 async function search(
@@ -70,7 +80,8 @@ async function search(
   maxDepth: number,
   isRepository: (folder: string) => Promise<boolean>,
   knownRepoPaths: string[],
-  askGit: boolean
+  askGit: boolean,
+  onRead?: OnRead
 ): Promise<string[]> {
   if (knownRepoPaths.some((r) => directory === r || directory.startsWith(r + "/"))) {
     return [];
@@ -78,7 +89,8 @@ async function search(
 
   // A `.git` entry git does not take for a repository (an empty folder, say)
   // is not one, and the walk goes on below it.
-  const isRepo = (askGit || (await hasGitEntry(directory))) && (await isRepository(directory));
+  const hasEntry = await hasGitEntry(directory);
+  const isRepo = (askGit || hasEntry) && (await isRepository(directory));
   if (isRepo) {
     // Also surface any git submodules declared in the repo's .gitmodules.
     return [directory, ...(await submoduleRepos(directory))];
@@ -100,8 +112,14 @@ async function search(
     }
   }
 
+  // One that came since it was looked for has not been asked about.
+  onRead?.(directory, [
+    ...(hasEntry ? [".git"] : []),
+    ...dirs.map((dir) => dir.slice(directory.length + 1))
+  ]);
+
   const results = await evalPromises(dirs, 2, (dir) =>
-    search(dir, maxDepth - 1, isRepository, knownRepoPaths, false)
+    search(dir, maxDepth - 1, isRepository, knownRepoPaths, false, onRead)
   );
   return results.flat();
 }

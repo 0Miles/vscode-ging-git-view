@@ -398,7 +398,8 @@ test("the repositories in a scan directory are among the recent changes, not in 
 
 /** A scan directory of this test's, with a clone of one repository at each of
  *  `names` in it, added in the new tab in front (#766). The minute between a
- *  folder's coming or going there and the rescan is two seconds. */
+ *  folder's coming or going there and the rescan is two seconds, and the 20
+ *  seconds between looks at the folders in it, on Windows, are four. */
 async function withScanDirectory(...names: string[]) {
   const origin = fixtureRepo();
   const code = path.join(scratch, "code");
@@ -411,6 +412,7 @@ async function withScanDirectory(...names: string[]) {
   const clones = names.map(cloneTo);
   const electronApp = await launch();
   await shortenWaits(electronApp, 60_000, 2000);
+  await shortenWaits(electronApp, 20_000, 4000);
   const welcome = await focusedNewTabPage(electronApp);
   await answerFolderDialog(electronApp, code);
   await welcome.getByRole("button", { name: "Add Scan Directory..." }).click();

@@ -35,6 +35,14 @@ export type ScanDirectories = {
   /** The repositories last found in `directory`, or in every folder, each
    *  path once: none in one that cannot be read, or not scanned yet. */
   repos(directory?: string): string[];
+  /** The folders the last scan of `directory` read, by path, each with the
+   *  names of the folders in it then: no repository is one, nor a folder that
+   *  could not be read (#766). */
+  foldersRead(directory: string): FoldersRead;
+  /** Whether `directory` said, when last looked at, what is in it or that it
+   *  cannot be read: false while it does not answer, or was never looked at
+   *  (#766). */
+  answers(directory: string): boolean;
   /** A folder has not been scanned once yet: `repos` may be about to have
    *  more. */
   pending(): boolean;
@@ -56,23 +64,29 @@ export type ScanDirectories = {
   dispose(): void;
 };
 
+export type FoldersRead = ReadonlyMap<string, readonly string[]>;
+
 type ScanDirectoriesDeps = {
   /** The global tier. */
   store: StateStore;
   /** Whether `directory` is a folder there now that can be read; never
    *  rejects. */
   isReadable: (directory: string) => Promise<boolean>;
-  /** The repositories in `directory`. */
-  search: (directory: string) => Promise<string[]>;
+  /** The repositories in `directory`; `onRead` is told each folder read for
+   *  them. */
+  search: (
+    directory: string,
+    onRead: (folder: string, names: readonly string[]) => void
+  ) => Promise<string[]>;
   /** The time it is, in epoch ms. */
   now?: () => number;
   /** What `list`, `repos` or `pending` says changed. */
   onChange: () => void;
 };
 
-/** What a folder was last found to hold, and when (epoch ms); `repos` null
- *  when it could not be read. */
-type Scanned = { at: number; repos: string[] | null };
+/** What a folder was last found to hold, by reading which folders, and when
+ *  (epoch ms); `repos` null when it could not be read, or has not answered yet. */
+type Scanned = { at: number; repos: string[] | null; read: FoldersRead; answers: boolean };
 
 /** Whether `directory` is a folder there now that can be read: `isReadable`
  *  as the main process answers it. */
@@ -90,10 +104,15 @@ export async function isReadableDirectory(directory: string): Promise<boolean> {
  *  but not one whose working tree `directory` is only a folder of: with
  *  dotfiles in a repository at the home folder, `~/code` is still the
  *  repositories in it. */
-export function searchScanDirectory(directory: string, gitPath: string): Promise<string[]> {
+export function searchScanDirectory(
+  directory: string,
+  gitPath: string,
+  onRead?: (folder: string, names: readonly string[]) => void
+): Promise<string[]> {
   return searchDirectoryForRepos(directory, SCAN_DEPTH, gitPath, [], {
     onlyBelow: true,
-    untrusted: true
+    untrusted: true,
+    onRead
   });
 }
 
@@ -130,10 +149,15 @@ export function createScanDirectories({
   };
 
   /** Write down what `directory` holds, and tell it if that is news. */
-  const record = (directory: string, repos: string[] | null) => {
+  const record = (
+    directory: string,
+    repos: string[] | null,
+    read: FoldersRead = new Map(),
+    answers = true
+  ) => {
     if (disposed || !directories.includes(directory)) return;
     const before = scanned.get(directory);
-    scanned.set(directory, { at: now(), repos });
+    scanned.set(directory, { at: now(), repos, read, answers });
     if (before === undefined || !sameRepos(before.repos, repos)) onChange();
   };
 
@@ -141,8 +165,14 @@ export function createScanDirectories({
     again.delete(directory);
     const reading = isReadable(directory);
     // Marked while it does not answer, and scanned whenever it does.
-    if ((await answerBy(Date.now() + FOLDER_TIMEOUT_MS, reading)) === null) record(directory, null);
-    record(directory, (await reading) ? await search(directory).catch(() => null) : null);
+    if ((await answerBy(Date.now() + FOLDER_TIMEOUT_MS, reading)) === null) {
+      record(directory, null, undefined, false);
+    }
+    const read = new Map<string, readonly string[]>();
+    const searched = (await reading)
+      ? search(directory, (folder, names) => read.set(folder, names))
+      : null;
+    record(directory, (await searched?.catch(() => null)) ?? null, read);
     if (again.has(directory) && !disposed && directories.includes(directory)) return run(directory);
     underWay.delete(directory);
   };
@@ -171,6 +201,8 @@ export function createScanDirectories({
       directory === undefined
         ? [...new Set(directories.flatMap(reposOf))]
         : [...reposOf(directory)],
+    foldersRead: (directory) => scanned.get(directory)?.read ?? new Map(),
+    answers: (directory) => scanned.get(directory)?.answers ?? false,
     pending: () => directories.some((directory) => !scanned.has(directory)),
     add: (added) => {
       const asked = [...new Set(added.map(spelled))];

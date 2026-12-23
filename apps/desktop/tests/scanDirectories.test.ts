@@ -205,7 +205,7 @@ describe("createScanDirectories", () => {
     clock.now += 1;
     scans.check();
     await expect.poll(() => scans.repos()).toEqual(["/code/a", "/code/new", "/w/c"]);
-    expect(search.mock.calls).toEqual([["/code"]]);
+    expect(search.mock.calls.map(([directory]) => directory)).toEqual(["/code"]);
     expect(onChange).toHaveBeenCalledTimes(1);
 
     // The clock set back says nothing of how long ago it was.
@@ -343,6 +343,29 @@ describe("createScanDirectories", () => {
     expect(scans.list()[0].unreadable).toBe(false);
   });
 
+  it("tells a folder that cannot be read from one that does not answer (#766)", async () => {
+    vi.useFakeTimers();
+    let answer!: (there: boolean) => void;
+    const { scans } = setUp(
+      { "/code": [], "/net": [] },
+      {
+        isReadable: (directory) =>
+          directory === "/net"
+            ? new Promise((resolve) => (answer = resolve))
+            : Promise.resolve(directory === "/code")
+      }
+    );
+    scans.add(["/code", "/net", "/gone"]);
+    expect(scans.answers("/code")).toBe(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(scans.list().map((entry) => entry.unreadable)).toEqual([false, true, true]);
+    expect(["/code", "/net", "/gone"].map(scans.answers)).toEqual([true, false, true]);
+
+    answer(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scans.answers("/net")).toBe(true);
+  });
+
   it("says nothing once disposed of, and scans nothing more", async () => {
     const first = held<string[]>();
     const search = vi.fn<(directory: string) => Promise<string[]>>(() => first.promise);
@@ -378,7 +401,7 @@ describe("a scan of the disk (real git)", () => {
     const scans = createScanDirectories({
       store: memoryStore(),
       isReadable: isReadableDirectory,
-      search: (directory) => searchScanDirectory(directory, "git"),
+      search: (directory, onRead) => searchScanDirectory(directory, "git", onRead),
       onChange: () => {}
     });
     onTestFinished(() => scans.dispose());
@@ -387,8 +410,19 @@ describe("a scan of the disk (real git)", () => {
     expect(scans.repos().toSorted()).toEqual([`${dir}/a`, `${dir}/group/b`]);
     expect(scans.list().map((entry) => entry.unreadable)).toEqual([false, true, true]);
 
+    // No repository, nor one too deep to be asked about, is read (#766).
+    expect(new Map(scans.foldersRead(dir))).toEqual(
+      new Map([
+        [dir, ["a", "group"]],
+        [`${dir}/group`, ["b", "deep"]]
+      ])
+    );
+    expect(scans.foldersRead(`${dir}/gone`).size).toBe(0);
+
     repoIn(`${dir}/new`);
+    fs.mkdirSync(`${dir}/group/.git`);
     await scans.rescan();
+    expect(scans.foldersRead(dir).get(`${dir}/group`)).toEqual([".git", "b", "deep"]);
     expect(scans.repos().toSorted()).toEqual([`${dir}/a`, `${dir}/group/b`, `${dir}/new`]);
   });
 

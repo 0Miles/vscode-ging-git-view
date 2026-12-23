@@ -125,7 +125,6 @@ import { reposInSubfolders, type RepoToOpen, repoToOpen } from "./repoToOpen";
 import {
   createScanDirectories,
   isReadableDirectory,
-  SCAN_DEPTH,
   type ScanDirectories,
   searchScanDirectory
 } from "./scanDirectories";
@@ -1825,7 +1824,7 @@ if (cliArgs !== null) {
     const scans = createScanDirectories({
       store: host.storage.global,
       isReadable: isReadableDirectory,
-      search: (directory) => searchScanDirectory(directory, desktopGitPath()),
+      search: (directory, onRead) => searchScanDirectory(directory, desktopGitPath(), onRead),
       // The new tab in front works out what is new among them; with none
       // there, it is had ready for the next one, but for when it changed
       // (#766).
@@ -1849,15 +1848,18 @@ if (cliArgs !== null) {
       logger,
       onChange: refreshWelcomePages
     });
+    const scanOf = (directory: string) => ({
+      repos: scans.repos(directory),
+      read: scans.foldersRead(directory)
+    });
     scanDirWatch = createScanDirWatch({
-      depth: SCAN_DEPTH,
       scanned: async (directory) => {
         await scans.scanOnce(directory);
-        return scans.repos(directory);
+        return scanOf(directory);
       },
       rescan: async (directory) => {
         await scans.rescan(directory);
-        return scans.repos(directory);
+        return scanOf(directory);
       },
       logger
     });
