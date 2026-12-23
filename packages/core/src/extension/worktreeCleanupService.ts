@@ -32,7 +32,7 @@ import {
   type WorktreeCleanupCandidates,
   type WorktreeCleanupInput
 } from "./worktreeCleanup";
-import { changedPaths, onlyLinksToFolders } from "./worktreeRemoval";
+import { changedEntries, onlyLinksToFolders } from "./worktreeRemoval";
 
 export type WorktreeCleanupDeps = {
   branchFacts: BranchFacts;
@@ -126,8 +126,10 @@ async function readDetachedFrom(
 /** The worktree's changes as `git status --porcelain` lists them, untracked
  *  files included whatever `status.showUntrackedFiles` says: a forced removal
  *  loses those as well. Links to folders are none: a removal takes them out
- *  and leaves what they point to (#784). A failed read is `unknown`, never
- *  clean.
+ *  and leaves what they point to (#784) — unless the index holds something
+ *  else there, staged before the link came, which goes with the worktree. A
+ *  failed read is `unknown`, never clean, and so is a link whose target does
+ *  not answer.
  *
  *  `--branch` puts a `## <branch>` header first in every successful read, so
  *  a read that printed nothing failed: simple-git reports a git that exits
@@ -144,8 +146,16 @@ async function readChanges(git: SimpleGit, worktree: string): Promise<WorktreeCh
     "--untracked-files=normal"
   ]);
   if (status === null || !status.startsWith("## ")) return "unknown";
-  const changed = changedPaths(status.slice(status.indexOf("\0") + 1));
-  return (await onlyLinksToFolders(worktree, changed)) ? "clean" : "dirty";
+  const changed = changedEntries(status.slice(status.indexOf("\0") + 1));
+  // Both letters set: what is staged is neither what is committed nor what is
+  // on disk.
+  if (changed.some((entry) => /^[^ ?][^ ]$/.test(entry.status))) return "dirty";
+  const onlyLinks = await onlyLinksToFolders(
+    worktree,
+    changed.flatMap((entry) => entry.paths)
+  );
+  if (onlyLinks === null) return "unknown";
+  return onlyLinks ? "clean" : "dirty";
 }
 
 export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {

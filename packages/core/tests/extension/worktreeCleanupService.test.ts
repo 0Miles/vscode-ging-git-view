@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { type SimpleGit, simpleGit } from "simple-git";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { createBranchFacts, createGitSnapshotReader } from "@ging/core/extension/branchFacts";
 import { loadWorktrees } from "@ging/core/extension/repoWorktrees";
@@ -564,6 +564,8 @@ describe("a worktree whose only changes are links to folders (#784)", () => {
     repo = makeRepo();
     trees = makeTempDir("ngg-wtc-");
     outside = makeTempDir("ngg-wtc-outside-");
+    // Not empty: on Windows git goes into a junction, and lists no empty folder.
+    fs.writeFileSync(path.join(outside, "keep.txt"), "x");
     fs.mkdirSync(path.join(outside, "folder"));
     linkTo(path.join(outside, "folder"), path.join(outside, "inner"));
     // With the slash, git ignores a folder of the name, not a symlink.
@@ -572,9 +574,18 @@ describe("a worktree whose only changes are links to folders (#784)", () => {
     // A tracked folder with a name `outside` has too, for a link to stand in for.
     fs.mkdirSync(path.join(repo, "dir"));
     fs.writeFileSync(path.join(repo, "dir", "inner"), "x");
-    git(["add", "dir"], repo);
+    fs.writeFileSync(path.join(repo, "a.txt"), "x");
+    git(["add", "dir", "a.txt"], repo);
     git(["commit", "-qm", "ignore"], repo);
-    for (const name of ["links", "link-and-file", "link-in-folder", "replaced", "link-to-file"]) {
+    for (const name of [
+      "links",
+      "link-and-file",
+      "link-in-folder",
+      "replaced",
+      "link-to-file",
+      "over-staged-edit",
+      "over-staged-new"
+    ]) {
       git(["worktree", "add", "-q", "-b", name, at(name), "main"], repo);
     }
     linkTo(outside, path.join(at("links"), "node_modules"));
@@ -588,6 +599,16 @@ describe("a worktree whose only changes are links to folders (#784)", () => {
     // `dir/inner` is gone, though a link to a folder is found at its path, past the link.
     rmrf(path.join(at("replaced"), "dir"));
     linkTo(outside, path.join(at("replaced"), "dir"));
+    // Staged content no commit has, a link now where its file was.
+    for (const [name, file] of [
+      ["over-staged-edit", "a.txt"],
+      ["over-staged-new", "new.txt"]
+    ]) {
+      fs.writeFileSync(path.join(at(name), file), "staged only");
+      git(["add", file], at(name));
+      fs.rmSync(path.join(at(name), file));
+      linkTo(outside, path.join(at(name), file));
+    }
     // A symlink to a file needs a privilege on Windows: a plain file there.
     const toFile = path.join(at("link-to-file"), "to-file");
     if (process.platform === "win32") fs.writeFileSync(toFile, "x");
@@ -602,7 +623,9 @@ describe("a worktree whose only changes are links to folders (#784)", () => {
       "link-and-file": ["dirty", false],
       "link-in-folder": ["dirty", false],
       replaced: ["dirty", false],
-      "link-to-file": ["dirty", false]
+      "link-to-file": ["dirty", false],
+      "over-staged-edit": ["dirty", false],
+      "over-staged-new": ["dirty", false]
     });
   });
 
@@ -629,5 +652,44 @@ describe("a worktree whose only changes are links to folders (#784)", () => {
     expect((await said(failing)).links).toEqual(["unknown", false]);
     expect((await said(statusAs(() => ""))).links).toEqual(["unknown", false]);
     expect((await said()).links).toEqual(["clean", true]);
+  });
+
+  it("cannot be told when what a link points at never answers: every row is listed all the same, one with other changes as such", async () => {
+    // A mount that answers nothing: a look through the link never returns.
+    const real = fs.promises.stat;
+    let asked = 0;
+    const stat = vi.spyOn(fs.promises, "stat").mockImplementation(((entry, options) => {
+      // Through the link, or at where it points.
+      const looked = path.resolve(String(entry));
+      if (looked !== dead && path.basename(looked) !== "a-link")
+        return real(entry, options as never);
+      asked++;
+      return new Promise(() => {});
+    }) as typeof fs.promises.stat);
+    onTestFinished(() => stat.mockRestore());
+    const dead = path.join(outside, "dead");
+    fs.mkdirSync(dead);
+    fs.writeFileSync(path.join(dead, "keep.txt"), "x");
+    for (const name of ["dead-link", "dead-link-too", "dead-link-and-file"]) {
+      git(["worktree", "add", "-q", "-b", name, at(name), "main"], repo);
+      linkTo(dead, path.join(at(name), "a-link"));
+      onTestFinished(() => {
+        rmrf(at(name));
+        git(["worktree", "prune"], repo);
+      });
+    }
+    fs.writeFileSync(path.join(at("dead-link-and-file"), "untracked"), "x");
+
+    const listed = {
+      links: ["clean", true],
+      "link-and-file": ["dirty", false],
+      "dead-link": ["unknown", false],
+      "dead-link-too": ["unknown", false],
+      "dead-link-and-file": ["dirty", false]
+    };
+    expect(await said()).toMatchObject(listed);
+    expect(await said()).toMatchObject(listed);
+    // Each look left waiting holds a thread every other file read needs.
+    expect(asked).toBe(1);
   });
 });

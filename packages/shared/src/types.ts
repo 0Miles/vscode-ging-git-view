@@ -543,7 +543,7 @@ export type BranchCleanupPayload = {
 
 /** Whether a worktree has changes a removal would lose: `git status
  *  --porcelain` listed something besides links to folders (`dirty`) or not
- *  (`clean`), or could not be read (`unknown`) — which is never taken for
+ *  (`clean`), or that could not be told (`unknown`) — which is never taken for
  *  clean. */
 export type WorktreeChanges = "clean" | "dirty" | "unknown";
 
