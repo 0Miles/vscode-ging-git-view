@@ -13,6 +13,10 @@ import { runWithin } from "@ging/core/backend/gitRun";
 import { findGitDirs } from "@ging/core/backend/queries/gitDirs";
 import { listWorktrees, parseWorktreeList } from "@ging/core/backend/queries/listWorktrees";
 import {
+  type WorktreeActivity,
+  worktreeActivity
+} from "@ging/core/backend/queries/worktreeActivity";
+import {
   GIT_FOLDER_PLACE_ARGS,
   gitFolderPlaceFor,
   gitFolderPlaceFrom
@@ -38,7 +42,10 @@ export type RepoIdentity = {
    *  git lists as its git dir under the superproject's `.git/modules`. */
   main: string | null;
   /** Every worktree it has, the main one first, as git listed them — a
-   *  submodule's own working tree in place of its git dir (#612). */
+   *  submodule's own working tree in place of its git dir (#612), and so for
+   *  a git dir apart from its working tree (`git init --separate-git-dir`),
+   *  which is left out when the folder asked of does not tell where that
+   *  working tree is (#763). */
   worktrees: WorktreeEntry[];
 };
 
@@ -67,23 +74,26 @@ type AskGitIn = (folder: string, args: readonly string[]) => Promise<string | nu
  *  and its working tree, the one that git dir's `core.worktree` points to,
  *  is listed in its place (#612). A main folder git cannot say anything of
  *  in time — a disk not mounted now — is still the repository's main
- *  worktree, as listed. */
+ *  worktree, as listed. `gitDirListed`: the first one listed is still a git
+ *  dir, whose working tree nothing in it tells. */
 async function withMainWorkingTree(
   worktrees: WorktreeEntry[],
   ask: AskGitIn
-): Promise<{ worktrees: WorktreeEntry[]; main: string | null }> {
+): Promise<{ worktrees: WorktreeEntry[]; main: string | null; gitDirListed: boolean }> {
   const [first, ...rest] = worktrees;
-  if (first === undefined || first.bare) return { worktrees, main: null };
+  if (first === undefined || first.bare) return { worktrees, main: null, gitDirListed: false };
   const place = await ask(first.path, GIT_FOLDER_PLACE_ARGS);
   if (place === null || gitFolderPlaceFrom(place) !== "noWorkTree") {
-    return { worktrees, main: first.path };
+    return { worktrees, main: first.path, gitDirListed: false };
   }
   // git resolves the git dir's `core.worktree`, relative to the git dir, and
   // answers its top as it spells every path it lists. None (a git dir made
   // by `--separate-git-dir`, which has no `core.worktree`) leaves it listed
   // as it is.
   const top = (await ask(first.path, ["rev-parse", "--show-toplevel"]))?.trim() ?? "";
-  return { worktrees: top === "" ? worktrees : [{ ...first, path: top }, ...rest], main: null };
+  return top === ""
+    ? { worktrees, main: null, gitDirListed: true }
+    : { worktrees: [{ ...first, path: top }, ...rest], main: null, gitDirListed: false };
 }
 
 /**
@@ -101,16 +111,26 @@ export async function identifyRepository(
   if (dirs === null) return null;
   const listed = await runWithin(run, run.deadline, ["worktree", "list", "--porcelain"]);
   if (listed?.kind !== "ok" || listed.exitCode !== 0) return null;
-  const { worktrees, main } = await withMainWorkingTree(
+  const ask: AskGitIn = async (at, args) => {
+    // Past the deadline, or killed at it: no answer, as for a folder not
+    // there (#612).
+    const answer = await runWithin(run, run.deadline, ["-C", at, ...args]);
+    return answer?.kind === "ok" && answer.exitCode === 0 ? answer.stdout.toString() : null;
+  };
+  const { worktrees, main, gitDirListed } = await withMainWorkingTree(
     parseWorktreeList(listed.stdout.toString()),
-    async (at, args) => {
-      // Past the deadline, or killed at it: no answer, as for a folder not
-      // there (#612).
-      const answer = await runWithin(run, run.deadline, ["-C", at, ...args]);
-      return answer?.kind === "ok" && answer.exitCode === 0 ? answer.stdout.toString() : null;
-    }
+    ask
   );
-  return { key: realpath(dirs.commonDir), main, worktrees };
+  const key = realpath(dirs.commonDir);
+  if (!gitDirListed) return { key, main, worktrees };
+  // The git dir is no worktree. Its working tree is the one `folder` is in,
+  // unless that is a linked one, with a git dir of its own (#763).
+  const [gitDir, ...linked] = worktrees;
+  const top =
+    realpath(dirs.gitDir) === key
+      ? ((await ask(folder, ["rev-parse", "--show-toplevel"]))?.trim() ?? "")
+      : "";
+  return { key, main, worktrees: top === "" ? linked : [{ ...gitDir, path: top }, ...linked] };
 }
 
 /** Every worktree of the repository `git` is bound to, the main one first —
@@ -122,6 +142,12 @@ export async function loadWorktrees(git: SimpleGit): Promise<WorktreeEntry[]> {
     git.raw(["-C", at, ...args]).catch(() => null)
   );
   return worktrees;
+}
+
+/** When the worktree at `folder` last changed, and whether it has changes not
+ *  committed (`worktreeActivity`, #763): what a host orders worktrees by. */
+export function loadWorktreeActivity(folder: string, gitPath: string): Promise<WorktreeActivity> {
+  return worktreeActivity({ gitPath, repoPath: folder });
 }
 
 /** Why a worktree is not one to switch to: it has no working tree (bare),

@@ -1,0 +1,86 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import { type GitRunOptions, runWithin } from "@ging/core/backend/gitRun";
+import { parseWorkingTreeStatus } from "@ging/core/backend/queries/workingTreeStatus";
+import { answerBy } from "@ging/core/backend/utils/promise";
+
+/** How long the reads may take when the caller sets no deadline: a status of
+ *  a large working tree not in the disk cache takes many seconds. */
+const ACTIVITY_TIMEOUT_MS = 30_000;
+
+/** How many changed files are looked at for their mtime: a working tree with
+ *  thousands (a folder of build output not ignored) must not cost a look at
+ *  each. */
+const CHANGED_FILES_LOOKED_AT = 500;
+
+/** When a worktree last changed, as the desktop host's recent changes sort by
+ *  it (#763). */
+export type WorktreeActivity = {
+  /** Epoch ms of the later of its HEAD commit's committer date and its
+   *  changed files' newest mtime; null when it has neither: no commit yet
+   *  and no file, or git could not say. */
+  changedAt: number | null;
+  /** It has changes not committed: staged, unstaged, untracked or in
+   *  conflict. False when git could not say. */
+  dirty: boolean;
+};
+
+/** What git `args` printed, or null when it failed or did not end in time. */
+async function ask(git: GitRunOptions, deadline: number, args: string[]): Promise<string | null> {
+  const result = await runWithin(git, deadline, args);
+  return result?.kind === "ok" && result.exitCode === 0 ? result.stdout.toString() : null;
+}
+
+/** The mtime of `file` itself, a symbolic link not followed; null when there
+ *  is none to read: a file deleted, or gone since git listed it. */
+async function mtimeOf(file: string): Promise<number | null> {
+  try {
+    return (await fs.promises.lstat(file)).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * When the working tree whose top is `git.repoPath` last changed. Each half
+ * git cannot say — no commit yet, a run failed or past the deadline — is left
+ * out rather than failing the other. Of the changed files, the first
+ * `lookedAt` as git lists them are looked at: tracked ones, then untracked.
+ */
+export async function worktreeActivity(
+  git: GitRunOptions,
+  lookedAt = CHANGED_FILES_LOOKED_AT
+): Promise<WorktreeActivity> {
+  const deadline = git.deadline ?? Date.now() + ACTIVITY_TIMEOUT_MS;
+  const [committed, listed] = await Promise.all([
+    ask(git, deadline, ["log", "-1", "--format=%ct", "HEAD", "--"]),
+    // Every untracked file, not only its folder, whose mtime does not move
+    // with a file already in it; and whatever `status.showUntrackedFiles`
+    // says.
+    ask(git, deadline, [
+      "--no-optional-locks",
+      "status",
+      "--porcelain=v2",
+      "--untracked-files=all",
+      "-z"
+    ])
+  ]);
+  const { staged, unstaged, conflicted } = parseWorkingTreeStatus(listed ?? "");
+  // git lists the untracked files last, so they are the end of `unstaged`.
+  const changed = new Set([...staged, ...conflicted, ...unstaged].map((file) => file.path));
+  const mtimes = await answerBy(
+    deadline,
+    Promise.all(
+      [...changed].slice(0, lookedAt).map((file) => mtimeOf(path.join(git.repoPath, file)))
+    )
+  );
+  const seconds = Number.parseInt(committed ?? "", 10);
+  const times = [Number.isNaN(seconds) ? null : seconds * 1000, ...(mtimes ?? [])].filter(
+    (time) => time !== null
+  );
+  return {
+    changedAt: times.length === 0 ? null : Math.max(...times),
+    dirty: changed.size > 0
+  };
+}

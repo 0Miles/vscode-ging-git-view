@@ -4,8 +4,8 @@
  * offers Open Folder, Clone Repository (#395), Initialize Repository and the
  * recently opened list (#394); each is only asked of the host, which does the
  * rest — a repository opened from here takes the new tab's place. The main
- * area beside it says why a launch opened nothing, if it did not, and is
- * otherwise empty until the recently changed list comes (#760). A clone this
+ * area beside it says why a launch opened nothing, if it did not, over the
+ * worktrees that changed last (#763), each opened the same way. A clone this
  * new tab started is shown over both while it runs, with a way to cancel it,
  * and its questions — the URL, a credential git asks for — come up in the host
  * prompt overlay over that (desktop/main.ts). */
@@ -17,11 +17,13 @@ import { svgIcons } from "@ging/webview/utils/icons";
 import {
   type ClonePanel,
   isWelcomeStateMessage,
+  type RecentChangeEntry,
   type RecentRepoEntry,
   type WelcomeContent,
   type WelcomeRequest,
   type WelcomeStateMessage
 } from "./protocol";
+import { relativeTime } from "./relativeTime";
 
 /** Only the desktop bundle carries these, so they live here rather than in
  *  `media/main.css`, which ships in the extension too (ADR-0031). Nor does
@@ -50,7 +52,8 @@ body.welcomePage { margin: 0; padding: 0; overflow: hidden; }
   background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
 }
 .welcomeAction:hover { background: var(--vscode-button-secondaryHoverBackground); }
-.welcomeAction:focus-visible, .recentOpen:focus-visible, .recentForget:focus-visible {
+.welcomeAction:focus-visible, .recentOpen:focus-visible, .recentForget:focus-visible,
+.changedOpen:focus-visible {
   outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px;
 }
 .welcomeAction svg { fill: currentColor; width: 16px; height: 16px; }
@@ -78,7 +81,27 @@ body.welcomePage { margin: 0; padding: 0; overflow: hidden; }
 }
 .recentForget svg { fill: currentColor; width: 12px; height: 12px; }
 .recentForget:hover { background: var(--vscode-toolbar-hoverBackground); }
-.recentEmpty { color: var(--vscode-descriptionForeground); }
+.recentEmpty, .changedNone { color: var(--vscode-descriptionForeground); }
+.changed h3 { margin: 0 0 8px; font-size: 1em; font-weight: 600; }
+.welcomeNotice + .changed { margin-top: 24px; }
+.changedList { list-style: none; margin: 0; padding: 0; }
+.changedOpen {
+  display: flex; align-items: baseline; gap: 8px; box-sizing: border-box; width: 100%; padding: 4px 6px; border: 0; border-radius: 2px;
+  background: transparent; color: var(--vscode-descriptionForeground); font: inherit; text-align: left; cursor: pointer;
+}
+.changedOpen:hover { background: var(--vscode-list-hoverBackground); }
+/* A clean worktree's keeps the room, so that the names line up. */
+.changedMark { flex: 0 0 8px; align-self: center; height: 8px; border-radius: 50%; }
+.changedMark.dirty { background: var(--vscode-gitDecoration-modifiedResourceForeground); }
+/* The path has the room the others leave; without enough for them either, the
+ * branch and the name are cut short alike, never the time. */
+.changedName, .changedBranch, .changedPath {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.changedName { color: var(--vscode-textLink-foreground); }
+.changedBranch { color: var(--vscode-foreground); }
+.changedPath { flex: 1 1 0; }
+.changedTime { flex: 0 0 auto; white-space: nowrap; }
 @media (width < 600px) {
   .welcomeBody { flex-direction: column; height: auto; }
   .welcomeSide, .welcomeMain { flex: none; overflow: visible; }
@@ -132,6 +155,38 @@ function sideHtml({ recent, strings }: WelcomeContent): string {
   }</section>`;
 }
 
+function changedHtml(
+  entry: RecentChangeEntry,
+  { strings, locale }: WelcomeContent,
+  now: number
+): string {
+  const path = escapeHtml(entry.path);
+  const mark = entry.dirty
+    ? `<span class="changedMark dirty" role="img" title="${escapeHtml(strings.dirty)}" aria-label="${escapeHtml(strings.dirty)}"></span>`
+    : '<span class="changedMark"></span>';
+  const time = entry.changedAt === null ? "" : relativeTime(entry.changedAt, now, locale);
+  return `<li><button class="changedOpen" type="button" data-path="${path}" title="${path}">${mark}<span class="changedName">${escapeHtml(entry.name)}</span><span class="changedBranch">${escapeHtml(entry.branch)}</span><span class="changedPath">${path}</span><span class="changedTime">${escapeHtml(time)}</span></button></li>`;
+}
+
+/** The main area: why a launch opened nothing, if it did not, as a banner at
+ *  its head, and the recent changes. */
+function mainHtml({ notice, welcome }: WelcomeStateMessage): string {
+  const { changed, strings } = welcome;
+  const banner =
+    notice === null
+      ? ""
+      : `<div class="welcomeNotice"><h2>${escapeHtml(notice.title)}</h2><p>${escapeHtml(notice.detail)}</p></div>`;
+  const now = Date.now();
+  const none = (said: string) => `<p class="changedNone">${escapeHtml(said)}</p>`;
+  const list =
+    changed === null
+      ? none(strings.changedComputing)
+      : changed.length === 0
+        ? none(strings.noChanged)
+        : `<ul class="changedList">${changed.map((entry) => changedHtml(entry, welcome, now)).join("")}</ul>`;
+  return `${banner}<section class="changed"><h3>${escapeHtml(strings.changed)}</h3>${list}</section>`;
+}
+
 /** The Welcome page's two columns. Made once and filled anew for each state:
  *  each is its own scroller, and drawn anew it would be back at its top after
  *  every Forget. */
@@ -146,15 +201,35 @@ function createColumns(welcome: HTMLElement): WelcomeColumns {
   };
 }
 
-/** Draw `state`: what the Welcome page offers in the left column, and why a
- *  launch opened nothing, if it did not, as a banner at the head of the main
- *  area. */
-function render({ side, main }: WelcomeColumns, { notice, welcome }: WelcomeStateMessage): void {
-  side.innerHTML = sideHtml(welcome);
-  main.innerHTML =
-    notice === null
-      ? ""
-      : `<div class="welcomeNotice"><h2>${escapeHtml(notice.title)}</h2><p>${escapeHtml(notice.detail)}</p></div>`;
+/** Fill `column` with `html`. The host sends its state again on its own, each
+ *  time it has worked the recent changes out: a column it says the same of is
+ *  left as it is, since a button being pressed must be the one still there
+ *  when the press ends; in one it does not, the keyboard stays on the button
+ *  it was on, if that is still there. */
+function fillColumn(column: HTMLElement, html: string): void {
+  // Read back as the page writes what it holds, to be told from it.
+  const made = document.createElement("div");
+  made.innerHTML = html;
+  if (made.innerHTML === column.innerHTML) return;
+  const held = document.activeElement;
+  const from = held instanceof HTMLElement && column.contains(held) ? held : null;
+  column.replaceChildren(...Array.from(made.childNodes));
+  if (from === null) return;
+  Array.from(column.querySelectorAll<HTMLElement>("button"))
+    .find(
+      (button) =>
+        button.className === from.className &&
+        button.dataset.path === from.dataset.path &&
+        button.dataset.welcome === from.dataset.welcome
+    )
+    ?.focus({ preventScroll: true });
+}
+
+/** Draw `state`: what the Welcome page offers in the left column, and the
+ *  main area. */
+function render({ side, main }: WelcomeColumns, state: WelcomeStateMessage): void {
+  fillColumn(side, sideHtml(state.welcome));
+  fillColumn(main, mainHtml(state));
 }
 
 /** The clone panel's parts (#395). Made once and changed in place as the
@@ -225,6 +300,8 @@ function welcomeRequest(target: EventTarget | null): WelcomeRequest | null {
   if (forget !== undefined) return { command: "forgetRecent", path: forget };
   const open = target.closest<HTMLElement>(".recentOpen")?.dataset.path;
   if (open !== undefined) return { command: "openRecent", path: open };
+  const changed = target.closest<HTMLElement>(".changedOpen")?.dataset.path;
+  if (changed !== undefined) return { command: "openChangedWorktree", path: changed };
   return null;
 }
 

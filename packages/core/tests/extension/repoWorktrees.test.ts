@@ -39,6 +39,19 @@ beforeAll(() => {
   plain = toRepoPath(makeTempDir("ging-not-a-repo-"));
 });
 
+/** A repository whose git dir is apart from its working tree `work`, as `git
+ *  init --separate-git-dir` makes it, with a linked worktree. */
+function separateGitDir() {
+  const base = toRepoPath(makeTempDir("ging-separate-"));
+  onTestFinished(() => rmrf(base));
+  const [gitDir, work, linkedWork] = [`${base}/sep.git`, `${base}/work`, `${base}/beside`];
+  git(["init", "--template=", "-b", "main", `--separate-git-dir=${gitDir}`, work], base);
+  const as = ["-c", "user.email=t@t.com", "-c", "user.name=T"];
+  git([...as, "commit", "--no-gpg-sign", "--allow-empty", "-m", "init"], work);
+  git(["worktree", "add", linkedWork, "-b", "beside"], work);
+  return { gitDir, work, linked: linkedWork };
+}
+
 /** The working tree of a submodule of `repo`'s, in a superproject of its
  *  own, gone once the test is. */
 function submodule(): string {
@@ -86,6 +99,29 @@ describe("identifyRepository", () => {
     const identity = await identifyRepository(sub, "git");
 
     expect(identity!.worktrees.map((w) => w.path)).toEqual([sub]);
+  });
+
+  it("lists the working tree of a repository whose git dir is apart from it first, not that git dir, and has no main one (#763)", async () => {
+    const { gitDir, work, linked: beside } = separateGitDir();
+
+    const identity = await identifyRepository(work, "git");
+    expect(identity!.worktrees.map((w) => [w.path, w.branch])).toEqual([
+      [work, "main"],
+      [beside, "beside"]
+    ]);
+    expect(identity!.main).toBeNull();
+    // A folder inside it says the same.
+    fs.mkdirSync(path.join(work, "inside"));
+    const fromInside = await identifyRepository(path.join(work, "inside"), "git");
+    expect(fromInside!.worktrees[0].path).toBe(work);
+
+    // Nothing there tells where that working tree is: the git dir is still
+    // no worktree.
+    for (const folder of [beside, gitDir]) {
+      const other = await identifyRepository(folder, "git"); // eslint-disable-line no-await-in-loop -- two reads, one after the other
+      expect(other!.worktrees.map((w) => w.path)).toEqual([beside]);
+      expect(other!.main).toBeNull();
+    }
   });
 
   // A main folder on a disk gone away: git's check of it never answers. The

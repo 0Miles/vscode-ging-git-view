@@ -2,8 +2,9 @@
  * tab — a Tab on no repository yet — shows the Welcome page (GLOSSARY.md) in
  * a view of its own, below the tab strip: why a launch opened nothing, if it
  * did not, Open Folder, Clone Repository, Initialize Repository and the
- * recently opened list (#394, #395), and the clone it started, running. Its
- * questions come up in the host prompt overlay, as a graph's do.
+ * recently opened list (#394, #395), the worktrees that changed last (#763),
+ * and the clone it started, running. Its questions come up in the host prompt
+ * overlay, as a graph's do.
  * Desktop-only, so declared under desktop/ and never part of
  * `RequestMessage` / `ResponseMessage` (ADR-0031). */
 
@@ -25,9 +26,34 @@ export type RecentRepoEntry = {
   missing: boolean;
 };
 
-/** What the Welcome page offers (#394): its entries, and the recent list. */
+/** One worktree of the recent changes (#763): of the repositories on the
+ *  recently opened list, each worktree they have, opened in the app or not. */
+export type RecentChangeEntry = {
+  /** The worktree's folder, as git lists it: what the page hands back to open
+   *  it. */
+  path: string;
+  /** Its repository, by its path on the recently opened list. */
+  repo: string;
+  /** Its repository's name, as that list shows it. */
+  name: string;
+  /** The branch checked out there, or a detached HEAD's short hash. */
+  branch: string;
+  /** Epoch ms of its last change (core's `worktreeActivity`); null when
+   *  nothing tells. */
+  changedAt: number | null;
+  /** It has changes not committed. */
+  dirty: boolean;
+};
+
+/** What the Welcome page offers (#394): its entries, the recent list, and
+ *  the worktrees that changed last (#763). */
 export type WelcomeContent = {
   recent: RecentRepoEntry[];
+  /** The worktree changed last first; null while the host is still working
+   *  them out for the first time. */
+  changed: RecentChangeEntry[] | null;
+  /** The app's language, which its times are said in: a BCP 47 tag. */
+  locale: string;
   strings: {
     openFolder: string;
     cloneRepo: string;
@@ -36,6 +62,12 @@ export type WelcomeContent = {
     noRecent: string;
     missing: string;
     forget: string;
+    changed: string;
+    /** In place of the list: still being worked out, or with none in it. */
+    changedComputing: string;
+    noChanged: string;
+    /** What the mark of a worktree with changes not committed says. */
+    dirty: string;
   };
 };
 
@@ -82,7 +114,10 @@ export type WelcomeRequest =
   | { command: "cancelClone" }
   /** A repository of the recent list, by its `path`. */
   | { command: "openRecent"; path: string }
-  | { command: "forgetRecent"; path: string };
+  | { command: "forgetRecent"; path: string }
+  /** A worktree of the recent changes (#763), by its `path`: the host opens
+   *  only one of the list it sent this page last. */
+  | { command: "openChangedWorktree"; path: string };
 
 /** Checked by the compiler: the Welcome page's messages share the page's
  *  `message` event and the host's channel with the graph's (ADR-0031). */
@@ -110,6 +145,7 @@ export function isWelcomeRequest(data: unknown): data is WelcomeRequest {
       return true;
     case "openRecent":
     case "forgetRecent":
+    case "openChangedWorktree":
       return typeof data.path === "string";
     default:
       return false;

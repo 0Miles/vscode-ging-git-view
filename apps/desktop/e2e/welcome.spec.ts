@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -23,7 +23,8 @@ import {
 } from "./tabPages";
 
 // The Welcome page's Open Folder and Initialize Repository, the menu's, and
-// the recently opened list (#394), the Welcome page a new tab's (#501). The
+// the recently opened list (#394), the Welcome page a new tab's (#501), and
+// the worktrees that changed last beside it (#763). The
 // system's folder dialog cannot be clicked, so it is answered in its place
 // through the seam the main process looks it up by (ADR-0032); the rest is
 // read from the pages and the log.
@@ -31,6 +32,7 @@ import {
 const OPEN_FOLDER = "ging.openFolder";
 const OPEN_RECENT = "ging.openRecent";
 const INIT_REPOSITORY = "ging.initRepository";
+const NEW_TAB = "ging.newTab";
 
 let scratch: string;
 let env: NodeJS.ProcessEnv;
@@ -86,6 +88,17 @@ function recentList(welcome: Page) {
       name: row.querySelector(".recentName")?.textContent ?? "",
       path: row.querySelector(".recentPath")?.textContent ?? "",
       missing: row.querySelector(".recentMissing")?.textContent ?? null
+    }))
+  );
+}
+
+/** The recent changes (#763) as a new tab's Welcome page shows them. */
+function recentChanges(welcome: Page) {
+  return welcome.locator("#welcome .changedOpen").evaluateAll((rows) =>
+    rows.map((row) => ({
+      path: row.querySelector(".changedPath")?.textContent ?? "",
+      branch: row.querySelector(".changedBranch")?.textContent ?? "",
+      dirty: row.querySelector(".changedMark.dirty") !== null
     }))
   );
 }
@@ -241,6 +254,64 @@ test("the recent list keeps what was opened across a restart, the last first, an
   await expect
     .poll(() => recentList(welcome))
     .toEqual([{ name: path.basename(kept.path), path: keptPath, missing: null }]);
+});
+
+test("the recent changes list every worktree of what was opened, and a row opens its worktree in its repository's Tab (#763)", async () => {
+  const [repo, gone] = [fixtureRepo(), fixtureRepo()];
+  const feature = path.join(scratch, "feature-wt");
+  execFileSync("git", ["worktree", "add", feature, "feature"], { cwd: repo.path, env });
+  const [main, linked, gonePath] = [repo.path, feature, gone.path].map(spelled);
+  let electronApp = await launch("--repo", gone.path);
+  await focusedTabPage(electronApp);
+  await launchAgain("--repo", repo.path);
+  let window = await windowPage(electronApp);
+  await focusedTabPage(electronApp, 2);
+  let welcome = await closeAllTabs(electronApp, window);
+
+  // The linked worktree, never opened, is there beside its main one.
+  await expect
+    .poll(async () => (await recentChanges(welcome)).map((row) => row.path).toSorted())
+    .toEqual([main, linked, gonePath].toSorted());
+  expect((await recentChanges(welcome)).some((row) => row.dirty)).toBe(false);
+  await closeAndReadLog();
+  rmSync(gone.path, { recursive: true, force: true });
+
+  // A file changed there, not committed: first when the page shows again; and
+  // the repository whose folder has gone is not listed.
+  writeFileSync(path.join(feature, "changed.txt"), "changed");
+  electronApp = await launch();
+  window = await windowPage(electronApp);
+  welcome = await focusedNewTabPage(electronApp);
+  await expect
+    .poll(() => recentChanges(welcome))
+    .toEqual([
+      { path: linked, branch: "feature", dirty: true },
+      { path: main, branch: "main", dirty: false }
+    ]);
+
+  // Its row: the new tab, where it stands, becomes the repository's Tab, on
+  // that worktree.
+  const [newTab] = await stripTabs(window);
+  await welcome.locator(".changedOpen").first().click();
+  await firstGraphDrawn(await focusedTabPage(electronApp));
+  expect(await stripTabs(window)).toEqual([{ id: newTab.id, title: "feature-wt", focused: true }]);
+
+  // With that Tab there, the main worktree's row brings it forward and
+  // switches it, and the new tab goes.
+  expect(await clickMenu(electronApp, NEW_TAB)).toBe(true);
+  welcome = await focusedNewTabPage(electronApp, 2);
+  await welcome
+    .locator(".changedOpen", { hasText: path.basename(repo.path) })
+    .last()
+    .click();
+  await expect
+    .poll(() => stripTabs(window))
+    .toEqual([{ id: newTab.id, title: path.basename(repo.path), focused: true }]);
+
+  const logged = await closeAndReadLog();
+  expect(logged).toContain(`recent changes: opening ${linked}`);
+  expect(logged).toContain(`recent changes: opening ${main}`);
+  expect(logged).not.toContain("ERROR:");
 });
 
 test("Initialize Repository makes a repository in the folder chosen and opens it", async () => {
