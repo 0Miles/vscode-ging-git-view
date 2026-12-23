@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { type GitRunOptions, runWithin } from "@ging/core/backend/gitRun";
 import { findGitDirs } from "@ging/core/backend/queries/gitDirs";
 import { parseWorkingTreeStatus } from "@ging/core/backend/queries/workingTreeStatus";
+import { untrusted } from "@ging/core/backend/untrustedGit";
 import { answerBy } from "@ging/core/backend/utils/promise";
 
 /** How long the reads may take when the caller sets no deadline: as long as
@@ -136,20 +137,18 @@ async function headMovedAt(git: GitRunOptions, deadline: number): Promise<number
  * (#764). Of the changed files, the first `lookedAt` as git lists them are
  * looked at: tracked ones, then untracked.
  *
- * The repository may be one the user never opened, found by a scan, and its
- * config not theirs (#765): no program that config names is run. Its status
- * runs neither its `core.fsmonitor` nor its filters, and does not look into
- * its submodules, each with a config of its own: one on another commit is a
- * change, a change in one is not. Nor is anything fetched that a partial clone
- * lacks, which would run its `core.sshCommand`. What cannot be told so is
- * left out.
+ * The repository may be one the user never opened, found by a scan (#765): no
+ * program it names or brings along is run, and an object a partial clone lacks
+ * is not fetched, from a remote or a bundle (`untrusted`). Nor does its status
+ * run its filters, or look into its submodules, each with a config of its own:
+ * one on another commit is a change, a change in one is not. What cannot be
+ * told so is left out.
  */
 export async function worktreeActivity(
   asked: GitRunOptions,
   lookedAt = CHANGED_FILES_LOOKED_AT
 ): Promise<WorktreeActivity> {
-  // No such protocol: git allows none, whatever `protocol.*` says.
-  const git = { ...asked, gitEnv: { ...asked.gitEnv, GIT_ALLOW_PROTOCOL: "none" } };
+  const git = untrusted(asked);
   const deadline = git.deadline ?? Date.now() + ACTIVITY_TIMEOUT_MS;
   const headMoved = await headMovedAt(git, deadline);
   const filters = await withoutRepoFilters(git, deadline);
@@ -158,8 +157,6 @@ export async function worktreeActivity(
   // a file already in it; and whatever `status.showUntrackedFiles` says.
   const listed = await ask(git, deadline, [
     ...filters,
-    "-c",
-    "core.fsmonitor=false",
     "--no-optional-locks",
     "status",
     "--porcelain=v2",

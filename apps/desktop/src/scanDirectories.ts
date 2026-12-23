@@ -88,7 +88,10 @@ export async function isReadableDirectory(directory: string): Promise<boolean> {
  *  dotfiles in a repository at the home folder, `~/code` is still the
  *  repositories in it. */
 export function searchScanDirectory(directory: string, gitPath: string): Promise<string[]> {
-  return searchDirectoryForRepos(directory, SCAN_DEPTH, gitPath, [], { onlyBelow: true });
+  return searchDirectoryForRepos(directory, SCAN_DEPTH, gitPath, [], {
+    onlyBelow: true,
+    untrusted: true
+  });
 }
 
 /** `directory` in the one spelling it is listed in: git's separators, and
