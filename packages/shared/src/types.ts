@@ -542,8 +542,9 @@ export type BranchCleanupPayload = {
 };
 
 /** Whether a worktree has changes a removal would lose: `git status
- *  --porcelain` printed something (`dirty`) or nothing (`clean`), or could
- *  not be read (`unknown`) — which is never taken for clean. */
+ *  --porcelain` listed something besides links to folders (`dirty`) or not
+ *  (`clean`), or could not be read (`unknown`) — which is never taken for
+ *  clean. */
 export type WorktreeChanges = "clean" | "dirty" | "unknown";
 
 /** One row of the worktree cleanup dialog: a linked worktree proposed for

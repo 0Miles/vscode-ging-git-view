@@ -32,6 +32,7 @@ import {
   type WorktreeCleanupCandidates,
   type WorktreeCleanupInput
 } from "./worktreeCleanup";
+import { changedPaths, onlyLinksToFolders } from "./worktreeRemoval";
 
 export type WorktreeCleanupDeps = {
   branchFacts: BranchFacts;
@@ -124,7 +125,9 @@ async function readDetachedFrom(
 
 /** The worktree's changes as `git status --porcelain` lists them, untracked
  *  files included whatever `status.showUntrackedFiles` says: a forced removal
- *  loses those as well. A failed read is `unknown`, never clean.
+ *  loses those as well. Links to folders are none: a removal takes them out
+ *  and leaves what they point to (#784). A failed read is `unknown`, never
+ *  clean.
  *
  *  `--branch` puts a `## <branch>` header first in every successful read, so
  *  a read that printed nothing failed: simple-git reports a git that exits
@@ -136,12 +139,13 @@ async function readChanges(git: SimpleGit, worktree: string): Promise<WorktreeCh
     worktree,
     "status",
     "--porcelain",
+    "-z",
     "--branch",
     "--untracked-files=normal"
   ]);
-  const lines = (status ?? "").split(/\r?\n/).filter((line) => line !== "");
-  if (lines.length === 0 || !lines[0].startsWith("## ")) return "unknown";
-  return lines.length === 1 ? "clean" : "dirty";
+  if (status === null || !status.startsWith("## ")) return "unknown";
+  const changed = changedPaths(status.slice(status.indexOf("\0") + 1));
+  return (await onlyLinksToFolders(worktree, changed)) ? "clean" : "dirty";
 }
 
 export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {

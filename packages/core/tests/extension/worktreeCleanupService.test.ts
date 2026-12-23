@@ -531,3 +531,103 @@ describe("a worktree with an operation in progress (#779)", () => {
     });
   });
 });
+
+describe("a worktree whose only changes are links to folders (#784)", () => {
+  let repo: string;
+  let trees: string;
+  let outside: string;
+  const at = (name: string) => path.join(trees, name);
+  /** A link at `link` to `target`: a junction on Windows, a symlink elsewhere. */
+  const linkTo = (target: string, link: string) =>
+    fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+  /** What each row says of its changes, and whether it opens ticked. */
+  const said = async (gitClientFor?: WorktreeCleanupDeps["gitClientFor"]) => {
+    const { payload } = await cleanupFor(gitClientFor && { gitClientFor }).build(repo);
+    return byName(payload.candidates, (c) => [c.changes, isWorktreePreChecked(c)]);
+  };
+  /** Clients whose `git status` answers what `answer` makes of its output. */
+  const statusAs =
+    (answer: (out: string, worktree: string) => string | Promise<string>) =>
+    (r: string): SimpleGit =>
+      new Proxy(simpleGit(r), {
+        get(target, key, receiver) {
+          if (key !== "raw") return Reflect.get(target, key, receiver);
+          return async (args: string[]) => {
+            const printed = await target.raw(args);
+            if (!args.includes("status")) return printed;
+            return answer(printed, path.basename(args[args.indexOf("-C") + 1]));
+          };
+        }
+      });
+
+  beforeAll(() => {
+    repo = makeRepo();
+    trees = makeTempDir("ngg-wtc-");
+    outside = makeTempDir("ngg-wtc-outside-");
+    fs.mkdirSync(path.join(outside, "folder"));
+    linkTo(path.join(outside, "folder"), path.join(outside, "inner"));
+    // With the slash, git ignores a folder of the name, not a symlink.
+    fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n");
+    git(["add", ".gitignore"], repo);
+    // A tracked folder with a name `outside` has too, for a link to stand in for.
+    fs.mkdirSync(path.join(repo, "dir"));
+    fs.writeFileSync(path.join(repo, "dir", "inner"), "x");
+    git(["add", "dir"], repo);
+    git(["commit", "-qm", "ignore"], repo);
+    for (const name of ["links", "link-and-file", "link-in-folder", "replaced", "link-to-file"]) {
+      git(["worktree", "add", "-q", "-b", name, at(name), "main"], repo);
+    }
+    linkTo(outside, path.join(at("links"), "node_modules"));
+    linkTo(outside, path.join(at("links"), "資料 夾"));
+    linkTo(outside, path.join(at("link-and-file"), "shared"));
+    fs.writeFileSync(path.join(at("link-and-file"), "untracked"), "x");
+    // Git names the folder alone: what else is in it, it does not say.
+    fs.mkdirSync(path.join(at("link-in-folder"), "new"));
+    linkTo(outside, path.join(at("link-in-folder"), "new", "shared"));
+    fs.writeFileSync(path.join(at("link-in-folder"), "new", "untracked"), "x");
+    // `dir/inner` is gone, though a link to a folder is found at its path, past the link.
+    rmrf(path.join(at("replaced"), "dir"));
+    linkTo(outside, path.join(at("replaced"), "dir"));
+    // A symlink to a file needs a privilege on Windows: a plain file there.
+    const toFile = path.join(at("link-to-file"), "to-file");
+    if (process.platform === "win32") fs.writeFileSync(toFile, "x");
+    else fs.symlinkSync(path.join(repo, ".gitignore"), toFile);
+  });
+
+  afterAll(() => [repo, trees, outside].forEach(rmrf));
+
+  it("is clean and opens ticked; one with anything else changed is neither", async () => {
+    expect(await said()).toEqual({
+      links: ["clean", true],
+      "link-and-file": ["dirty", false],
+      "link-in-folder": ["dirty", false],
+      replaced: ["dirty", false],
+      "link-to-file": ["dirty", false]
+    });
+  });
+
+  it("is the same where git lists a junction as a folder, with a slash, as on Windows", async () => {
+    const slashed = statusAs((printed, worktree) =>
+      worktree === "links" || worktree === "link-and-file"
+        ? printed
+            .split("\0")
+            .map((entry) =>
+              /^\?\? (node_modules|資料 夾|shared)$/.test(entry) ? `${entry}/` : entry
+            )
+            .join("\0")
+        : printed
+    );
+    expect(await said(slashed)).toMatchObject({
+      links: ["clean", true],
+      "link-and-file": ["dirty", false],
+      "link-in-folder": ["dirty", false]
+    });
+  });
+
+  it("cannot be told when git status fails or prints nothing, and is clean once it can", async () => {
+    const failing = statusAs(() => Promise.reject(new Error("status failed")));
+    expect((await said(failing)).links).toEqual(["unknown", false]);
+    expect((await said(statusAs(() => ""))).links).toEqual(["unknown", false]);
+    expect((await said()).links).toEqual(["clean", true]);
+  });
+});

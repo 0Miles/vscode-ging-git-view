@@ -304,7 +304,7 @@ const toGitPath = (root: string, file: string) => path.relative(root, file).repl
 
 /** Each path `git status --porcelain -z` lists: a renamed or copied entry's
  *  both. */
-function changedPaths(out: string): string[] {
+export function changedPaths(out: string): string[] {
   const fields = out.split("\0");
   const paths: string[] = [];
   for (let i = 0; i < fields.length; i++) {
@@ -314,6 +314,34 @@ function changedPaths(out: string): string[] {
     if (entry[0] === "R" || entry[0] === "C") paths.push(fields[++i] ?? "");
   }
   return paths;
+}
+
+/** `changed`, a path git lists, as the link it may be: Git for Windows lists an
+ *  untracked junction as the folder it reaches, `?? shared/`, with the slash a
+ *  folder takes. */
+const asLinkPath = (changed: string) => (changed.endsWith("/") ? changed.slice(0, -1) : changed);
+
+/**
+ * Whether every one of `changed` — paths git lists in `worktree` — is a link to
+ * a folder, which a removal takes for no loss. The answer the removal gets from
+ * its scan for links, without the scan: only the paths listed are looked at. A
+ * path past a link is not one, as the scan follows none.
+ */
+export async function onlyLinksToFolders(
+  worktree: string,
+  changed: readonly string[]
+): Promise<boolean> {
+  for (const listed of changed) {
+    const parts = asLinkPath(listed).split("/");
+    let at = worktree;
+    for (const [i, part] of parts.entries()) {
+      at = path.join(at, part);
+      // eslint-disable-next-line no-await-in-loop -- in turn: none after the first that is not one
+      const kind = await linkToFolder(nodeScanFs, at);
+      if (kind !== (i === parts.length - 1 ? "link" : "folder")) return false;
+    }
+  }
+  return true;
 }
 
 /** `link` as a list line: its place in `root`, and what it points to. */
@@ -500,10 +528,8 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     // Judged as it is before any link is taken out (#617): a link is no loss
     // — what it points to stays — so what lists only links is clean.
     const linkPaths = new Set(links.map((link) => toGitPath(worktree, link.path)));
-    // Git for Windows lists an untracked junction as the folder it reaches:
-    // `?? shared/`, with the slash a folder takes.
     const onlyLinks = (changed: readonly string[]) =>
-      changed.every((p) => linkPaths.has(p.endsWith("/") ? p.slice(0, -1) : p));
+      changed.every((p) => linkPaths.has(asLinkPath(p)));
     const before = await changes(worktree);
     // Asked before any link is taken out: dismissed, the worktree is as it was.
     let force = false;
