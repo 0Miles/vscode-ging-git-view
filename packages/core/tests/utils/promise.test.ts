@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { evalPromises } from "@ging/core/backend/utils/promise";
+import { answerBy, evalPromises } from "@ging/core/backend/utils/promise";
 
 // A caller that reports why a parallel run failed needs the failure itself,
 // not `undefined` (#600).
@@ -29,5 +29,18 @@ describe("evalPromises", () => {
     const run = evalPromises([1, 2, 3, 4], 2, (n) => Promise.resolve(n * 10));
 
     await expect(run).resolves.toEqual([10, 20, 30, 40]);
+  });
+});
+
+// A look at a disk that does not answer never ends (#764).
+describe("answerBy", () => {
+  it("answers what the reading does in time", async () => {
+    await expect(answerBy(Date.now() + 5_000, Promise.resolve("there"))).resolves.toBe("there");
+  });
+
+  it("answers null once the deadline has passed, without waiting for the reading", async () => {
+    const never = new Promise<string>(() => {});
+    await expect(answerBy(Date.now() + 20, never)).resolves.toBeNull();
+    await expect(answerBy(Date.now() - 1, never)).resolves.toBeNull();
   });
 });

@@ -41,8 +41,9 @@ export type RecentChangeEntry = {
   /** Epoch ms of its last change (core's `worktreeActivity`); null when
    *  nothing tells. */
   changedAt: number | null;
-  /** It has changes not committed. */
-  dirty: boolean;
+  /** It has changes not committed; null when the host could not tell in time
+   *  (#764). */
+  dirty: boolean | null;
 };
 
 /** What the Welcome page offers (#394): its entries, the recent list, and

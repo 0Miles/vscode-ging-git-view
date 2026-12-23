@@ -195,6 +195,44 @@ describe("the desktop entry on a new tab's page", () => {
     ]);
   });
 
+  it("leaves a worktree whose changes the host could not tell unmarked, and says no error (#764)", async () => {
+    await load();
+    const [first] = WELCOME.changed!;
+    hear({ ...STATE, welcome: { ...WELCOME, changed: [{ ...first, dirty: null }] } });
+
+    const row = main().querySelector<HTMLElement>(".changedOpen")!;
+    expect(row.querySelector(".dirty, [role]")).toBeNull();
+    expect(row.textContent).toBe("<beta>fix/<b>/repos/beta-<fix>3 hours ago");
+  });
+
+  it("says the times anew every minute, the host sending nothing, each row left as it is (#764)", async () => {
+    vi.useFakeTimers();
+    try {
+      await load();
+      const changed = [
+        { ...WELCOME.changed![0], changedAt: Date.now() - 1_000 },
+        WELCOME.changed![1]
+      ];
+      hear({ ...STATE, welcome: { ...WELCOME, changed } });
+      const rows = Array.from(main().querySelectorAll<HTMLElement>(".changedOpen"));
+      const times = () => rows.map((row) => row.querySelector(".changedTime")!.textContent);
+      expect(times()).toEqual(["now", ""]);
+
+      vi.advanceTimersByTime(60_000);
+      expect(times()).toEqual(["1 minute ago", ""]);
+      vi.advanceTimersByTime(60_000);
+      expect(times()).toEqual(["2 minutes ago", ""]);
+      expect(Array.from(main().querySelectorAll(".changedOpen"))).toEqual(rows);
+
+      // With no list to say times in, nothing to say.
+      hear({ ...STATE, welcome: { ...WELCOME, changed: null } });
+      vi.advanceTimersByTime(60_000);
+      expect(main().querySelector(".changedNone")!.textContent).toBe("Calculating…");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says the times in the host's language", async () => {
     await load();
     hear({ ...STATE, welcome: { ...WELCOME, locale: "zh-TW" } });
