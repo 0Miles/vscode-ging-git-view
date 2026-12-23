@@ -396,7 +396,7 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     expect(asked).toEqual([]);
   });
 
-  it("removes a worktree nested in one git refused, closing the Tab on it the batch opened again for that one", async () => {
+  it("removes a worktree nested in a row before it, closing the Tab on it, and then goes on to that row, which git refuses", async () => {
     const { main, a, b, c, window, asked, shown, removeMany, beforeGitRemove } = setUp();
     const inner = `${b}/inner`;
     git(["worktree", "add", inner, "-b", "inner"], main);
@@ -421,13 +421,37 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     expect(asked).toEqual([]);
   });
 
-  describe("a Tab on a worktree a later row removes, opened meanwhile by someone else", () => {
-    // The batch opens again the Tab it closed for a row git refused; the
-    // open finds a Tab the user put on that worktree while git ran there,
-    // and that one is not the batch's own to let go of (#758, F3).
+  it("skips a row holding a worktree the batch skipped, leaving the Tab on that row open (#778)", async () => {
+    const { main, b, window, asked, shown, removeMany } = setUp();
+    const inner = `${b}/inner`;
+    git(["worktree", "add", inner, "-b", "inner"], main);
+    fs.writeFileSync(path.join(inner, "untracked.txt"), "work");
+    git(["worktree", "lock", inner], main);
+    const tab = await window.openRepo(main);
+    await window.openStandalone(b, main);
+    window.tabs.focus(tab.id);
+    const before = shown();
 
-    /** Rows a, b, and `inner` nested in b, shown in a standalone Tab; git
-     *  refuses b, and while it runs `meanwhile` puts a Tab on `inner`. */
+    const outcomes = await removeMany(tab.id, [
+      { worktree: b, force: true },
+      { worktree: inner, force: true }
+    ]);
+    await window.settled();
+
+    expect(outcomes).toEqual([
+      { kind: "skipped", reason: `worktree.remove.holdsWorktree|${b}|${inner}` },
+      { kind: "skipped", reason: "desktop.worktree.cannotRemove.locked" }
+    ]);
+    expect(fs.existsSync(path.join(inner, "untracked.txt"))).toBe(true);
+    expect(shown()).toEqual(before);
+    expect(asked).toEqual([]);
+  });
+
+  describe("a Tab on a worktree a later row removes, opened meanwhile by someone else", () => {
+    // Not one the user said yes to letting go of (#758, F3).
+
+    /** Rows a, b, and `inner` nested in b, which goes before b; while git
+     *  removes a, `meanwhile` puts a Tab on `inner`. */
     async function innerMeanwhile(
       meanwhile: (s: ReturnType<typeof setUp>, tab: number, inner: string) => Promise<unknown>
     ) {
@@ -435,13 +459,9 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
       const inner = `${s.b}/inner`;
       git(["worktree", "add", inner, "-b", "inner"], s.main);
       const tab = await s.window.openRepo(s.main);
-      await s.window.openStandalone(inner, s.main);
-      s.window.tabs.focus(tab.id);
       let opened: Promise<unknown> = Promise.resolve();
       s.beforeGitRemove((worktree) => {
-        if (worktree !== s.b) return;
-        git(["worktree", "lock", s.b], s.main);
-        opened = meanwhile(s, tab.id, inner);
+        if (worktree === s.a) opened = meanwhile(s, tab.id, inner);
       });
       const outcomes = await s.removeMany(tab.id, rows(s.a, s.b, inner));
       await s.window.settled();
@@ -450,13 +470,13 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     }
 
     it("skips the row, leaving the Tab the user opened on it in a Tab of its own", async () => {
-      const { inner, outcomes, shown, asked, main } = await innerMeanwhile((s, _tab, nestedIn) =>
+      const { b, inner, outcomes, shown, asked, main } = await innerMeanwhile((s, _tab, nestedIn) =>
         s.window.openStandalone(nestedIn, s.main)
       );
 
       expect(outcomes).toEqual([
         { kind: "removed" },
-        { kind: "failed", reason: expect.any(String) },
+        { kind: "skipped", reason: `worktree.remove.holdsWorktree|${b}|${inner}` },
         { kind: "skipped", reason: `desktop.worktree.cannotRemove.openedMeanwhile|${inner}` }
       ]);
       expect(fs.existsSync(inner)).toBe(true);
@@ -468,13 +488,13 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     });
 
     it("skips the row when the Tab that asked was switched to it", async () => {
-      const { inner, outcomes, shown, asked } = await innerMeanwhile((s, tab, nestedIn) =>
+      const { b, inner, outcomes, shown, asked } = await innerMeanwhile((s, tab, nestedIn) =>
         s.window.switchWorktree(tab, nestedIn)
       );
 
       expect(outcomes).toEqual([
         { kind: "removed" },
-        { kind: "failed", reason: expect.any(String) },
+        { kind: "skipped", reason: `worktree.remove.holdsWorktree|${b}|${inner}` },
         { kind: "skipped", reason: `desktop.worktree.cannotRemove.openedMeanwhile|${inner}` }
       ]);
       expect(fs.existsSync(inner)).toBe(true);
@@ -484,15 +504,13 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
 
     it("skips a later row the Tab that asked is switched to, though the open again found that Tab", async () => {
       const s = setUp();
-      const inner = `${s.b}/inner`;
-      git(["worktree", "add", inner, "-b", "inner"], s.main);
       const tab = await s.window.openRepo(s.main);
-      await s.window.openStandalone(inner, s.main);
+      await s.window.openStandalone(s.b, s.main);
       s.window.tabs.focus(tab.id);
       s.beforeGitRemove((worktree) => {
         if (worktree !== s.b) return;
         git(["worktree", "lock", s.b], s.main);
-        void s.window.switchWorktree(tab.id, inner);
+        void s.window.switchWorktree(tab.id, s.b);
       });
 
       const outcomes = await s.removeMany(tab.id, rows(s.a, s.b, s.c), {

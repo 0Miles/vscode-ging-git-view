@@ -731,35 +731,25 @@ describe("removing a worktree from a repository's Tab", () => {
     expect(worktreePaths(main)).toEqual([main, linked]);
   });
 
-  it("goes back to the main worktree first when the Tab that asks shows a worktree nested in the one removed, nothing left watching it", async () => {
-    const {
-      main,
-      linked,
-      window,
-      remover,
-      pages,
-      asked,
-      shown,
-      watchedWhenGitRan,
-      inLinked,
-      answer
-    } = setUp();
+  it("removes nothing, saying why, when the Tab that asks shows a worktree nested in the one to remove, which stays shown (#778)", async () => {
+    const { main, linked, window, remover, asked, shown, watchedWhenGitRan, answer } = setUp();
     const inner = `${linked}/inner`;
     git(["worktree", "add", inner, "-b", "inner"], main);
     const tab = await window.openRepo(inner);
     answer("worktree.remove.action", "worktree.remove.forceAction");
 
-    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("removed");
+    expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("failed");
 
-    expect(asked[0]).toMatchObject({
-      page: inner,
-      detail: ["worktree.remove.confirmDetail", "worktree.remove.switchBack"].join("\n")
-    });
-    expect(watchedWhenGitRan.length).toBeGreaterThan(0);
-    expect(watchedWhenGitRan.every((watched) => !watched)).toBe(true);
-    expect(pages.filter((page) => inLinked(page.shows) && page.watching)).toEqual([]);
-    expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
-    expect(fs.existsSync(linked)).toBe(false);
+    expect(asked).toEqual([
+      {
+        page: inner,
+        kind: "showError",
+        message: `worktree.remove.holdsWorktree|${linked}|${inner}`
+      }
+    ]);
+    expect(watchedWhenGitRan).toEqual([]);
+    expect(shown()).toEqual([{ shows: inner, focused: true, standalone: false }]);
+    expect(fs.existsSync(inner)).toBe(true);
   });
 
   it("removes nothing, saying why, when a Tab on the worktree was asked to open while the user was asked and opens only after the opens before it", async () => {
