@@ -16,6 +16,7 @@ import {
   type WorktreeActivity,
   worktreeActivity
 } from "@ging/core/backend/queries/worktreeActivity";
+import { untrusted } from "@ging/core/backend/untrustedGit";
 import {
   GIT_FOLDER_PLACE_ARGS,
   gitFolderPlaceFor,
@@ -106,15 +107,17 @@ export async function identifyRepository(
   gitPath: string,
   timeoutMs = IDENTIFY_TIMEOUT_MS
 ): Promise<RepoIdentity | null> {
-  const run = { gitPath, repoPath: folder, deadline: Date.now() + timeoutMs };
+  const deadline = Date.now() + timeoutMs;
+  // It may be a folder a scan found, which the user never opened (#765).
+  const run = untrusted({ gitPath, repoPath: folder, deadline });
   const dirs = await findGitDirs(run);
   if (dirs === null) return null;
-  const listed = await runWithin(run, run.deadline, ["worktree", "list", "--porcelain"]);
+  const listed = await runWithin(run, deadline, ["worktree", "list", "--porcelain"]);
   if (listed?.kind !== "ok" || listed.exitCode !== 0) return null;
   const ask: AskGitIn = async (at, args) => {
     // Past the deadline, or killed at it: no answer, as for a folder not
     // there (#612).
-    const answer = await runWithin(run, run.deadline, ["-C", at, ...args]);
+    const answer = await runWithin(run, deadline, ["-C", at, ...args]);
     return answer?.kind === "ok" && answer.exitCode === 0 ? answer.stdout.toString() : null;
   };
   const { worktrees, main, gitDirListed } = await withMainWorkingTree(

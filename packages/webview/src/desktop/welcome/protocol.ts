@@ -26,15 +26,30 @@ export type RecentRepoEntry = {
   missing: boolean;
 };
 
+/** One scan directory (#765): a folder whose repositories are among the
+ *  recent changes, though the app never opened them. */
+export type ScanDirectoryEntry = {
+  /** What the page hands back to remove it. */
+  path: string;
+  /** Its folder's name. */
+  name: string;
+  /** It could not be read when last looked at: deleted, on a disk not mounted
+   *  now, or not the user's to read. */
+  unreadable: boolean;
+};
+
 /** One worktree of the recent changes (#763): of the repositories on the
- *  recently opened list, each worktree they have, opened in the app or not. */
+ *  recently opened list, and of those in the scan directories (#765), each
+ *  worktree they have, opened in the app or not. */
 export type RecentChangeEntry = {
   /** The worktree's folder, as git lists it: what the page hands back to open
    *  it. */
   path: string;
-  /** Its repository, by its path on the recently opened list. */
+  /** Its repository, by its path on the recently opened list; one only a scan
+   *  found, by its main worktree's. */
   repo: string;
-  /** Its repository's name, as that list shows it. */
+  /** Its repository's name, as that list shows it; one only a scan found, its
+   *  custom name or its folder's. */
   name: string;
   /** The branch checked out there, or a detached HEAD's short hash. */
   branch: string;
@@ -46,10 +61,12 @@ export type RecentChangeEntry = {
   dirty: boolean | null;
 };
 
-/** What the Welcome page offers (#394): its entries, the recent list, and
- *  the worktrees that changed last (#763). */
+/** What the Welcome page offers (#394): its entries, the scan directories
+ *  (#765), the recent list, and the worktrees that changed last (#763). */
 export type WelcomeContent = {
   recent: RecentRepoEntry[];
+  /** In the order they were added. */
+  scanDirectories: ScanDirectoryEntry[];
   /** The worktree changed last first; null while the host is still working
    *  them out for the first time. */
   changed: RecentChangeEntry[] | null;
@@ -69,6 +86,15 @@ export type WelcomeContent = {
     noChanged: string;
     /** What the mark of a worktree with changes not committed says. */
     dirty: string;
+    scanDirectories: string;
+    /** In place of the scan directories, with none added. */
+    noScanDirectories: string;
+    addScanDirectory: string;
+    removeScanDirectory: string;
+    /** Of a scan directory that could not be read. */
+    unreadable: string;
+    /** Scan them again now, and work the recent changes out anew. */
+    rescan: string;
   };
 };
 
@@ -118,7 +144,13 @@ export type WelcomeRequest =
   | { command: "forgetRecent"; path: string }
   /** A worktree of the recent changes (#763), by its `path`: the host opens
    *  only one of the list it sent this page last. */
-  | { command: "openChangedWorktree"; path: string };
+  | { command: "openChangedWorktree"; path: string }
+  /** Add a scan directory (#765): the host asks for the folder. */
+  | { command: "addScanDirectory" }
+  /** Take one off the list, by its `path`. */
+  | { command: "removeScanDirectory"; path: string }
+  /** Scan every one again now, and work the recent changes out anew. */
+  | { command: "rescan" };
 
 /** Checked by the compiler: the Welcome page's messages share the page's
  *  `message` event and the host's channel with the graph's (ADR-0031). */
@@ -143,10 +175,13 @@ export function isWelcomeRequest(data: unknown): data is WelcomeRequest {
     case "initRepo":
     case "cloneRepo":
     case "cancelClone":
+    case "addScanDirectory":
+    case "rescan":
       return true;
     case "openRecent":
     case "forgetRecent":
     case "openChangedWorktree":
+    case "removeScanDirectory":
       return typeof data.path === "string";
     default:
       return false;
