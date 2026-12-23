@@ -98,7 +98,11 @@ function harness(
     const client = simpleGit(repo);
     const raw = client.raw.bind(client) as (args: string[]) => Promise<string>;
     (client as unknown as { raw: (args: string[]) => Promise<string> }).raw = (args) => {
-      if (args[0] === "worktree" && args[1] === "remove") events.push(`git ${args.join(" ")}`);
+      // Told without the `-c <config>` before it.
+      const at = args.indexOf("worktree");
+      if (at !== -1 && args[at + 1] === "remove") {
+        events.push(`git ${args.slice(at).join(" ")}`);
+      }
       return raw(args);
     };
     return client;
@@ -614,6 +618,36 @@ describe("remove", () => {
     expect(h.errors()).toEqual([]);
   });
 
+  describe("untracked files, where `status.showUntrackedFiles=no` hides them from git (#782)", () => {
+    it.each([
+      ["holding no link", false],
+      ["holding a link to a folder", true]
+    ])(
+      "asks before losing one in a worktree %s, and leaves it when dismissed",
+      async (_, links) => {
+        const { main, linked } = repoWithWorktree();
+        git(["config", "status.showUntrackedFiles", "no"], main);
+        const link = path.join(linked, "shared");
+        const kept = sentinel();
+        if (links) linkFolder(kept, link);
+        fs.writeFileSync(path.join(linked, "untracked.txt"), "work");
+        const h = harness(main);
+        h.answer("worktree.remove.action", undefined);
+
+        expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+
+        expect(h.questions().map((q) => q.message)).toEqual([
+          `worktree.remove.confirm|${linked}`,
+          `worktree.remove.forcePrompt|${linked}`
+        ]);
+        expect(fs.readFileSync(path.join(linked, "untracked.txt"), "utf8")).toBe("work");
+        if (links) expect(fs.realpathSync.native(link)).toBe(fs.realpathSync.native(kept));
+        expect(worktreePaths(main)).toEqual([main, linked]);
+        expect(h.errors()).toEqual([]);
+      }
+    );
+  });
+
   it("offers no `--force` when git refused a worktree with nothing to lose, and says why it stayed", async () => {
     const { main, linked } = repoWithWorktree();
     const h = harness(main, {}, () => git(["worktree", "lock", linked], main));
@@ -1028,6 +1062,35 @@ describe("removeMany", () => {
       expect(worktreePaths(main)).toEqual([main, linked]);
       expect(h.events).toEqual(["release linked", "reopen linked"]);
     });
+
+    it.each([
+      ["holding no link", false],
+      ["holding a link to a folder", true]
+    ])(
+      "fails, asking nothing, over an untracked file `status.showUntrackedFiles=no` hides, %s (#782)",
+      async (_, links) => {
+        const { main, linked } = repoWithWorktree();
+        git(["config", "status.showUntrackedFiles", "no"], main);
+        const link = path.join(linked, "shared");
+        const kept = sentinel();
+        if (links) linkFolder(kept, link);
+        fs.writeFileSync(path.join(linked, "untracked.txt"), "work");
+        const h = harness(main);
+
+        const outcomes = await run(h, [item(h, main, linked)]);
+
+        expect(outcomes).toEqual([
+          {
+            kind: "failed",
+            reason: `worktree.remove.failed|${linked}: worktree.remove.forcePrompt|${linked}`
+          }
+        ]);
+        expect(h.questions()).toEqual([]);
+        expect(fs.readFileSync(path.join(linked, "untracked.txt"), "utf8")).toBe("work");
+        if (links) expect(fs.realpathSync.native(link)).toBe(fs.realpathSync.native(kept));
+        expect(worktreePaths(main)).toEqual([main, linked]);
+      }
+    );
 
     it("removes it, asking nothing, when told to lose it", async () => {
       const { main, linked } = repoWithWorktree();
