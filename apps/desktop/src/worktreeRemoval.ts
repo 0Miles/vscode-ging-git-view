@@ -437,7 +437,8 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           return why;
         };
         /** Git's listing as it is now — locked, say, since it was asked —
-         *  and where the row is in it; or why the row is skipped. */
+         *  and where the row is in it, -1 when it is not; or why the row is
+         *  skipped. */
         const look = async (): Promise<{ now: readonly WorktreeEntry[]; at: number } | string> => {
           let now: readonly WorktreeEntry[];
           try {
@@ -446,8 +447,7 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
             return deps.l10n.t("worktree.remove.failed", row.worktree) + ": " + String(e);
           }
           const at = now.findIndex((entry) => entry.path === row.worktree);
-          if (at === -1) return deps.l10n.t("worktree.remove.failed", row.worktree);
-          if (headMoved(row.shown, now[at])) {
+          if (at !== -1 && headMoved(row.shown, now[at])) {
             return deps.l10n.t("desktop.worktree.cannotRemove.headMoved");
           }
           return { now, at };
@@ -460,6 +460,7 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           release: async () => {
             const before = await look();
             if (typeof before === "string") return skip(before);
+            if (before.at === -1) return skip(deps.l10n.t("worktree.remove.failed", row.worktree));
             // The Tab that asked shows it now — none it showed before, once
             // it went back to the main worktree for another row.
             const switchBack = window.tabs.list().includes(tab) && on.current();
@@ -478,7 +479,8 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
             });
             if (kept !== null) return kept.why;
             // Again: a Tab it closed may have waited for the user, who may
-            // have committed there meanwhile (#780).
+            // have committed there meanwhile (#780). One they removed goes
+            // on: core reads off the repository that it is gone (ADR-0030).
             const after = await look();
             if (typeof after !== "string") return null;
             openAgain();
