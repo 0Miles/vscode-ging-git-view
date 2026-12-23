@@ -29,7 +29,14 @@ import type { WorktreeEntry } from "@ging/shared/backend/types";
 import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup";
 import type { WorktreeCleanupView } from "@ging/webview/desktop/worktreeCleanup/protocol";
 
-import { git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+import {
+  git,
+  makeRepo,
+  makeTempDir,
+  rebaseWithTodo,
+  rmrf,
+  toRepoPath
+} from "@ging/core/tests/helpers";
 
 // Removing the worktrees the user ticked at once (#758): the window's Tabs as
 // the main process runs them, with the views and pages faked; core's batch
@@ -219,7 +226,7 @@ function setUp() {
 }
 
 const rows = (...worktrees: string[]): WorktreeBatchRow[] =>
-  worktrees.map((worktree) => ({ worktree, force: false }));
+  worktrees.map((worktree) => ({ worktree, force: false, loseAutostash: false }));
 
 /** A folder outside every worktree holding one file: what a link points at,
  *  and what must outlive the removal. */
@@ -256,14 +263,35 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     const tab = await window.openRepo(inner);
 
     const outcomes = await removeMany(tab.id, [
-      { worktree: inner, force: false },
-      { worktree: a, force: true }
+      { worktree: inner, force: false, loseAutostash: false },
+      { worktree: a, force: true, loseAutostash: false }
     ]);
 
     expect(outcomes).toEqual([{ kind: "removed" }, { kind: "removed" }]);
     expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
     expect(logged.filter((line) => line.startsWith("tabs: switching the Tab"))).toHaveLength(1);
     expect(asked).toEqual([]);
+  });
+
+  it("removes a worktree whose rebase set changes aside only when told to lose those: told to force is not (#779)", async () => {
+    const { main, a, b, c, window, removeMany } = setUp();
+    const tab = await window.openRepo(main);
+    for (const worktree of [a, b]) {
+      fs.writeFileSync(path.join(worktree, "f"), "set aside");
+      rebaseWithTodo(worktree, "break\n", ["--autostash", "main"]);
+    }
+
+    const outcomes = await removeMany(tab.id, [
+      { worktree: a, force: true, loseAutostash: false },
+      { worktree: b, force: false, loseAutostash: true }
+    ]);
+
+    expect(outcomes).toEqual([
+      { kind: "failed", reason: expect.stringContaining("worktree.remove.autostashPrompt") },
+      { kind: "removed" }
+    ]);
+    expect(worktreePaths(main)).toEqual([main, a, c]);
+    expect(fs.existsSync(a)).toBe(true);
   });
 
   it("goes on past one git refuses: its link put back and the Tab closed for it opened again in the background, the others removed", async () => {
@@ -683,9 +711,9 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     await dialog.receive({
       command: "sideViewWorktreeCleanupRun",
       rows: [
-        { path: a, force: false },
-        { path: b, force: true },
-        { path: c, force: false }
+        { path: a, force: false, loseAutostash: false },
+        { path: b, force: true, loseAutostash: false },
+        { path: c, force: false, loseAutostash: false }
       ],
       deleteBranches: true
     });

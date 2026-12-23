@@ -116,8 +116,8 @@ export type WorktreeRemover = {
 };
 
 /** One row of a batch: a worktree as git lists it, and whether what it
- *  would lose goes too. */
-export type WorktreeBatchRow = { worktree: string; force: boolean };
+ *  would lose goes too (`WorktreeBatchItem`). */
+export type WorktreeBatchRow = Pick<WorktreeBatchItem, "worktree" | "force" | "loseAutostash">;
 
 /** A Tab closed to let go of a worktree, as it was: to open it again. */
 type ClosedTab = { worktree: string; repository: string; standalone: boolean };
@@ -426,6 +426,7 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           repo: main,
           worktree: row.worktree,
           force: row.force,
+          loseAutostash: row.loseAutostash,
           release: async () => {
             // Git's listing as it is now: locked, say, since it was asked.
             let now: readonly WorktreeEntry[];

@@ -225,15 +225,66 @@ const REPO_CONFIG = `[user]
  * the `fs.cpSync` copies small.
  *
  * `init -b` needs git 2.28; setup.ts already relies on GIT_CONFIG_COUNT (2.31).
+ * `refFormat` needs a git `hasReftable` says yes of; unsaid, it is git's own.
  */
-export function makeRepo(): string {
+export function makeRepo(refFormat?: RefFormat): string {
   const dir = makeTempDir("ngg-test-");
-  git(["init", "--template=", "-b", "main"], dir);
+  const format = refFormat === undefined ? [] : [`--ref-format=${refFormat}`];
+  git(["init", "--template=", "-b", "main", ...format], dir);
   fs.appendFileSync(path.join(dir, ".git", "config"), REPO_CONFIG);
   fs.writeFileSync(path.join(dir, "f"), "x");
   git(["add", "."], dir);
   git(["commit", "-m", "init"], dir);
   return dir;
+}
+
+/** How a repository keeps its refs. */
+export type RefFormat = "files" | "reftable";
+
+/** Whether the git here can make a repository that keeps its refs in a
+ *  reftable (git 2.45). */
+export function hasReftable(): boolean {
+  const dir = makeTempDir("ngg-reftable-");
+  try {
+    git(["init", "--template=", "--ref-format=reftable"], dir);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmrf(dir);
+  }
+}
+
+/**
+ * A worktree `linked`, on a branch merged into `main`, where a merge —
+ * a squash one when `squash`, which leaves no `MERGE_HEAD` — stopped on a
+ * conflict in `f` with a change to `g` set aside (`--autostash`), and `f` was
+ * then put back as it was: clean, the change in the autostash alone. The
+ * caller removes `main` and `trees`.
+ */
+export function makeMergeAutostash(options: { squash: boolean; refFormat?: RefFormat }): {
+  main: string;
+  trees: string;
+  linked: string;
+} {
+  const main = toRepoPath(makeRepo(options.refFormat));
+  const trees = makeTempDir("ngg-autostash-");
+  const linked = toRepoPath(path.join(trees, "linked"));
+  const commit = (file: string, content: string) => {
+    fs.writeFileSync(path.join(main, file), content);
+    git(["add", file], main);
+    git(["commit", "-qm", content], main);
+  };
+  commit("g", "g");
+  git(["checkout", "-q", "-b", "other"], main);
+  commit("f", "other");
+  git(["checkout", "-q", "main"], main);
+  commit("f", "mine");
+  git(["worktree", "add", "-q", "-b", "linked", linked], main);
+  fs.writeFileSync(path.join(linked, "g"), "set aside");
+  gitMayFail(["merge", ...(options.squash ? ["--squash"] : []), "--autostash", "other"], linked);
+  git(["checkout", "HEAD", "--", "f"], linked);
+  return { main, trees, linked };
 }
 
 /**
