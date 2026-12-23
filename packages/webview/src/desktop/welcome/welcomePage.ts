@@ -65,10 +65,12 @@ body.welcomePage { margin: 0; padding: 0; overflow: hidden; }
   display: flex; align-items: baseline; gap: 8px; flex: 1 1 auto; min-width: 0; padding: 4px 6px;
   border: 0; background: transparent; color: var(--vscode-textLink-foreground); font: inherit; text-align: left; cursor: pointer;
 }
-/* Too long for the row, the path gives up its room before the name does. */
+/* The name is whole and the path takes what is left, up to its own length: its
+   basis is 0, so the two never share out a shrink, of which even a fraction of
+   a pixel would cut the name. Only a name too long for the row is cut. */
 .recentName { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recentPath {
-  flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 1 1 0; min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--vscode-descriptionForeground);
 }
 .recentRepo.missing .recentName { color: var(--vscode-descriptionForeground); text-decoration: line-through; }
