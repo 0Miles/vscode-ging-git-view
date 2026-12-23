@@ -1267,6 +1267,30 @@ describe("findNew (#766)", () => {
     expect(rows()).toEqual([]);
   });
 
+  it("goes on listing a repository a scan found again before the look at it said it was gone", async () => {
+    let answer!: (there: boolean) => void;
+    const isUsable = vi.fn<NonNullable<Deps["isUsable"]>>(async () => true);
+    const { checked, finds, rows } = setUpScans(
+      { "/r/app": [worktree("/r/app")], "/r/li": [worktree("/r/li")] },
+      { recent: [listed("/r/app")], isUsable }
+    );
+    await finds("/r/app", "/r/li");
+    await checked();
+    isUsable.mockClear();
+    isUsable.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await finds("/r/li");
+    expect(isUsable.mock.calls).toEqual([["/r/app"]]);
+    await finds("/r/app", "/r/li");
+
+    answer(false);
+    await settled();
+    expect(
+      rows()
+        ?.map(([folder]) => folder)
+        .toSorted()
+    ).toEqual(["/r/app", "/r/li"]);
+  });
+
   /** The scans of `/r`, which find `found`, and the recent changes, wired as
    *  the app has them, a new tab's page `shown` or none: with what it is sent. */
   const asWired = async (found: string[], shown: boolean) => {
