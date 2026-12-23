@@ -30,6 +30,10 @@ function changedEntries(out: string): ChangedEntry[] {
   return entries;
 }
 
+/** Whether what `entry` has staged is neither what is committed nor what is on
+ *  disk — both its letters are set — and so goes with the index alone. */
+export const stagedOnly = ({ status }: ChangedEntry) => /^[^ ?][^ ]$/.test(status);
+
 /** The header `git status --porcelain --branch`, which is never translated,
  *  puts before the name of a branch with no commit. */
 const NO_COMMITS_YET = "## No commits yet on ";

@@ -17,7 +17,7 @@ import type { SimpleGit } from "simple-git";
 
 import { basisDate } from "@ging/core/backend/queries/branchRedundancy";
 import { scanBranchRedundancy } from "@ging/core/backend/queries/scanBranchRedundancy";
-import { changesIn } from "@ging/core/backend/queries/worktreeChanges";
+import { changesIn, stagedOnly } from "@ging/core/backend/queries/worktreeChanges";
 import {
   detachedFromIn,
   inProgressIn,
@@ -135,9 +135,7 @@ async function readDetachedFrom(
 async function readChanges(git: SimpleGit, worktree: string): Promise<WorktreeChanges> {
   const changed = await changesIn(git, worktree);
   if (changed === null) return "unknown";
-  // Both letters set: what is staged is neither what is committed nor what is
-  // on disk.
-  if (changed.some((entry) => /^[^ ?][^ ]$/.test(entry.status))) return "dirty";
+  if (changed.some(stagedOnly)) return "dirty";
   const onlyLinks = await onlyLinksToFolders(
     worktree,
     changed.flatMap((entry) => entry.paths)

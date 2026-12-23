@@ -38,7 +38,12 @@ import * as path from "node:path";
 import type { SimpleGit } from "simple-git";
 
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
-import { changesIn, SHOW_UNTRACKED } from "@ging/core/backend/queries/worktreeChanges";
+import {
+  type ChangedEntry,
+  changesIn,
+  SHOW_UNTRACKED,
+  stagedOnly
+} from "@ging/core/backend/queries/worktreeChanges";
 import { inProgressIn, linkedGitDirs } from "@ging/core/backend/queries/worktreeInProgress";
 import { submodulesIn } from "@ging/core/backend/queries/worktreeSubmodules";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
@@ -493,12 +498,9 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   /** A removal under way: a second is not started meanwhile. */
   let running = false;
 
-  /** Each path `worktree`, of `repo`'s, has to lose, its submodules' changes
+  /** What `worktree`, of `repo`'s, has to lose, its submodules' changes
    *  included; null when git cannot say. */
-  const changes = async (repo: string, worktree: string): Promise<string[] | null> => {
-    const changed = await changesIn(deps.gitClientFor(repo), worktree);
-    return changed?.flatMap((entry) => entry.paths) ?? null;
-  };
+  const changes = (repo: string, worktree: string) => changesIn(deps.gitClientFor(repo), worktree);
 
   /** Whether `worktree` has anything to lose; null when git cannot say. */
   const dirty = async (repo: string, worktree: string): Promise<boolean | null> => {
@@ -739,12 +741,17 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     // Judged as it is before any link is taken out (#617): a link is no loss
     // — what it points to stays — so what lists only links is clean.
     const linkPaths = new Set(links.map((link) => sameName(toGitPath(worktree, link.path))));
-    const onlyLinks = (changed: readonly string[]) =>
-      changed.every((p) => linkPaths.has(sameName(asLinkPath(p))));
+    const onlyLinks = (changed: readonly ChangedEntry[]) =>
+      changed.every(({ paths }) => paths.every((p) => linkPaths.has(sameName(asLinkPath(p)))));
+    /** Content staged in a submodule, which a link may stand in for: a yes to
+     *  deleting the submodules does not say it goes. */
+    const stagedInSubmodule = (entry: ChangedEntry) =>
+      stagedOnly(entry) &&
+      submodules?.some((at) => entry.paths.some((p) => p.startsWith(`${at}/`))) === true;
     const before = await changes(repo, worktree);
     // Asked before any link is taken out: dismissed, the worktree is as it was.
     let force = false;
-    if (before !== null && !onlyLinks(before)) {
+    if (before !== null && (!onlyLinks(before) || before.some(stagedInSubmodule))) {
       if (!(await mayLose("changes"))) {
         target.reopen();
         return { kind: "declined", loss: "changes" };

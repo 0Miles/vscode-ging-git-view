@@ -92,6 +92,19 @@ function repoWithLinkInSubmodule(kept: string): { main: string; linked: string }
   return { main, linked };
 }
 
+/** `repoWithSubmodule`, content staged in the submodule that no commit has, and
+ *  a link to `kept` where its file was; `staged` reads that content. */
+function repoWithStagedBehindLink(kept: string) {
+  const { main, linked } = repoWithSubmodule();
+  const sub = path.join(linked, "sub");
+  fs.writeFileSync(path.join(sub, "f"), "staged only");
+  git(["add", "f"], sub);
+  fs.rmSync(path.join(sub, "f"));
+  linkFolder(kept, path.join(sub, "f"));
+  const staged = () => cp.execFileSync("git", ["show", ":f"], { cwd: sub }).toString();
+  return { main, linked, staged };
+}
+
 /** `repoWithSubmodule`, the submodule holding a committed link `shared` to
  *  `kept`. Not on Windows: a junction committed is not checked out as a link. */
 function repoWithTrackedLinkInSubmodule(kept: string): { main: string; linked: string } {
@@ -965,6 +978,30 @@ describe("remove", () => {
       expect(fs.realpathSync.native(link)).toBe(fs.realpathSync.native(kept));
     });
 
+    it("asks of content staged in the submodule that a link to a folder stands in for", async () => {
+      const kept = sentinel();
+      const { main, linked, staged } = repoWithStagedBehindLink(kept);
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction", undefined);
+
+      expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+
+      expect(h.questions().map(({ message }) => message)).toEqual([
+        `worktree.remove.confirm|${linked}`,
+        `worktree.remove.submodulesPrompt|${linked}`,
+        `worktree.remove.forcePrompt|${linked}`
+      ]);
+      expect(staged()).toBe("staged only");
+
+      h.answer(
+        "worktree.remove.action",
+        "worktree.remove.forceAction",
+        "worktree.remove.forceAction"
+      );
+      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+      expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+    });
+
     it("asks of a change in a submodule's own submodule, which is set to `ignore = all`", async () => {
       const { main, linked, changed } = repoWithNestedChange();
       const h = harness(main);
@@ -1655,6 +1692,19 @@ describe("removeMany", () => {
         }
       ]);
       expect(fs.readFileSync(changed, "utf8")).toBe("changed");
+    });
+
+    it("fails for content staged in the submodule that a link to a folder stands in for, not told of it", async () => {
+      const { main, linked, staged } = repoWithStagedBehindLink(sentinel());
+      const h = harness(main);
+
+      expect(await run(h, [item(h, main, linked, { loseSubmodules: true })])).toEqual([
+        {
+          kind: "failed",
+          reason: `worktree.remove.failed|${linked}: worktree.remove.forcePrompt|${linked}`
+        }
+      ]);
+      expect(staged()).toBe("staged only");
     });
 
     it("removes one whose submodule holds a link to a folder, told of nothing else, and leaves what it points to", async () => {
