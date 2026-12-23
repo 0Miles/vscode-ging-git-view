@@ -38,6 +38,10 @@ async function ask(git: GitRunOptions, deadline: number, args: string[]): Promis
  *  `git config --show-scope` calls them. */
 const USERS_SCOPES = new Set(["system", "global", "command"]);
 
+/** What the filter setting `key` is for no filter to run: one that is required
+ *  and does nothing would fail the status. */
+const noFilter = (key: string): string => (key.endsWith(".required") ? "false" : "");
+
 /**
  * The `-c` options that keep git from running a filter (`clean`, `process`)
  * the repository's own config sets, for it or one worktree, or in a file that
@@ -65,9 +69,7 @@ async function withoutRepoFilters(git: GitRunOptions, deadline: number): Promise
     else repos.add(key);
   }
   if ([...repos].some((key) => key.includes("="))) return null;
-  // A filter that is required and does nothing would fail the status.
-  const none = (key: string) => (key.endsWith(".required") ? "false" : "");
-  return [...repos].flatMap((key) => ["-c", `${key}=${users.get(key) ?? none(key)}`]);
+  return [...repos].flatMap((key) => ["-c", `${key}=${users.get(key) ?? noFilter(key)}`]);
 }
 
 /** The mtime of `file` itself, a symbolic link not followed; null when there
