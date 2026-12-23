@@ -52,6 +52,23 @@ export function pressAsKeyboard(
   );
 }
 
+/** Every wait of `from` milliseconds the main process begins from now on lasts
+ *  `to` instead: for one too long to be waited out in a test. */
+export async function shortenWaits(
+  electronApp: ElectronApplication,
+  from: number,
+  to: number
+): Promise<void> {
+  await electronApp.evaluate(
+    (_electron, [long, short]) => {
+      const { setTimeout: wait } = globalThis;
+      globalThis.setTimeout = ((run: () => void, ms?: number, ...args: []) =>
+        wait(run, ms === long ? short : ms, ...args)) as typeof setTimeout;
+    },
+    [from, to] as const
+  );
+}
+
 /** The folder dialog answered with `folder` from now on, each time it is
  *  asked; what it was asked with is kept, for `folderDialogs` to read. */
 export async function answerFolderDialog(

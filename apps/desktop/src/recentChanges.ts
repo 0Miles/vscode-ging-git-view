@@ -47,6 +47,10 @@ export type RecentChanges = {
    *  repository come on the list meanwhile, or every one, is worked out
    *  after. */
   check(anew?: boolean): void;
+  /** Have the worktrees of each repository never worked out on the list, by
+   *  what git lists alone (#766): when they last changed is only looked at as
+   *  a new tab's page shows them (`check`). Told as `check` tells. */
+  findNew(): void;
   dispose(): void;
 };
 
@@ -72,13 +76,23 @@ type RecentChangesDeps = {
 
 /** What was worked out of one repository: which it is and its main worktree
  *  (`RepoIdentity`; both null when git could not say), its worktrees, as git
- *  lists them, and when (epoch ms). Its name is the recent list's to say. */
+ *  lists them, and when (epoch ms), null while only `findNew` has seen it.
+ *  Its name is the recent list's to say. */
 type WorkedOut = {
-  at: number;
+  at: number | null;
   key: string | null;
   main: string | null;
   entries: Omit<RecentChangeEntry, "repo" | "name">[];
 };
+
+/** Which repositories to work out: those never worked out, for `findNew`;
+ *  those worked out `STANDS_FOR_MS` ago or more, too; or every one. Each
+ *  covers the ones before it. */
+const ASKED = ["new", "due", "all"] as const;
+type Asked = (typeof ASKED)[number];
+
+/** The one of the two that covers the other. */
+const wider = (a: Asked, b: Asked): Asked => (ASKED.indexOf(a) > ASKED.indexOf(b) ? a : b);
 
 /** The one changed last first, one nothing tells of last. Equals stay as they
  *  are: `toSorted` is stable. */
@@ -106,8 +120,8 @@ export function createRecentChanges({
   /** The list was worked out once, if only to be empty. */
   let once = false;
   let checking = false;
-  let checkAgain = false;
-  let anewAgain = false;
+  /** What was asked for while checking, to do after. */
+  let again: Asked | null = null;
   let disposed = false;
 
   /** The repositories there are, each path once: the recent list's, less
@@ -123,12 +137,14 @@ export function createRecentChanges({
   };
 
   /** The repositories to work out now. */
-  const due = (anew: boolean): string[] =>
+  const due = (asked: Asked): string[] =>
     sources().flatMap(({ folder }) => {
-      const at = workedOut.get(folder)?.at;
-      const passed = at === undefined ? Infinity : now() - at;
+      const known = workedOut.get(folder);
+      if (known === undefined || asked === "all") return [folder];
+      if (asked === "new") return [];
+      const passed = known.at === null ? Infinity : now() - known.at;
       // Less than none: the clock was set back, and says nothing.
-      return !anew && passed >= 0 && passed < STANDS_FOR_MS ? [] : [folder];
+      return passed >= 0 && passed < STANDS_FOR_MS ? [] : [folder];
     });
 
   /** Whether `folder` is there; null when it does not say in time, or a look
@@ -142,14 +158,16 @@ export function createRecentChanges({
     return answerBy(Date.now() + FOLDER_TIMEOUT_MS, look);
   };
 
-  /** What `worktree` did last; null when its folder is not there, or does not
-   *  say so in time. */
-  const activityOf = async (worktree: string): Promise<WorktreeActivity | null> =>
-    (await usable(worktree)) === true ? activity(worktree) : null;
+  /** What `worktree` did last — nothing told of it unless `timed` — null when
+   *  its folder is not there, or does not say so in time. */
+  const activityOf = async (worktree: string, timed: boolean): Promise<WorktreeActivity | null> => {
+    if ((await usable(worktree)) !== true) return null;
+    return timed ? activity(worktree) : { changedAt: null, dirty: null };
+  };
 
   /** Work out every worktree of `repos`, each worktree once though two of
-   *  them have it. */
-  const workOut = async (repos: string[]): Promise<void> => {
+   *  them have it; `timed`, with when each last changed. */
+  const workOut = async (repos: string[], timed: boolean): Promise<void> => {
     const listed = await evalPromises(repos, ASKED_AT_ONCE, async (repo) => {
       const identity = await identify(repo).catch(() => null);
       const worktrees = identity?.worktrees ?? [];
@@ -165,10 +183,10 @@ export function createRecentChanges({
       await evalPromises(
         [...folders],
         ASKED_AT_ONCE,
-        async (folder) => [folder, await activityOf(folder).catch(() => null)] as const
+        async (folder) => [folder, await activityOf(folder, timed).catch(() => null)] as const
       )
     );
-    const at = now();
+    const at = timed ? now() : null;
     for (const { repo, key, main, worktrees } of listed) {
       const entries = worktrees.flatMap((one) => {
         const did = activities.get(one.path) ?? null;
@@ -181,26 +199,24 @@ export function createRecentChanges({
     for (const repo of workedOut.keys()) if (!kept.has(repo)) workedOut.delete(repo);
   };
 
-  const check = (anew = false) => {
+  const run = (asked: Asked) => {
     if (disposed) return;
     if (checking) {
-      checkAgain = true;
-      anewAgain ||= anew;
+      again = wider(again ?? asked, asked);
       return;
     }
-    const repos = due(anew);
-    if (once && repos.length === 0) return;
+    const repos = due(asked);
+    if ((once || asked === "new") && repos.length === 0) return;
     checking = true;
-    void workOut(repos).then(() => {
+    void workOut(repos, asked !== "new").then(() => {
       checking = false;
       if (disposed) return;
       once = true;
       onChange();
-      if (!checkAgain) return;
-      const all = anewAgain;
-      checkAgain = false;
-      anewAgain = false;
-      check(all);
+      if (again === null) return;
+      const next = again;
+      again = null;
+      run(next);
     });
   };
 
@@ -229,7 +245,8 @@ export function createRecentChanges({
       const more = scanned.pending() || repos.some(({ folder }) => !workedOut.has(folder));
       return entries.length === 0 && more ? null : entries;
     },
-    check,
+    check: (anew = false) => run(anew ? "all" : "due"),
+    findNew: () => run("new"),
     dispose: () => {
       disposed = true;
     }

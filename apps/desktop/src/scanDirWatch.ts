@@ -19,10 +19,15 @@ export const RESCAN_AFTER_MS = 60_000;
 /** How often a scan directory that cannot be watched is rescanned. */
 export const POLL_EVERY_MS = 5 * 60_000;
 
-/** How long a folder may take to answer before its directory counts as one
- *  that cannot be watched, as the repository's watcher waits (#621):
- *  `fs.watch` on a share that does not answer would freeze every window. */
+/** How long a directory's folders may take to be looked at, and watched,
+ *  before it counts as one that cannot be, as the repository's watcher waits
+ *  (#621): `fs.watch` on a share that does not answer would freeze every
+ *  window. */
 const LOOK_WITHIN_MS = 15_000;
+
+/** How long a rescan is waited for: on a disk that does not answer it never
+ *  ends, and what is heard of or polled after must still ask for another. */
+const RESCAN_WITHIN_MS = 2 * 60_000;
 
 /** How many of a folder's entries are looked at at once, as a scan does. */
 const LOOKED_AT_AT_ONCE = 2;
@@ -32,6 +37,7 @@ export type ScanDirWatch = {
    *  before is scanned once it is, so a new tab has its repositories to
    *  show from the first. */
   watch(dirs: readonly string[]): void;
+  /** Watch nothing, whatever `watch` is told after. */
   dispose(): void;
 };
 
@@ -48,9 +54,10 @@ export type ScanDirWatchDeps = {
   /** How many folders below a scan directory a scan looks into. */
   depth: number;
   /** Scan `dir` again, and keep what it finds for the Home pages: the
-   *  repositories found. */
+   *  repositories found. Asked again while it is under way, it scans once
+   *  more after; it may never answer. */
   rescan: (dir: string) => Promise<readonly string[]>;
-  logger: Pick<HostLogger, "logError">;
+  logger: Pick<HostLogger, "log" | "logError">;
   watchFolder?: WatchFolder;
 };
 
@@ -126,6 +133,7 @@ export function createScanDirWatch({
   watchFolder = watchFolderOnDisk
 }: ScanDirWatchDeps): ScanDirWatch {
   const scanDirs = new Map<string, ScanDir>();
+  let disposed = false;
 
   /** Rescan `at` once a minute has passed since the first change. */
   const rescanLater = (at: ScanDir) => {
@@ -136,10 +144,11 @@ export function createScanDirWatch({
     }, RESCAN_AFTER_MS);
   };
 
-  /** `at` cannot be watched: poll it instead, for as long as the app runs. */
+  /** `at` cannot be watched: poll it instead, for as long as the app runs.
+   *  Nothing failed for the user, who may only have taken a disk out. */
   const poll = (at: ScanDir, why: string) => {
     if (at.gone || at.polling !== null) return;
-    logger.logError(
+    logger.log(
       `scan directories: cannot watch ${at.dir}, rescanning it every ` +
         `${POLL_EVERY_MS / 60_000} minutes instead: ${why}`
     );
@@ -232,18 +241,30 @@ export function createScanDirWatch({
   };
 
   /** Bring what is watched of `at` up to date with its folders. */
-  const syncFolders = async (at: ScanDir) => {
-    const there = await answerBy(
-      Date.now() + LOOK_WITHIN_MS,
-      identityOf(at.dir).then((identity) => ({ identity }))
-    );
-    if (there === null || there.identity === null) {
-      poll(at, there === null ? "it did not answer in time" : "the folder is not there");
+  const syncFolders = async (at: ScanDir): Promise<void> => {
+    const identity = await identityOf(at.dir);
+    if (identity === null) {
+      poll(at, "the folder is not there");
       return;
     }
     const reached = new Set<string>();
-    await watchFrom(at, at.dir, there.identity, Math.max(1, depth), reached);
+    await watchFrom(at, at.dir, identity, Math.max(1, depth), reached);
     for (const folder of at.folders.keys()) if (!reached.has(folder)) close(at, folder);
+  };
+
+  /** Rescan `at`. Nothing in a repository is watched: a scan directory may be
+   *  one, or a folder of one, which has no `.git` to tell by. */
+  const scan = async (at: ScanDir): Promise<void> => {
+    try {
+      const repos = await rescan(at.dir);
+      for (const folder of at.folders.keys()) {
+        if (repos.some((repo) => folder === repo || folder.startsWith(`${repo}/`))) {
+          close(at, folder);
+        }
+      }
+    } catch (e) {
+      logger.logError(`scan directories: rescanning ${at.dir} failed: ${String(e)}`);
+    }
   };
 
   /** Watch what `at` has now, then scan it: what comes after a folder was
@@ -254,26 +275,18 @@ export function createScanDirWatch({
       return;
     }
     at.running = true;
-    try {
-      if (at.polling === null) await syncFolders(at);
-      if (at.gone) return;
-      const repos = await rescan(at.dir);
-      // Nothing in a repository is watched: a scan directory may be one, or
-      // a folder of one, which has no `.git` to tell by.
-      for (const folder of at.folders.keys()) {
-        if (repos.some((repo) => folder === repo || folder.startsWith(`${repo}/`))) {
-          close(at, folder);
-        }
-      }
-    } catch (e) {
-      logger.logError(`scan directories: rescanning ${at.dir} failed: ${String(e)}`);
-    } finally {
-      at.running = false;
-      if (at.again && !at.gone) {
-        at.again = false;
-        void run(at);
+    if (at.polling === null) {
+      const synced = syncFolders(at).then(() => true);
+      if ((await answerBy(Date.now() + LOOK_WITHIN_MS, synced)) === null) {
+        poll(at, "it did not answer in time");
       }
     }
+    if (at.gone) return;
+    await answerBy(Date.now() + RESCAN_WITHIN_MS, scan(at));
+    at.running = false;
+    if (!at.again || at.gone) return;
+    at.again = false;
+    void run(at);
   };
 
   const forget = (at: ScanDir) => {
@@ -285,6 +298,7 @@ export function createScanDirWatch({
   };
 
   const watch = (dirs: readonly string[]) => {
+    if (disposed) return;
     for (const at of scanDirs.values()) if (!dirs.includes(at.dir)) forget(at);
     for (const dir of dirs) {
       if (scanDirs.has(dir)) continue;
@@ -302,5 +316,11 @@ export function createScanDirWatch({
     }
   };
 
-  return { watch, dispose: () => watch([]) };
+  return {
+    watch,
+    dispose: () => {
+      watch([]);
+      disposed = true;
+    }
+  };
 }

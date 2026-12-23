@@ -4,6 +4,14 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { searchDirectoryForRepos } from "@ging/core/backend/utils/repoSearch";
+import { identifyRepository } from "@ging/core/extension/repoWorktrees";
+import { createRecentChanges } from "@ging/desktop/recentChanges";
+import {
+  createScanDirectories,
+  isReadableDirectory,
+  SCAN_DEPTH,
+  searchScanDirectory
+} from "@ging/desktop/scanDirectories";
 import {
   createScanDirWatch,
   POLL_EVERY_MS,
@@ -67,6 +75,7 @@ function fakeWatches() {
 
 function setUp(more: Partial<ScanDirWatchDeps> = {}) {
   const watches = fakeWatches();
+  const log = vi.fn<(message: string) => void>();
   const logError = vi.fn<(message: string) => void>();
   /** What the scans found last, by directory: what the Home page lists. */
   const found = new Map<string, readonly string[]>();
@@ -78,7 +87,7 @@ function setUp(more: Partial<ScanDirWatchDeps> = {}) {
   const watch = createScanDirWatch({
     depth: 2,
     rescan,
-    logger: { logError },
+    logger: { log, logError },
     watchFolder: watches.watchFolder,
     ...more
   });
@@ -89,7 +98,7 @@ function setUp(more: Partial<ScanDirWatchDeps> = {}) {
     await rescan.mock.results[times - 1].value;
     await settled();
   };
-  return { ...watches, watch, rescan, found, logError, scanned };
+  return { ...watches, watch, rescan, found, log, logError, scanned };
 }
 
 /** Real time enough for the looks at the disk under way to end. */
@@ -185,6 +194,45 @@ describe("createScanDirWatch", () => {
     await scanned(2);
 
     expect(found.get(root)).toEqual([`${root}/cloned`]);
+  });
+
+  it("has it on the recent changes before a new tab's page asks, as the app wires them", async () => {
+    const root = scanDir();
+    const watches = fakeWatches();
+    const scans = createScanDirectories({
+      store: { get: (_key, initial) => initial, update: async () => {} },
+      isReadable: isReadableDirectory,
+      search: (dir) => searchScanDirectory(dir, "git"),
+      onChange: () => changes.findNew()
+    });
+    const activity = vi.fn<Parameters<typeof createRecentChanges>[0]["activity"]>();
+    const changes = createRecentChanges({
+      recent: { list: () => [] },
+      scanned: scans,
+      identify: (folder) => identifyRepository(folder, "git"),
+      activity,
+      onChange: () => {}
+    });
+    scans.add([root]);
+    const rescan = vi.fn<ScanDirWatchDeps["rescan"]>(async (dir) => {
+      await scans.rescan(dir);
+      return scans.repos(dir);
+    });
+    const { watch } = setUp({ depth: SCAN_DEPTH, rescan, watchFolder: watches.watchFolder });
+    watch.watch(scans.list().map((dir) => dir.path));
+    await calledTimes(rescan, 1);
+    await settled();
+
+    fs.renameSync(makeRepo(), `${root}/cloned`);
+    watches.heard(root, "cloned");
+    await settled();
+    pass(RESCAN_AFTER_MS);
+
+    await reaches(() => changes.list()?.length ?? 0, 1);
+    expect(changes.list()).toEqual([
+      expect.objectContaining({ path: `${root}/cloned`, branch: "main", changedAt: null })
+    ]);
+    expect(activity).not.toHaveBeenCalled();
   });
 
   it("watches a folder that came, and no longer one that went", async () => {
@@ -290,7 +338,7 @@ describe("createScanDirWatch", () => {
       const root = scanDir();
       const group = mkdir(root, "group");
       const other = scanDir();
-      const { watch, failed, refused, found, logError, rescan, watched, scanned } = setUp();
+      const { watch, failed, refused, found, log, rescan, watched, scanned } = setUp();
       const error = new Error("ENOSPC: System limit for number of file watchers reached");
       if (what === "a watch that cannot be opened") refused.set(group, error);
       watch.watch([root, other]);
@@ -300,7 +348,7 @@ describe("createScanDirWatch", () => {
         await settled();
       }
 
-      expect(logError).toHaveBeenCalledExactlyOnceWith(
+      expect(log).toHaveBeenCalledExactlyOnceWith(
         `scan directories: cannot watch ${root}, rescanning it every 5 minutes instead: ` +
           `${group}: Error: ENOSPC: System limit for number of file watchers reached`
       );
@@ -316,17 +364,17 @@ describe("createScanDirWatch", () => {
       expect(found.get(root)).toEqual([`${group}/app`]);
       pass(POLL_EVERY_MS);
       await scanned(4);
-      expect(logError).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledTimes(1);
     }
   );
 
   it("polls a directory that is not there, and finds what it has once it is back", async () => {
     const root = scanDir();
     const disk = `${root}/disk`;
-    const { watch, found, logError, scanned } = setUp();
+    const { watch, found, log, scanned } = setUp();
     watch.watch([disk]);
     await scanned(1);
-    expect(logError).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledTimes(1);
 
     mkdir(disk);
     fs.renameSync(makeRepo(), `${disk}/app`);
@@ -334,6 +382,26 @@ describe("createScanDirWatch", () => {
     await scanned(2);
 
     expect(found.get(disk)).toEqual([`${disk}/app`]);
+  });
+
+  it("polls a directory that went away while it was watched", async () => {
+    const root = scanDir();
+    const disk = mkdir(root, "disk");
+    const { watch, heard, log, watched, scanned } = setUp();
+    watch.watch([disk]);
+    await scanned(1);
+
+    rmrf(disk);
+    heard(disk, "disk");
+    await settled();
+
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      `scan directories: cannot watch ${disk}, rescanning it every 5 minutes instead: ` +
+        "the folder is not there"
+    );
+    expect(watched()).toEqual([]);
+    pass(POLL_EVERY_MS);
+    await scanned(2);
   });
 
   it("goes on after a scan that failed", async () => {
@@ -377,6 +445,51 @@ describe("createScanDirWatch", () => {
     await calledTimes(rescan, 2);
   });
 
+  it("goes on after a scan that never answers", async () => {
+    const root = scanDir();
+    const rescan = vi
+      .fn<ScanDirWatchDeps["rescan"]>()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValue([]);
+    const { watch, heard } = setUp({ rescan });
+    watch.watch([root]);
+    await calledTimes(rescan, 1);
+    pass(2 * 60_000);
+    await settled();
+
+    mkdir(root, "a");
+    heard(root, "a");
+    await settled();
+    pass(RESCAN_AFTER_MS);
+    await calledTimes(rescan, 2);
+  });
+
+  it("polls a directory with a folder that does not answer", async () => {
+    const root = scanDir();
+    const share = mkdir(root, "share");
+    const { stat } = fs.promises;
+    const asked = vi
+      .spyOn(fs.promises, "stat")
+      .mockImplementation(((at: string, options: fs.BigIntOptions) =>
+        at === share ? new Promise(() => {}) : stat(at, options)) as typeof stat);
+    onTestFinished(() => asked.mockRestore());
+    const rescan = vi.fn<ScanDirWatchDeps["rescan"]>(async () => []);
+    const { watch, log, watched } = setUp({ rescan });
+    watch.watch([root]);
+    await settled();
+    expect(watched()).toEqual([root]);
+    pass(15_000);
+    await calledTimes(rescan, 1);
+
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      `scan directories: cannot watch ${root}, rescanning it every 5 minutes instead: ` +
+        "it did not answer in time"
+    );
+    expect(watched()).toEqual([]);
+    pass(POLL_EVERY_MS);
+    await calledTimes(rescan, 2);
+  });
+
   it("leaves no watch and no timer for a directory taken out, nor for any once disposed of", async () => {
     const [watchedDir, waitingDir, polledDir, kept] = [scanDir(), scanDir(), scanDir(), scanDir()];
     // No git asked, whose client leaves timers of its own.
@@ -400,6 +513,8 @@ describe("createScanDirWatch", () => {
     await settled();
     expect(vi.getTimerCount()).toBe(1);
     watch.dispose();
+    watch.watch([kept]);
+    await settled();
     expect(watched()).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
     expect(rescan).toHaveBeenCalledTimes(4);

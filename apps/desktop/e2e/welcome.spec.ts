@@ -12,7 +12,8 @@ import {
   answerMessageBoxes,
   clickMenu,
   folderDialogs,
-  messageBoxes
+  messageBoxes,
+  shortenWaits
 } from "./mainProcess";
 import {
   firstGraphDrawn,
@@ -377,6 +378,41 @@ test("the repositories in a scan directory are among the recent changes, not in 
   await welcome.locator(".scanRemove").first().click();
   await expect.poll(listed).toEqual([c]);
   await expect(welcome.locator(".scanDirectory")).toHaveCount(1);
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
+});
+
+test("a repository cloned into or deleted from a scan directory is heard of with no one asking, a new tab showing or not (#766)", async () => {
+  const origin = fixtureRepo();
+  const code = path.join(scratch, "code");
+  mkdirSync(code);
+  const cloneTo = (name: string) => {
+    const folder = path.join(code, name);
+    execFileSync("git", ["clone", "--quiet", origin.path, folder], { env });
+    return spelled(folder);
+  };
+  const a = cloneTo("a");
+  const electronApp = await launch();
+  let welcome = await focusedNewTabPage(electronApp);
+  const listed = async () => (await recentChanges(welcome)).map((row) => row.path).toSorted();
+  // The minute between a folder's coming or going and the rescan.
+  await shortenWaits(electronApp, 60_000, 2000);
+  await answerFolderDialog(electronApp, code);
+  await welcome.getByRole("button", { name: "Add Scan Directory..." }).click();
+  await expect.poll(listed).toEqual([a]);
+
+  const b = cloneTo("b");
+  await expect.poll(listed, { timeout: 15_000 }).toEqual([a, b]);
+  rmSync(path.join(code, "b"), { recursive: true, force: true, maxRetries: 5 });
+  await expect.poll(listed, { timeout: 15_000 }).toEqual([a]);
+
+  // No new tab: a repository's Tab in its place. The next new tab does not
+  // scan, the last scan being less than 30 seconds ago.
+  await welcome.locator(`.changedOpen[data-path="${a}"]`).click();
+  await firstGraphDrawn(await focusedTabPage(electronApp));
+  const c = cloneTo("c");
+  expect(await clickMenu(electronApp, NEW_TAB)).toBe(true);
+  welcome = await focusedNewTabPage(electronApp);
+  await expect.poll(listed, { timeout: 15_000 }).toEqual([a, c]);
   expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
 

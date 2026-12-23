@@ -884,6 +884,87 @@ exit $code
   );
 });
 
+describe("findNew (#766)", () => {
+  /** A repository opened, worked out; and what scans find, none yet. */
+  const setUpScans = (more: Partial<Deps> = {}) => {
+    const found: string[] = [];
+    const activity = vi.fn<Deps["activity"]>(async () => ({ changedAt: 100, dirty: true }));
+    const set = setUp(
+      [listed("/r/app")],
+      {
+        "/r/app": [worktree("/r/app")],
+        "/s/new": [worktree("/s/new", { branch: "main" }), worktree("/s/new-fix")]
+      },
+      {},
+      { scanned: { repos: () => found, pending: () => false }, activity, ...more }
+    );
+    return { ...set, found, activity };
+  };
+
+  it("lists a repository found while no page showed, without looking at when it changed", async () => {
+    const { changes, checked, found, activity, onChange } = setUpScans();
+    await checked();
+    activity.mockClear();
+
+    found.push("/s/new");
+    changes.findNew();
+    await expect.poll(() => onChange.mock.calls.length).toBe(2);
+
+    expect(changes.list()?.slice(1)).toEqual([
+      {
+        path: "/s/new",
+        repo: "/s/new",
+        name: "new",
+        branch: "main",
+        changedAt: null,
+        dirty: null
+      },
+      {
+        path: "/s/new-fix",
+        repo: "/s/new",
+        name: "new",
+        branch: "new-fix",
+        changedAt: null,
+        dirty: null
+      }
+    ]);
+    expect(activity).not.toHaveBeenCalled();
+
+    // A page shows: only what has no time yet is looked at.
+    changes.check();
+    await expect.poll(() => onChange.mock.calls.length).toBe(3);
+    expect(activity.mock.calls.map(([folder]) => folder)).toEqual(["/s/new", "/s/new-fix"]);
+    expect(changes.list()?.map((entry) => entry.changedAt)).toEqual([100, 100, 100]);
+  });
+
+  it("asks nothing and tells nothing with nothing new", async () => {
+    const identify = vi.fn<Deps["identify"]>(async () => identified([worktree("/r/app")]));
+    const { changes, checked, clock, onChange } = setUpScans({ identify });
+    await checked();
+
+    clock.now += 60_000;
+    changes.findNew();
+    await settled();
+
+    expect(identify).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not take a check asked for meanwhile for one of its own", async () => {
+    const { changes, found, activity, onChange } = setUpScans();
+    found.push("/s/new");
+    changes.findNew();
+    changes.check();
+    changes.findNew();
+    await expect.poll(() => onChange.mock.calls.length).toBe(2);
+    await settled();
+
+    expect(activity).toHaveBeenCalledTimes(3);
+    expect(changes.list()?.map((entry) => entry.dirty)).toEqual([true, true, true]);
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
+});
+
 /** A worktree of the list a page was sent. */
 const entry = (folder: string): RecentChangeEntry => ({
   path: folder,
