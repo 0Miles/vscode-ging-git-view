@@ -1536,6 +1536,23 @@ describe("a worktree inside the one to remove (#778)", () => {
       }
     );
 
+    it("removes nothing when one is added inside while asked about the changes a rebase set aside (#779)", async () => {
+      const { main, linked } = repoWithWorktree();
+      pauseRebaseWithAutostash(linked);
+      let inner = "";
+      const h = harness(main, {}, (message) => {
+        if (message.startsWith("worktree.remove.autostashPrompt")) inner = addInside(main, linked);
+      });
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+      expect(workIn(inner)).toBe(true);
+      expect(h.questions()).toHaveLength(2);
+      expect(h.errors()).toEqual([[kept(linked, inner)]]);
+      expect(h.events).toEqual(["release", "reopen"]);
+    });
+
     it("removes nothing when the one inside is listed by a path outside it", async () => {
       const { main, linked, inner, work } = insideByLink();
       const h = harness(main);
@@ -1608,7 +1625,7 @@ describe("a worktree inside the one to remove (#778)", () => {
       ]);
       expect(h.removal.busy()).toBe(false);
 
-      expect(worktreePaths(main)).toEqual([main, far, linked, other].toSorted());
+      expect(worktreePaths(main).toSorted()).toEqual([main, far, linked, other].toSorted());
       expect(h.errors()).toEqual([[unplaced(linked, far)]]);
       expect(h.questions()).toEqual([]);
       expect(h.events).toEqual([]);
