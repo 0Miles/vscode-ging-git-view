@@ -4,12 +4,12 @@ status: accepted
 
 # 掃描目錄找到的存放庫只列進最近變更，不加入已知存放庫
 
-[#760](https://github.com/0Miles/vscode-ging-git-view/issues/760) 的最近變更清單原本只有最近使用清單上的存放庫：在 app 外 clone 的、還沒開過的都看不到。[#765](https://github.com/0Miles/vscode-ging-git-view/issues/765) 讓使用者在 Home 頁指定根目錄(如 `~/code`),底下的存放庫與它們的 worktree 也列進來。這種根目錄叫**掃描目錄**,只有桌面 host 有。
+[#760](https://github.com/0Miles/vscode-ging-git-view/issues/760) 的最近變更清單原本只有最近使用清單上的存放庫：在 app 外 clone 的、還沒開過的都看不到。[#765](https://github.com/0Miles/vscode-ging-git-view/issues/765) 讓使用者在 Home 頁指定根目錄(如 `~/code`),底下的存放庫與它們的 worktree 也列進來。這種根目錄叫**掃描目錄**,只有桌面 host 有。Home 頁的版面見 ADR-0046,最近使用清單記什麼見 ADR-0034。
 
 ## 決定
 
 - **掃描結果是獨立的來源。** 最近變更的存放庫 = 最近使用清單 ∪ 掃描結果，由 [recentChanges.ts](../../apps/desktop/src/recentChanges.ts) 合併，以 `identifyRepository` 的 `key`(common dir)認出同一個存放庫，最近使用清單的名稱與路徑優先;同一個 worktree 只列一次。
-- **不加入已知存放庫。** 掃描不呼叫 `addRepo`,Open Recent 選單、最近使用清單與圖形的 per-repo 狀態都不受影響。從清單點開一個 worktree,走的是既有的開啟流程，那時存放庫才加入。
+- **不加入已知存放庫。** 掃描不呼叫 `addRepo`,Open Recent 選單、最近使用清單與圖形的 per-repo 狀態都不受影響。從清單點開一個 worktree,走的是既有的開啟流程(ADR-0034、ADR-0036),那時存放庫才加入。
 - **清單存在 `HostStorage` 的 global 層，結果只在記憶體。** [scanDirectories.ts](../../apps/desktop/src/scanDirectories.ts) 的 key 是 `desktopScanDirectories`,只存路徑。它不是設定:沒有設定頁的項目，在 Home 頁左欄增刪。每個目錄上次找到什麼只有一份快取，重啟後重掃。
 - **用 core 的 `searchDirectoryForRepos`,深度固定為 2。** 不把已知存放庫交給它略過：最近使用清單最多 20 筆，已知但不在清單上的存放庫要靠掃描列出來。
 - **掃描目錄在另一個存放庫的 working tree 裡時，只列它底下的存放庫。** 例如家目錄本身是放 dotfiles 的存放庫，使用者加入 `~/code`:外層那個不列。掃描目錄自己有 `.git` 時，它就是要列的存放庫。
