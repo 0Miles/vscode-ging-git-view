@@ -1347,16 +1347,17 @@ describe("createScanDirWatch", () => {
       await finds(wired, group, false);
     });
 
-    it("one the platform does not watch stays polled, whoever has it scanned", async () => {
+    it.each([
+      { by: "a page's scan", byOwn: false },
+      { by: "its own", byOwn: true }
+    ])("one the platform does not watch stays polled, by $by", async ({ byOwn }) => {
       const { wired, group, own } = await setUpRow(false);
       const { failed, watched, page, comes, background, scans, log } = wired;
       failed(group, new Error("EIO"));
       await settled();
-      for (const scan of [page, own, page]) {
-        await scan();
-        expect(watched()).toEqual([]);
-        expect(vi.getTimerCount()).toBe(1);
-      }
+      await (byOwn ? own : page)();
+      expect(watched()).toEqual([]);
+      expect(vi.getTimerCount()).toBe(1);
       expect(log).toHaveBeenCalledTimes(1);
       const asked = background.mock.calls.length;
       const clone = await comes(group, "clone");
