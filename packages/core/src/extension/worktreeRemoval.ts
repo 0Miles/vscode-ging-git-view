@@ -15,6 +15,7 @@
  * A worktree whose folder holds another one git lists — in a folder git
  * ignores, say, so that git sees nothing to lose — is not removed: git would
  * delete that one with it, whatever is not committed there included (#778).
+ * Nor is it while the disk does not say in time where one of them is.
  *
  * A batch (`removeMany`, #758) takes the rows the user asked for at once,
  * each told whether what it would lose goes too: one at a time, each
@@ -266,9 +267,9 @@ export type WorktreeBatchItem = Pick<
 };
 
 /** What came of one row of a batch: removed; removed but its folder left;
- *  still there; not started, another worktree being in it or it could not be
- *  let go of; or not run, the batch stopped before it. Each with what to say
- *  of it. */
+ *  still there; skipped, as another worktree is in it, or may be, or it could
+ *  not be let go of; or not run, the batch stopped before it. Each with what
+ *  to say of it. */
 export type WorktreeBatchOutcome =
   | { kind: "removed" }
   | { kind: "folderLeft"; reason: string }
@@ -305,35 +306,42 @@ function changedPaths(out: string): string[] {
 /** Each way a folder is spelled, with "/": as given, and as the disk has it. */
 type Spellings = readonly string[];
 
-/** Reads the spellings of a folder. */
-type ReadSpellings = (folder: string) => Promise<Spellings>;
+/** A folder's spellings; `late` when its real path did not come in time, so
+ *  that it may be elsewhere than they say. */
+type Place = { spelled: Spellings; late: boolean };
+
+/** Reads where a folder is. */
+type ReadPlace = (folder: string) => Promise<Place>;
 
 /** How long a real path is waited for: a listed worktree may be on a mount
- *  that answers nothing, and has nothing to do with the one removed. */
+ *  that answers nothing, which must not hold the removal up. */
 const REALPATH_WAIT_MS = 2_000;
 
 /** How long one that did not come in that time is waited for when it is asked
  *  for again: long enough for a disk that has woken up since. */
 const REALPATH_WAIT_AGAIN_MS = 100;
 
-/** Reads spellings for one removal, or one batch, waiting in full for a real
- *  path only once; a folder whose real path does not come is told by its
- *  path as given alone. */
-function spellingReader(realpath: RealpathInBackground): ReadSpellings {
+/** Reads places for one removal, or one batch, waiting in full for a real
+ *  path only once. */
+function placeReader(realpath: RealpathInBackground): ReadPlace {
   const silent = new Set<string>();
   return async (folder) => {
     let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<undefined>((resolve) => {
+    const timeUp = new Promise<undefined>((resolve) => {
       timer = setTimeout(
         () => resolve(undefined),
         silent.has(folder) ? REALPATH_WAIT_AGAIN_MS : REALPATH_WAIT_MS
       );
     });
-    const real = await Promise.race([realpath(folder), late]);
+    const real = await Promise.race([realpath(folder), timeUp]);
     clearTimeout(timer);
-    if (real === undefined) silent.add(folder);
+    const late = real === undefined;
+    if (late) silent.add(folder);
     else silent.delete(folder);
-    return [folder, ...(typeof real === "string" ? [real] : [])].map(getPathFromStr);
+    return {
+      spelled: [folder, ...(typeof real === "string" ? [real] : [])].map(getPathFromStr),
+      late
+    };
   };
 }
 
@@ -350,24 +358,25 @@ function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<{ valu
   });
 }
 
-/** Whether the folder spelled `inner` is in the one spelled `outer`, and is
- *  not that one. */
-const isInside = (inner: Spellings, outer: Spellings) =>
-  !inner.some((spelled) => outer.includes(spelled)) &&
-  inner.some((spelled) => repoContainingPath(spelled, [...outer]) !== null);
+/** Where the folder at `inner` is by the one at `outer`: that one, in it, or
+ *  neither; "unknown" when neither by what is known, a real path being late. */
+function placeBy(inner: Place, outer: Place): "same" | "inside" | "outside" | "unknown" {
+  if (inner.spelled.some((spelled) => outer.spelled.includes(spelled))) return "same";
+  if (inner.spelled.some((spelled) => repoContainingPath(spelled, [...outer.spelled]) !== null)) {
+    return "inside";
+  }
+  return inner.late || outer.late ? "unknown" : "outside";
+}
 
-/** The indexes of `folders`, in order but for one inside another, which
- *  comes before it. */
-async function innerFirst(
-  folders: readonly string[],
-  spellingsOf: ReadSpellings
-): Promise<number[]> {
-  const spelled = await Promise.all(folders.map(spellingsOf));
+/** The indexes of `folders`, in order but for one known to be inside another,
+ *  which comes before it. */
+async function innerFirst(folders: readonly string[], placeOf: ReadPlace): Promise<number[]> {
+  const places = await Promise.all(folders.map(placeOf));
   const order = new Set<number>();
   const visit = (at: number) => {
     if (order.has(at)) return;
-    spelled.forEach((inner, index) => {
-      if (isInside(inner, spelled[at])) visit(index);
+    places.forEach((inner, index) => {
+      if (placeBy(inner, places[at]) === "inside") visit(index);
     });
     order.add(at);
   };
@@ -419,12 +428,13 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   /** Why `worktree` cannot go for what is in its folder: another worktree git
    *  lists for `repo`, the main one included, or one of `stayed` — the rows
    *  of its batch not removed — which `git worktree remove` would delete with
-   *  it (#778); or git cannot list them. Null when none is there. One whose
-   *  folder is gone has nothing to delete — but a locked one's may be on a
-   *  disk not mounted now. */
+   *  it (#778); or git cannot list them, or the disk does not say in time
+   *  where one is, which may then be in it. Null when none is there. One
+   *  whose folder is gone has nothing to delete — but a locked one's may be on
+   *  a disk not mounted now. */
   const heldBy = async (
     { repo, worktree }: Pick<RemovalTarget, "repo" | "worktree">,
-    spellingsOf: ReadSpellings,
+    placeOf: ReadPlace,
     stayed: readonly string[] = []
   ): Promise<string | null> => {
     const locked = new Map(stayed.map((folder) => [folder, false]));
@@ -434,18 +444,27 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     } catch (e: unknown) {
       return l10n.t("worktree.remove.failed", worktree) + ": " + formatGitError(e);
     }
-    const outer = await spellingsOf(worktree);
-    const inside = await Promise.all(
-      [...locked].map(async ([folder, isLocked]) =>
-        isInside(await spellingsOf(folder), outer) && (isLocked || (await disk.exists(folder)))
-          ? [folder]
-          : []
-      )
+    const outer = await placeOf(worktree);
+    const held: string[] = [];
+    const unplaced: string[] = [];
+    await Promise.all(
+      [...locked].map(async ([folder, isLocked]) => {
+        const inner = await placeOf(folder);
+        const by = placeBy(inner, outer);
+        if (by === "unknown") unplaced.push(folder);
+        // A late one's folder is not asked for: that may never come either.
+        else if (by === "inside" && (isLocked || inner.late || (await disk.exists(folder)))) {
+          held.push(folder);
+        }
+      })
     );
-    const held = inside.flat();
-    return held.length === 0
-      ? null
-      : l10n.t("worktree.remove.holdsWorktree", worktree, held.join(", "));
+    if (held.length > 0) {
+      return l10n.t("worktree.remove.holdsWorktree", worktree, held.toSorted().join(", "));
+    }
+    if (unplaced.length === 0) return null;
+    // Its own place not known, that is why none of the others' is.
+    const late = outer.late ? [worktree] : unplaced.toSorted();
+    return l10n.t("worktree.remove.placeUnknown", worktree, late.join(", "));
   };
 
   /** `git worktree remove`; what it threw, or null. */
@@ -549,17 +568,17 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
    *  whether what `worktree` would lose may go — asked, or told up front; not
    *  let go, nothing is removed and the worktree is let go of no more. `held`
    *  is `heldBy`, looked at again once git is to delete anything: a worktree
-   *  may have been added inside while the user was asked. */
+   *  may have been added inside while the user was asked. "kept" for that. */
   const removeReleased = async (
     target: RemovalTarget,
     links: readonly WorktreeLink[],
     mayForce: () => Promise<boolean>,
     held: () => Promise<string | null>
-  ): Promise<Judged | { kind: "declined" }> => {
+  ): Promise<Judged | { kind: "declined" } | { kind: "kept"; reason: string }> => {
     const { repo, worktree } = target;
-    const keptFor = (reason: string): Judged => {
+    const keptFor = (reason: string) => {
       target.reopen();
-      return { kind: "failed", reason };
+      return { kind: "kept" as const, reason };
     };
     if (links.length === 0) {
       const before = await held();
@@ -631,11 +650,11 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
    *  nothing asked or said. `stayed`: the rows before it not removed. */
   const removeConfirmed = async (
     item: WorktreeBatchItem,
-    spellingsOf: ReadSpellings,
+    placeOf: ReadPlace,
     stayed: readonly string[],
     signal: AbortSignal
   ): Promise<WorktreeBatchOutcome> => {
-    const held = () => heldBy(item, spellingsOf, stayed);
+    const held = () => heldBy(item, placeOf, stayed);
     const holding = await unlessAborted(held(), signal);
     if (holding === null || signal.aborted) return { kind: "notRun" };
     if (holding.value !== null) return { kind: "skipped", reason: holding.value };
@@ -654,6 +673,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     const kept = await item.release();
     if (kept !== null) return { kind: "skipped", reason: kept };
     const judged = await removeReleased(item, links, async () => item.force, held);
+    if (judged.kind === "kept") return { kind: "skipped", reason: judged.reason };
     if (judged.kind !== "declined") return judged;
     // Not ticked to lose what it has: refused as git refuses it.
     return {
@@ -674,8 +694,9 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
      * found, the user asked, the worktree let go of, then git run. Resolves
      * to what came of it, which was said where `request.prompts` asks —
      * except a removal that went through, which says nothing. With another
-     * worktree in its folder it fails, nothing asked. While one runs,
-     * another does nothing but say so where it was asked.
+     * worktree in its folder, or one whose place the disk does not say in
+     * time, it fails, nothing asked. While one runs, another does nothing
+     * but say so where it was asked.
      */
     async remove(request: WorktreeRemovalRequest): Promise<WorktreeRemovalOutcome> {
       if (running) {
@@ -684,8 +705,8 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
       }
       running = true;
       try {
-        const spellingsOf = spellingReader(disk.realpath);
-        const held = () => heldBy(request, spellingsOf);
+        const placeOf = placeReader(disk.realpath);
+        const held = () => heldBy(request, placeOf);
         const holding = await unlessAborted(held(), request.signal);
         if (holding === null || request.signal.aborted) return "cancelled";
         if (holding.value !== null) {
@@ -721,6 +742,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
             if (answer === reveal) request.reveal(request.worktree);
             return "folderLeft";
           }
+          case "kept":
           case "failed":
             void request.prompts.showError(judged.reason);
             return "failed";
@@ -755,11 +777,11 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         const outcomes = items.map((): WorktreeBatchOutcome => ({ kind: "notRun" }));
         /** The rows not removed, so far. */
         const stayed: string[] = [];
-        const spellingsOf = spellingReader(disk.realpath);
+        const placeOf = placeReader(disk.realpath);
         const order = await unlessAborted(
           innerFirst(
             items.map((item) => item.worktree),
-            spellingsOf
+            placeOf
           ),
           options.signal
         );
@@ -772,7 +794,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
             options.onProgress?.(index, { kind: "running" });
             try {
               // eslint-disable-next-line no-await-in-loop -- one at a time: git's list changes one entry at a time
-              outcome = await removeConfirmed(item, spellingsOf, stayed, options.signal);
+              outcome = await removeConfirmed(item, placeOf, stayed, options.signal);
             } catch (e: unknown) {
               deps.logger?.log(`worktree.remove: ${item.worktree} failed: ${String(e)}`);
               outcome = {
