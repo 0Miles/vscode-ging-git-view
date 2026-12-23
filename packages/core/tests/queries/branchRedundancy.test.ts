@@ -267,6 +267,15 @@ describe("checkBranchRedundancy, when a tag shares a branch's name", () => {
     }
   );
 
+  it("judges the local branch when a remote one is displayed by the same name", async () => {
+    git(["branch", "origin/x", "work"], tagged);
+    git(["update-ref", "refs/remotes/origin/x", "refs/heads/main"], tagged);
+    const r = await check("origin/x", tagged);
+    expect(r).toMatchObject({ kind: "unmerged", defaultBranch: "main" });
+    if (r.kind !== "unmerged") return;
+    expect(r.commits.map((c) => c.subject)).toEqual(["work-file"]);
+  });
+
   // The second is a local branch too, for all its name.
   it.each(["main", "remotes/foo/main"])(
     "measures against %s, and dates that branch",
