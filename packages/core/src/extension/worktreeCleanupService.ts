@@ -35,6 +35,7 @@ import {
   type WorktreeCleanupCandidates,
   type WorktreeCleanupInput
 } from "./worktreeCleanup";
+import { onlyLinksToFolders } from "./worktreeRemoval";
 
 export type WorktreeCleanupDeps = {
   branchFacts: BranchFacts;
@@ -126,11 +127,23 @@ async function readDetachedFrom(
 }
 
 /** Whether the worktree has changes a forced removal loses, those in its
- *  submodules included. A failed read is `unknown`, never clean. */
+ *  submodules included. Links to folders are none, in a submodule or not: a
+ *  removal takes them out and leaves what they point to (#784) — unless the
+ *  index holds something else there, staged before the link came, which goes
+ *  with the worktree. A failed read is `unknown`, never clean, and so is a
+ *  link whose target does not answer. */
 async function readChanges(git: SimpleGit, worktree: string): Promise<WorktreeChanges> {
   const changed = await changesIn(git, worktree);
   if (changed === null) return "unknown";
-  return changed.length === 0 ? "clean" : "dirty";
+  // Both letters set: what is staged is neither what is committed nor what is
+  // on disk.
+  if (changed.some((entry) => /^[^ ?][^ ]$/.test(entry.status))) return "dirty";
+  const onlyLinks = await onlyLinksToFolders(
+    worktree,
+    changed.flatMap((entry) => entry.paths)
+  );
+  if (onlyLinks === null) return "unknown";
+  return onlyLinks ? "clean" : "dirty";
 }
 
 export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {

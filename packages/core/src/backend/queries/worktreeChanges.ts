@@ -12,18 +12,22 @@ import { initialisedIn } from "./worktreeSubmodules";
  *  checks with. */
 export const SHOW_UNTRACKED = ["-c", "status.showUntrackedFiles=normal"];
 
-/** Each path `git status --porcelain -z` lists: a renamed or copied entry's
- *  both. */
-function changedPaths(out: string): string[] {
+/** An entry `git status --porcelain -z` lists: its two status letters, and its
+ *  path — a renamed or copied one's both. */
+export type ChangedEntry = { status: string; paths: string[] };
+
+/** Each entry `git status --porcelain -z` lists. */
+function changedEntries(out: string): ChangedEntry[] {
   const fields = out.split("\0");
-  const paths: string[] = [];
+  const entries: ChangedEntry[] = [];
   for (let i = 0; i < fields.length; i++) {
     const entry = fields[i];
     if (entry.length < 4) continue;
-    paths.push(entry.slice(3));
+    const paths = [entry.slice(3)];
     if (entry[0] === "R" || entry[0] === "C") paths.push(fields[++i] ?? "");
+    entries.push({ status: entry.slice(0, 2), paths });
   }
-  return paths;
+  return entries;
 }
 
 /** The header `git status --porcelain --branch`, which is never translated,
@@ -41,9 +45,9 @@ async function holdsNoFile(here: (...args: string[]) => Promise<string>): Promis
 }
 
 /**
- * What the working tree `folder` has to lose: each path changed or untracked,
- * as git spells it from `folder`, those in its submodules included, however
- * deep. Null when git cannot say, of it or of one of them: never taken for
+ * What the working tree `folder` has to lose: each entry changed or untracked,
+ * its paths as git spells them from `folder`, those in its submodules
+ * included, however deep. Null when git cannot say, of it or of one of them: never taken for
  * none. `git` is bound to any working tree.
  *
  * Each submodule is read by a `git status` of its own (#783). The one of the
@@ -65,7 +69,7 @@ export async function changesIn(
   git: SimpleGit,
   folder: string,
   submodule = false
-): Promise<string[] | null> {
+): Promise<ChangedEntry[] | null> {
   const at = ["-C", folder, ...(submodule ? ["--git-dir=.git"] : [])];
   const here = (...args: string[]) => git.raw([...at, ...args]);
   try {
@@ -75,7 +79,7 @@ export async function changesIn(
     const out = await here(...SHOW_UNTRACKED, ...status);
     const header = out.startsWith("## ") ? out.indexOf("\0") : -1;
     if (header === -1) return null;
-    const changed = changedPaths(out.slice(header + 1));
+    const changed = changedEntries(out.slice(header + 1));
     const index = await here("ls-files", "--stage", "-z");
     // It failed the same way, unless there is no file to list: none committed,
     // or, on a branch with no commit yet, none that is not among the changes.
@@ -85,7 +89,12 @@ export async function changesIn(
     const inThem = await Promise.all(
       initialisedIn(index, folder).map(async (inner) => {
         const inside = await changesIn(git, path.join(folder, inner), true);
-        return inside?.map((file) => `${inner}/${file}`) ?? null;
+        return (
+          inside?.map(({ status: letters, paths }) => ({
+            status: letters,
+            paths: paths.map((file) => `${inner}/${file}`)
+          })) ?? null
+        );
       })
     );
     const read = inThem.filter((inside) => inside !== null);

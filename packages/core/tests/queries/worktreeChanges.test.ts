@@ -52,16 +52,20 @@ function failingAt(repo: string, command: string): SimpleGit {
   return client;
 }
 
+/** The paths `changesIn` names, each entry's in turn. */
+const pathsIn = async (client: SimpleGit, folder: string) =>
+  (await changesIn(client, folder))?.flatMap((entry) => entry.paths) ?? null;
+
 describe("changesIn", () => {
   it("names what changed in each submodule, however deep, by its path", async () => {
     const repo = repoWithNestedSubmodule();
-    expect(await changesIn(simpleGit(repo), repo)).toEqual([]);
+    expect(await pathsIn(simpleGit(repo), repo)).toEqual([]);
 
     fs.writeFileSync(path.join(repo, "f"), "changed");
     fs.writeFileSync(path.join(repo, "sub", "new"), "x");
     fs.writeFileSync(path.join(repo, "sub", "nested", "f"), "changed");
 
-    expect(await changesIn(simpleGit(repo), repo)).toEqual(["f", "sub/new", "sub/nested/f"]);
+    expect(await pathsIn(simpleGit(repo), repo)).toEqual(["f", "sub/new", "sub/nested/f"]);
   });
 
   it("names a submodule with another commit checked out, whatever its `ignore`", async () => {
@@ -70,7 +74,7 @@ describe("changesIn", () => {
     const identity = ["-c", "user.name=T", "-c", "user.email=t@t.com"];
     git([...identity, "commit", "-q", "--allow-empty", "-m", "own"], path.join(repo, "sub"));
 
-    expect(await changesIn(simpleGit(repo), repo)).toEqual(["sub"]);
+    expect(await pathsIn(simpleGit(repo), repo)).toEqual(["sub"]);
   });
 
   it("cannot say of a submodule whose `.git` git cannot use, rather than read the one above", async () => {
@@ -78,14 +82,14 @@ describe("changesIn", () => {
     fs.rmSync(path.join(repo, "sub", ".git"));
     fs.mkdirSync(path.join(repo, "sub", ".git"));
 
-    expect(await changesIn(simpleGit(repo), repo)).toBeNull();
+    expect(await pathsIn(simpleGit(repo), repo)).toBeNull();
   });
 
   it.each(["status", "ls-files", "rev-parse"])(
     "cannot say when `git %s` fails without a word",
     async (command) => {
       const repo = repoWithSubmodule();
-      expect(await changesIn(failingAt(repo, command), repo)).toBeNull();
+      expect(await pathsIn(failingAt(repo, command), repo)).toBeNull();
     }
   );
 
@@ -99,16 +103,16 @@ describe("changesIn", () => {
       const repo = make();
       made.push(repo);
       startUnborn(path.join(repo, at));
-      expect(await changesIn(simpleGit(repo), repo)).toEqual([]);
+      expect(await pathsIn(simpleGit(repo), repo)).toEqual([]);
 
       fs.writeFileSync(path.join(repo, at, "new"), "x");
-      expect(await changesIn(simpleGit(repo), repo)).toEqual([path.posix.join(at, "new")]);
+      expect(await pathsIn(simpleGit(repo), repo)).toEqual([path.posix.join(at, "new")]);
     }
   );
 
   it("reads a submodule in a folder of another user's, which `safe.directory` does not name", async () => {
     const repo = repoWithNestedSubmodule();
-    const read = () => withOthersFolders([repo], () => changesIn(simpleGit(repo), repo));
+    const read = () => withOthersFolders([repo], () => pathsIn(simpleGit(repo), repo));
     expect(await read()).toEqual([]);
 
     fs.writeFileSync(path.join(repo, "sub", "nested", "f"), "changed");
@@ -121,7 +125,7 @@ describe("changesIn", () => {
     git(["rm", "-q", "f"], repo);
     git(["commit", "-qm", "empty"], repo);
 
-    expect(await changesIn(simpleGit(repo), repo)).toEqual([]);
+    expect(await pathsIn(simpleGit(repo), repo)).toEqual([]);
   });
 
   it("says a submodule whose commit holds empty folders only has nothing to lose", async () => {
@@ -136,6 +140,6 @@ describe("changesIn", () => {
     git(["reset", "-q", "--hard", out(sub, ...commit, folders)], sub);
     git(["commit", "-qam", "move the submodule"], repo);
 
-    expect(await changesIn(simpleGit(repo), repo)).toEqual([]);
+    expect(await pathsIn(simpleGit(repo), repo)).toEqual([]);
   });
 });

@@ -1734,3 +1734,636 @@ describe("removeMany", () => {
     expect(fs.readFileSync(path.join(kept, "keep.txt"), "utf8")).toBe("still here");
   });
 });
+
+/** `main`'s linked worktree in `outer`'s ignored folder `ign`, holding a
+ *  file that is not committed. */
+function addInside(main: string, outer: string, name = "inner"): string {
+  ignore(main, "ign/");
+  const inner = `${outer}/ign/${name}`;
+  git(["worktree", "add", inner, "-b", name], main);
+  fs.writeFileSync(path.join(inner, "work.txt"), "work");
+  return inner;
+}
+
+const kept = (outer: string, ...inside: string[]) =>
+  `worktree.remove.holdsWorktree|${outer}|${inside.join(", ")}`;
+
+/** Whether the file not committed in `inner` is there. */
+const workIn = (inner: string) => fs.existsSync(path.join(inner, "work.txt"));
+
+/** A batch row for `worktree`, let go of at once. */
+const row = (
+  main: string,
+  worktree: string,
+  overrides: Partial<WorktreeBatchItem> = {}
+): WorktreeBatchItem => ({
+  repo: main,
+  worktree,
+  force: false,
+  loseAutostash: false,
+  loseSubmodules: false,
+  release: async () => null,
+  reopen: () => {},
+  refresh: () => {},
+  ...overrides
+});
+
+/** A repository with a worktree to remove and one inside it that git lists by
+ *  a path outside it — moved into it since, a link left where it was — and
+ *  the file not committed in that one, by its place on the disk. */
+function insideByLink() {
+  const { main, linked } = repoWithWorktree();
+  ignore(main, "ign/");
+  const shelf = toRepoPath(path.join(place(), "shelf"));
+  const inner = `${shelf}/inner`;
+  git(["worktree", "add", inner, "-b", "inner"], main);
+  fs.writeFileSync(path.join(inner, "work.txt"), "work");
+  fs.mkdirSync(path.join(linked, "ign"));
+  fs.renameSync(shelf, path.join(linked, "ign", "shelf"));
+  linkFolder(path.join(linked, "ign", "shelf"), shelf);
+  return { main, linked, inner, work: path.join(linked, "ign", "shelf", "inner", "work.txt") };
+}
+
+const unplaced = (outer: string, ...late: string[]) =>
+  `worktree.remove.placeUnknown|${outer}|${late.join(", ")}`;
+
+/** A disk that answers with the real path of `folder` only after the wait
+ *  `waits` gives for that ask, the last one for every ask after; null for
+ *  never. */
+function slowFor(folder: string, ...waits: (number | null)[]): Partial<WorktreeRemovalDisk> {
+  let asks = 0;
+  return {
+    realpath: async (asked) => {
+      if (asked === folder) {
+        const wait = waits[Math.min(asks++, waits.length - 1)];
+        await new Promise<void>((resolve) => {
+          if (wait !== null) setTimeout(resolve, wait);
+        });
+      }
+      return nodeWorktreeDisk.realpath(asked);
+    }
+  };
+}
+
+/** A repository with a worktree to remove and an unrelated, locked one
+ *  whose real path never comes. */
+function besideSilent() {
+  const { main, linked } = repoWithWorktree();
+  const far = toRepoPath(path.join(place(), "far"));
+  git(["worktree", "add", far, "-b", "far"], main);
+  git(["worktree", "lock", far], main);
+  const asked = { far: () => {} };
+  /** Settles once the locked one's real path is asked for next. */
+  const farAsked = () =>
+    new Promise<void>((resolve) => {
+      asked.far = resolve;
+    });
+  const h = harness(main, {
+    realpath: (folder) => {
+      if (folder !== far) return nodeWorktreeDisk.realpath(folder);
+      asked.far();
+      return new Promise(() => {});
+    }
+  });
+  return { main, linked, far, farAsked, h };
+}
+
+/** What `removal` came to, or "pending" past any wait it may do. */
+const settled = <T>(removal: Promise<T>) =>
+  Promise.race([
+    removal,
+    new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 10_000))
+  ]);
+
+describe("a worktree inside the one to remove (#778)", () => {
+  // `git worktree remove` deletes the whole folder: a worktree in a folder
+  // git ignores does not make the outer one dirty, and would go with it.
+
+  describe("removed alone", () => {
+    it("removes nothing, asking nothing and letting go of nothing, and says which worktree is in it", async () => {
+      const { main, linked } = repoWithWorktree();
+      const inner = addInside(main, linked);
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+      expect(workIn(inner)).toBe(true);
+      expect(worktreePaths(main)).toEqual([main, linked, inner]);
+      expect(h.errors()).toEqual([[kept(linked, inner)]]);
+      expect(h.questions()).toEqual([]);
+      expect(h.events).toEqual([]);
+    });
+
+    it("removes nothing when the one inside is locked, its folder not there included", async () => {
+      const { main, linked } = repoWithWorktree();
+      const inner = addInside(main, linked);
+      git(["worktree", "lock", inner], main);
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+      expect(workIn(inner)).toBe(true);
+
+      // As on a disk that is not mounted: what a lock is for.
+      rmrf(inner);
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+      expect(worktreePaths(main)).toEqual([main, linked, inner]);
+      expect(h.errors()).toEqual([[kept(linked, inner)], [kept(linked, inner)]]);
+    });
+
+    it("removes nothing when one is added inside while the user is asked", async () => {
+      const { main, linked } = repoWithWorktree();
+      let inner = "";
+      const h = harness(main, {}, () => {
+        inner = addInside(main, linked);
+      });
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+      expect(workIn(inner)).toBe(true);
+      expect(h.errors()).toEqual([[kept(linked, inner)]]);
+      expect(h.events).toEqual(["release", "reopen"]);
+    });
+
+    it.each(["with a link to a folder", "with none"])(
+      "removes nothing when one is added inside while asked about what is not committed, %s",
+      async (links) => {
+        const { main, linked } = repoWithWorktree();
+        fs.writeFileSync(path.join(linked, "untracked.txt"), "work");
+        const link = path.join(linked, "node_modules");
+        const linking = links === "with a link to a folder";
+        if (linking) linkFolder(sentinel(), link);
+        let inner = "";
+        const h = harness(main, {}, (message) => {
+          if (message.startsWith("worktree.remove.forcePrompt")) inner = addInside(main, linked);
+        });
+        h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+        expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+        expect(workIn(inner)).toBe(true);
+        expect(fs.existsSync(path.join(linked, "untracked.txt"))).toBe(true);
+        expect(fs.existsSync(link)).toBe(linking);
+        expect(h.errors()).toEqual([[kept(linked, inner)]]);
+        expect(h.events.at(-1)).toBe("reopen");
+      }
+    );
+
+    it("removes nothing when one is added inside while asked about the changes a rebase set aside (#779)", async () => {
+      const { main, linked } = repoWithWorktree();
+      pauseRebaseWithAutostash(linked);
+      let inner = "";
+      const h = harness(main, {}, (message) => {
+        if (message.startsWith("worktree.remove.autostashPrompt")) inner = addInside(main, linked);
+      });
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+      expect(workIn(inner)).toBe(true);
+      expect(h.questions()).toHaveLength(2);
+      expect(h.errors()).toEqual([[kept(linked, inner)]]);
+      expect(h.events).toEqual(["release", "reopen"]);
+    });
+
+    it.each([
+      ["its submodules", "worktree.remove.submodulesPrompt", false],
+      ["its submodules, with a link to a folder", "worktree.remove.submodulesPrompt", true],
+      ["what is not committed in them", "worktree.remove.forcePrompt", false],
+      [
+        "what is not committed in them, with a link to a folder",
+        "worktree.remove.forcePrompt",
+        true
+      ]
+    ])(
+      "removes nothing when one is added inside while asked about %s (#783)",
+      async (_, asking, linking) => {
+        const { main, linked } = repoWithSubmodule();
+        const file = path.join(linked, "sub", "untracked.txt");
+        if (asking === "worktree.remove.forcePrompt") fs.writeFileSync(file, "work");
+        if (linking) linkFolder(sentinel(), path.join(linked, "node_modules"));
+        ignore(main, "node_modules");
+        let inner = "";
+        const h = harness(main, {}, (message) => {
+          if (message.startsWith(asking)) inner = addInside(main, linked);
+        });
+        h.answer(
+          "worktree.remove.action",
+          "worktree.remove.forceAction",
+          "worktree.remove.forceAction"
+        );
+
+        expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+        expect(workIn(inner)).toBe(true);
+        expect(fs.existsSync(path.join(linked, "sub", "f"))).toBe(true);
+        expect(h.errors()).toEqual([[kept(linked, inner)]]);
+        expect(h.events).toEqual(["release", "reopen"]);
+      }
+    );
+
+    it("removes nothing when the one inside is listed by a path outside it", async () => {
+      const { main, linked, inner, work } = insideByLink();
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+      expect(fs.existsSync(work)).toBe(true);
+      expect(h.errors()).toEqual([[kept(linked, inner)]]);
+    });
+
+    it("removes nothing when the main worktree is in it", async () => {
+      const { main: before, linked } = repoWithWorktree();
+      ignore(before, "ign/");
+      const main = `${linked}/ign/main`;
+      fs.mkdirSync(path.join(linked, "ign"));
+      fs.renameSync(before, main);
+      git(["worktree", "repair"], main);
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+      expect(fs.existsSync(path.join(main, ".git"))).toBe(true);
+      expect(h.errors()).toEqual([[kept(linked, main)]]);
+    });
+
+    it("removes nothing when git cannot say what is in it", async () => {
+      const { main, linked } = repoWithWorktree();
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      const outcome = await h.removal.remove(h.request(linked, { repo: `${main}-gone` }));
+
+      expect(outcome).toBe("failed");
+      expect(fs.existsSync(linked)).toBe(true);
+      expect(h.errors()).toEqual([
+        [expect.stringMatching(`^worktree.remove.failed\\|${linked}: .+`)]
+      ]);
+      expect(h.questions()).toEqual([]);
+    });
+
+    it("removes it when all that is left of the one inside is git's entry", async () => {
+      const { main, linked } = repoWithWorktree();
+      rmrf(addInside(main, linked));
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+
+      expect(fs.existsSync(linked)).toBe(false);
+      expect(h.errors()).toEqual([]);
+    });
+  });
+
+  it("removes nothing when the real path of the one inside comes late and its folder is not seen, alone or in a batch", async () => {
+    const { main, linked } = repoWithWorktree();
+    const inner = addInside(main, linked);
+    const unseen = (): Partial<WorktreeRemovalDisk> => ({
+      ...slowFor(inner, null),
+      exists: async (folder) => folder !== inner && nodeWorktreeDisk.exists(folder)
+    });
+
+    const alone = harness(main, unseen());
+    alone.answer("worktree.remove.action");
+    expect(await alone.removal.remove(alone.request(linked))).toBe("failed");
+    expect(alone.errors()).toEqual([[kept(linked, inner)]]);
+    expect(await run(harness(main, unseen()), [row(main, linked, { force: true })])).toEqual([
+      { kind: "skipped", reason: kept(linked, inner) }
+    ]);
+
+    expect(workIn(inner)).toBe(true);
+  });
+
+  // On Windows `\` separates folders: no folder has it in its name.
+  it.skipIf(process.platform === "win32")(
+    "removes one beside another whose name goes on from its own with a backslash, alone or in a batch",
+    async () => {
+      const { main, linked } = repoWithWorktree();
+      const beside = `${linked}\\bar`;
+      git(["worktree", "add", beside, "-b", "beside"], main);
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+      git(["worktree", "add", linked, "linked"], main);
+      expect(await run(h, [row(main, linked)])).toEqual([{ kind: "removed" }]);
+
+      expect(worktreePaths(main)).toEqual([main, beside]);
+      expect(h.errors()).toEqual([]);
+    }
+  );
+
+  describe("beside one whose real path is never read, on a mount that answers nothing", () => {
+    // Git lists a locked worktree without looking at its folder, so the list
+    // itself comes (#778, review 1).
+
+    it("removes nothing, alone or in a batch, saying which one it cannot place, and is not busy after", async () => {
+      const { main, linked, far, h } = besideSilent();
+      const other = `${linked}-other`;
+      git(["worktree", "add", other, "-b", "other"], main);
+
+      expect(await settled(h.removal.remove(h.request(linked)))).toBe("failed");
+      expect(h.removal.busy()).toBe(false);
+      expect(await settled(run(h, [row(main, linked), row(main, other)]))).toEqual([
+        { kind: "skipped", reason: unplaced(linked, far) },
+        { kind: "skipped", reason: unplaced(other, far) }
+      ]);
+      expect(h.removal.busy()).toBe(false);
+
+      expect(worktreePaths(main).toSorted()).toEqual([main, far, linked, other].toSorted());
+      expect(h.errors()).toEqual([[unplaced(linked, far)]]);
+      expect(h.questions()).toEqual([]);
+      expect(h.events).toEqual([]);
+    });
+
+    it("still keeps it for one inside", async () => {
+      const { main, linked, h } = besideSilent();
+      const inner = addInside(main, linked);
+
+      expect(await settled(h.removal.remove(h.request(linked)))).toBe("failed");
+
+      expect(workIn(inner)).toBe(true);
+      expect(h.errors()).toEqual([[kept(linked, inner)]]);
+    });
+
+    it("stops at once when told to while it waits, and is not busy after", async () => {
+      const { main, linked, farAsked, h } = besideSilent();
+      const stopped = async (start: (signal: AbortSignal) => Promise<unknown>) => {
+        const stop = new AbortController();
+        const waiting = farAsked();
+        const started = start(stop.signal);
+        await waiting;
+        const from = Date.now();
+        stop.abort(new Error("cancelled"));
+        const outcome = await settled(started);
+        expect(Date.now() - from).toBeLessThan(1_000);
+        expect(h.removal.busy()).toBe(false);
+        return outcome;
+      };
+
+      expect(await stopped((signal) => h.removal.remove(h.request(linked, { signal })))).toBe(
+        "cancelled"
+      );
+      expect(await stopped((signal) => run(h, [row(main, linked)], signal))).toEqual([
+        { kind: "notRun" }
+      ]);
+
+      expect(h.questions()).toEqual([]);
+      expect(h.events).toEqual([]);
+      expect(fs.existsSync(linked)).toBe(true);
+    });
+  });
+
+  describe("holding one listed by a path outside it, whose real path comes late", () => {
+    it.each([
+      ["3 s", [3_000]],
+      ["3 s, then 150 ms", [3_000, 150]]
+    ])("removes nothing when it takes %s, alone or in a batch", async (_, waits) => {
+      const { main, linked, inner, work } = insideByLink();
+      git(["worktree", "lock", inner], main);
+
+      const alone = harness(main, slowFor(inner, ...waits));
+      alone.answer("worktree.remove.action");
+      expect(await alone.removal.remove(alone.request(linked))).toBe("failed");
+      expect(alone.errors()).toEqual([[unplaced(linked, inner)]]);
+
+      const batch = harness(main, slowFor(inner, ...waits));
+      expect(await run(batch, [row(main, linked, { force: true })])).toEqual([
+        { kind: "skipped", reason: unplaced(linked, inner) }
+      ]);
+
+      expect(fs.existsSync(work)).toBe(true);
+      expect(worktreePaths(main)).toContain(linked);
+    });
+
+    it.each(["with a link to a folder", "with none"])(
+      "removes nothing when it is late only once the worktree is let go of, %s",
+      async (links) => {
+        const { main, linked } = repoWithWorktree();
+        const link = path.join(linked, "node_modules");
+        ignore(main, "node_modules");
+        const linking = links === "with a link to a folder";
+        if (linking) linkFolder(sentinel(), link);
+        const far = toRepoPath(path.join(place(), "far"));
+        git(["worktree", "add", far, "-b", "far"], main);
+
+        const alone = harness(main, slowFor(far, 0, null));
+        alone.answer("worktree.remove.action");
+        expect(await alone.removal.remove(alone.request(linked))).toBe("failed");
+        expect(alone.errors()).toEqual([[unplaced(linked, far)]]);
+        expect(alone.events).toEqual(["release", "reopen"]);
+
+        const batch = harness(main, slowFor(far, 0, null));
+        const reopen = () => batch.events.push("reopen");
+        expect(await run(batch, [row(main, linked, { reopen })])).toEqual([
+          { kind: "skipped", reason: unplaced(linked, far) }
+        ]);
+        expect(batch.events).toEqual(["reopen"]);
+
+        expect(fs.existsSync(link)).toBe(linking);
+        expect(worktreePaths(main)).toContain(linked);
+      }
+    );
+
+    it("removes nothing when it is late only once asked about what is not committed", async () => {
+      const { main, linked } = repoWithWorktree();
+      fs.writeFileSync(path.join(linked, "untracked.txt"), "work");
+      const far = toRepoPath(path.join(place(), "far"));
+      git(["worktree", "add", far, "-b", "far"], main);
+      const h = harness(main, slowFor(far, 0, 0, null));
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+      expect(h.questions()).toHaveLength(2);
+      expect(h.errors()).toEqual([[unplaced(linked, far)]]);
+      expect(fs.existsSync(path.join(linked, "untracked.txt"))).toBe(true);
+    });
+
+    it("removes nothing when the late one is the worktree to remove itself", async () => {
+      const { main, linked } = repoWithWorktree();
+      const h = harness(main, slowFor(linked, null));
+
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+      expect(h.errors()).toEqual([[unplaced(linked, linked)]]);
+      expect(worktreePaths(main)).toEqual([main, linked]);
+    });
+  });
+
+  describe("removed in a batch", () => {
+    it("removes it when the row inside was removed but its folder left", async () => {
+      const { main, linked } = repoWithWorktree();
+      const inner = addInside(main, linked);
+      const h = harness(main);
+
+      const outcomes = await run(h, [
+        row(main, inner, {
+          force: true,
+          // Git ran: a program that has the folder open writes to it again.
+          refresh: () => {
+            fs.mkdirSync(inner, { recursive: true });
+            fs.writeFileSync(path.join(inner, "held.log"), "x");
+          }
+        }),
+        row(main, linked)
+      ]);
+
+      expect(outcomes).toEqual([
+        { kind: "folderLeft", reason: `worktree.remove.folderLeft|${inner}` },
+        { kind: "removed" }
+      ]);
+      expect(fs.existsSync(linked)).toBe(false);
+    });
+
+    it("skips it, saying why, when the one inside is not among the rows", async () => {
+      const { main, linked } = repoWithWorktree();
+      const inner = addInside(main, linked);
+      const h = harness(main);
+
+      const outcomes = await run(h, [row(main, linked, { force: true })]);
+
+      expect(outcomes).toEqual([{ kind: "skipped", reason: kept(linked, inner) }]);
+      expect(workIn(inner)).toBe(true);
+      expect(worktreePaths(main)).toEqual([main, linked, inner]);
+      expect(h.events).toEqual([]);
+    });
+
+    it("skips it when the row inside failed, or was skipped", async () => {
+      const { main, linked } = repoWithWorktree();
+      const inner = addInside(main, linked);
+      const h = harness(main);
+
+      // Not told to lose the file in it.
+      expect(await run(h, [row(main, inner), row(main, linked, { force: true })])).toEqual([
+        { kind: "failed", reason: expect.any(String) },
+        { kind: "skipped", reason: kept(linked, inner) }
+      ]);
+      expect(
+        await run(h, [
+          row(main, inner, { force: true, release: async () => "why not" }),
+          row(main, linked, { force: true })
+        ])
+      ).toEqual([
+        { kind: "skipped", reason: "why not" },
+        { kind: "skipped", reason: kept(linked, inner) }
+      ]);
+
+      expect(workIn(inner)).toBe(true);
+      expect(worktreePaths(main)).toEqual([main, linked, inner]);
+    });
+
+    it("skips it when the row inside was skipped, git no longer listing that one", async () => {
+      const { main, linked } = repoWithWorktree();
+      const inner = addInside(main, linked);
+      const h = harness(main);
+
+      const outcomes = await run(h, [
+        row(main, inner, {
+          force: true,
+          release: async () => {
+            rmrf(path.join(main, ".git", "worktrees", "inner"));
+            return "not listed";
+          }
+        }),
+        row(main, linked, { force: true })
+      ]);
+
+      expect(outcomes).toEqual([
+        { kind: "skipped", reason: "not listed" },
+        { kind: "skipped", reason: kept(linked, inner) }
+      ]);
+      expect(workIn(inner)).toBe(true);
+    });
+
+    it("skips it when the one inside is locked", async () => {
+      const { main, linked } = repoWithWorktree();
+      const inner = addInside(main, linked);
+      git(["worktree", "lock", inner], main);
+      const h = harness(main);
+
+      const outcomes = await run(h, [
+        row(main, inner, { force: true }),
+        row(main, linked, { force: true })
+      ]);
+
+      expect(outcomes).toEqual([
+        { kind: "failed", reason: expect.any(String) },
+        { kind: "skipped", reason: kept(linked, inner) }
+      ]);
+      expect(workIn(inner)).toBe(true);
+    });
+
+    it("skips two that are each inside the other by one of their paths, and removes the row after them", async () => {
+      const { main, linked } = repoWithWorktree();
+      const inner = addInside(main, linked);
+      const beside = `${linked}-beside`;
+      git(["worktree", "add", beside, "-b", "beside"], main);
+      // Each moved, a link left where it was: the inner one out of the outer
+      // one, then the outer one into it.
+      const innerNow = path.join(place(), "inner");
+      fs.renameSync(inner, innerNow);
+      linkFolder(innerNow, inner);
+      const linkedNow = path.join(innerNow, "ign", "linked");
+      fs.mkdirSync(path.dirname(linkedNow));
+      fs.renameSync(linked, linkedNow);
+      linkFolder(linkedNow, linked);
+      const h = harness(main);
+
+      const outcomes = await run(h, [
+        row(main, linked, { force: true }),
+        row(main, inner, { force: true }),
+        row(main, beside)
+      ]);
+
+      expect(outcomes).toEqual([
+        { kind: "skipped", reason: kept(linked, inner) },
+        { kind: "skipped", reason: kept(inner, linked) },
+        { kind: "removed" }
+      ]);
+      expect(fs.existsSync(path.join(innerNow, "work.txt"))).toBe(true);
+      expect(fs.existsSync(path.join(linkedNow, "f"))).toBe(true);
+      expect(fs.existsSync(beside)).toBe(false);
+    });
+
+    it("removes the ones inside first, in whatever order the rows come, then it; what came of each in the rows' order", async () => {
+      const { main, linked } = repoWithWorktree();
+      const inner = addInside(main, linked);
+      const innermost = addInside(main, inner, "innermost");
+      const beside = `${linked}-beside`;
+      git(["worktree", "add", beside, "-b", "beside"], main);
+      const h = harness(main);
+      const progress: string[] = [];
+
+      const outcomes = await run(
+        h,
+        [
+          row(main, beside),
+          row(main, linked),
+          row(main, inner, { force: true }),
+          row(main, innermost, { force: true })
+        ],
+        undefined,
+        (index, state) => progress.push(`${index} ${state.kind}`)
+      );
+
+      expect(outcomes).toEqual(Array.from({ length: 4 }, () => ({ kind: "removed" })));
+      expect(progress).toEqual([
+        "0 running",
+        "0 removed",
+        "3 running",
+        "3 removed",
+        "2 running",
+        "2 removed",
+        "1 running",
+        "1 removed"
+      ]);
+      expect(worktreePaths(main)).toEqual([main]);
+      expect(fs.existsSync(linked)).toBe(false);
+    });
+  });
+});
