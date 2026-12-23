@@ -35,6 +35,11 @@ export type ScanDirWatch = {
    *  before is scanned, unless it has been, so a new tab has its repositories
    *  to show from the first. */
   watch(dirs: readonly string[]): void;
+  /** Any scan of `dir` ended, a Home page's too, and found `scan`. Where a
+   *  folder watched was another one by then, which its watch may not be told
+   *  — a folder above it was renamed, a link leads elsewhere — the one there
+   *  now is watched instead. */
+  saw(dir: string, scan: Scan): void;
   /** Watch nothing, whatever `watch` is told after. */
   dispose(): void;
 };
@@ -50,7 +55,7 @@ export type WatchFolder = (
 ) => { close(): void };
 
 /** What a scan found: the repositories, and the folders it read for them, by
- *  path as it spells them, each with the folders it saw in it. */
+ *  path as it spells them, each with which one it was and the folders in it. */
 export type Scan = { repos: readonly string[]; read: FoldersRead };
 
 export type ScanDirWatchDeps = {
@@ -91,7 +96,7 @@ type ScanDir = {
   /** By path: itself, and the folders below it a scan reads. */
   folders: Map<string, WatchedFolder>;
   /** Those of them no watch is open on, as the last scan saw them. */
-  unwatched: FoldersRead;
+  unwatched: ReadonlyMap<string, FoldersIn>;
   /** The rescan waiting for `RESCAN_AFTER_MS` to pass. */
   waiting: NodeJS.Timeout | null;
   /** Rescans it every `POLL_EVERY_MS`, while it is not watched. */
@@ -101,6 +106,8 @@ type ScanDir = {
   /** A rescan is under way; and another was asked for meanwhile. */
   running: boolean;
   again: boolean;
+  /** What the last scan that ended meanwhile found, its own among them. */
+  saw: Scan | null;
   /** Its folders are still being looked at, past `WATCH_WITHIN_MS`: no scan
    *  looks at them beside that. */
   stuck: boolean;
@@ -326,10 +333,13 @@ export function createScanDirWatch({
     at.polling = null;
     for (const folder of at.folders.keys()) if (!read.has(folder)) close(at, folder);
     const toWatch = ([folder]: [string, unknown]) => !rootOnly || folder === at.dir;
-    at.unwatched = new Map([...read].filter((one) => !toWatch(one)));
+    const unwatched = [...read].filter((one) => !toWatch(one));
+    at.unwatched = new Map(unwatched.map(([folder, { inside }]) => [folder, inside]));
     lookLater();
     // One at a time, as `foldersIn`.
-    await evalPromises([...read].filter(toWatch), 1, ([folder, saw]) => watchOne(at, folder, saw));
+    await evalPromises([...read].filter(toWatch), 1, ([folder, { inside }]) =>
+      watchOne(at, folder, inside)
+    );
   };
 
   /** Scan `at`, and only once that has answered look at its folders to watch
@@ -357,9 +367,18 @@ export function createScanDirWatch({
       giveUp(at, String(e));
     }
     at.running = false;
-    if (!at.again) return;
+    const { again, saw: seen } = at;
     at.again = false;
-    void run(at, rescan);
+    at.saw = null;
+    if (again) void run(at, rescan);
+    else if (seen !== null) follow(at, seen);
+  };
+
+  /** Watch what is in `at` as `scan` saw it, if a folder watched is not the
+   *  one it saw there: otherwise all is watched as it is to be. */
+  const follow = (at: ScanDir, scan: Scan) => {
+    const same = [...at.folders].every(([folder, { was }]) => scan.read.get(folder)?.was === was);
+    if (!same) void run(at, async () => scan);
   };
 
   const forget = (at: ScanDir) => {
@@ -384,6 +403,7 @@ export function createScanDirWatch({
         unwatchable: false,
         running: false,
         again: false,
+        saw: null,
         stuck: false,
         gone: false
       };
@@ -394,6 +414,12 @@ export function createScanDirWatch({
 
   return {
     watch,
+    saw: (dir, scan) => {
+      const at = scanDirs.get(dir);
+      if (at === undefined) return;
+      if (at.running) at.saw = scan;
+      else follow(at, scan);
+    },
     dispose: () => {
       watch([]);
       disposed = true;

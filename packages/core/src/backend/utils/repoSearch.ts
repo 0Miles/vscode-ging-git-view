@@ -35,9 +35,9 @@ async function submoduleRepos(repo: string): Promise<string[]> {
   return checks.filter((d): d is string => d !== null);
 }
 
-/** Told a folder a search walked, and the folders in it by name, each with
- *  its `folderIdentity`. */
-type OnRead = (folder: string, inside: ReadonlyMap<string, string>) => void;
+/** Told a folder a search walked, which one it `was` (`folderIdentity`), and
+ *  the folders in it by name, each with its own. */
+type OnRead = (folder: string, read: { was: string; inside: ReadonlyMap<string, string> }) => void;
 
 /**
  * The repositories in `directory` and up to `maxDepth` folders below it, each
@@ -58,7 +58,7 @@ type OnRead = (folder: string, inside: ReadonlyMap<string, string>) => void;
  * folders seen in it, and `.git` where it has one git takes for no repository
  * (#766).
  */
-export function searchDirectoryForRepos(
+export async function searchDirectoryForRepos(
   directory: string,
   maxDepth: number,
   gitPath: string,
@@ -71,11 +71,13 @@ export function searchDirectoryForRepos(
 ): Promise<string[]> {
   const ask = untrusted ? isUntrustedRepository : isGitRepository;
   const isRepository = (folder: string) => ask(folder, gitPath);
-  return search(directory, maxDepth, isRepository, knownRepoPaths, !onlyBelow, onRead);
+  const was = onRead === undefined ? null : await folderIdentity(directory);
+  return search(directory, was, maxDepth, isRepository, knownRepoPaths, !onlyBelow, onRead);
 }
 
 async function search(
   directory: string,
+  was: string | null,
   maxDepth: number,
   isRepository: (folder: string) => Promise<boolean>,
   knownRepoPaths: string[],
@@ -112,10 +114,11 @@ async function search(
   }
 
   // Not a `.git` that came since it was looked for: git was not asked.
-  onRead?.(directory, entry === null ? dirs : new Map([[".git", entry], ...dirs]));
+  const inside = entry === null ? dirs : new Map([[".git", entry], ...dirs]);
+  if (was !== null) onRead?.(directory, { was, inside });
 
-  const results = await evalPromises([...dirs.keys()], 2, (name) =>
-    search(directory + "/" + name, maxDepth - 1, isRepository, knownRepoPaths, false, onRead)
+  const results = await evalPromises([...dirs], 2, ([name, one]) =>
+    search(directory + "/" + name, one, maxDepth - 1, isRepository, knownRepoPaths, false, onRead)
   );
   return results.flat();
 }

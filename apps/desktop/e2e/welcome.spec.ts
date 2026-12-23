@@ -6,6 +6,8 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync
 } from "node:fs";
 import os from "node:os";
@@ -403,7 +405,8 @@ test("the repositories in a scan directory are among the recent changes, not in 
 async function withScanDirectory(...names: string[]) {
   const origin = fixtureRepo();
   const code = path.join(scratch, "code");
-  mkdirSync(code);
+  // One the test has made a link already is left as it is.
+  mkdirSync(code, { recursive: true });
   const cloneTo = (name: string) => {
     const folder = path.join(code, name);
     execFileSync("git", ["clone", "--quiet", origin.path, folder], { env });
@@ -447,6 +450,25 @@ test("a repository cloned into, deleted from or moved in a scan directory is hea
   await welcome.getByRole("button", { name: "Rescan" }).click();
   await expect.poll(listed).toEqual([]);
   await expect(welcome.locator(".scanUnreadable")).toHaveCount(1);
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
+});
+
+test("where a scan directory that is a link leads since is watched once a rescan has followed it (#766)", async () => {
+  test.skip(process.platform === "win32", "making a link there needs rights a user may not have");
+  const [one, other] = [path.join(scratch, "one"), path.join(scratch, "other")];
+  for (const folder of [one, other]) mkdirSync(folder);
+  const link = path.join(scratch, "code");
+  symlinkSync(one, link);
+  const { cloneTo, welcome } = await withScanDirectory("a");
+
+  // No watch is told of this.
+  unlinkSync(link);
+  symlinkSync(other, link);
+  const b = cloneTo("b");
+  await welcome.getByRole("button", { name: "Rescan" }).click();
+  await expect.poll(() => changedPaths(welcome)).toEqual([b]);
+  const c = cloneTo("c");
+  await expect.poll(() => changedPaths(welcome), { timeout: 15_000 }).toEqual([b, c].toSorted());
   expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
 

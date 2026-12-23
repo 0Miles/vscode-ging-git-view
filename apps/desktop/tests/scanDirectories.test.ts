@@ -46,6 +46,7 @@ function setUp(disk: Record<string, string[]>, more: Partial<Deps> = {}) {
     search,
     now: () => clock.now,
     onChange,
+    onScanned: () => {},
     ...more
   });
   onTestFinished(() => scans.dispose());
@@ -427,7 +428,8 @@ describe("a scan of the disk (real git)", () => {
       store: memoryStore(),
       isReadable: isReadableDirectory,
       search: (directory, onRead) => searchScanDirectory(directory, "git", onRead),
-      onChange: () => {}
+      onChange: () => {},
+      onScanned: () => {}
     });
     onTestFinished(() => scans.dispose());
     scans.add([dir, `${dir}/file`, `${dir}/gone`]);
@@ -437,18 +439,19 @@ describe("a scan of the disk (real git)", () => {
 
     // No repository, nor one too deep to be asked about, is read (#766).
     const read = scans.foldersRead(dir);
-    expect([...read].map(([folder, inside]) => [folder, [...inside.keys()]])).toEqual([
+    expect([...read].map(([folder, { inside }]) => [folder, [...inside.keys()]])).toEqual([
       [dir, ["a", "group"]],
       [`${dir}/group`, ["b", "deep"]]
     ]);
     // Which folder each was, by what tells it from another of its name.
-    expect(read.get(dir)?.get("a")).toBe(await folderIdentity(`${dir}/a`));
+    expect(read.get(dir)?.inside.get("a")).toBe(await folderIdentity(`${dir}/a`));
+    expect(read.get(dir)?.was).toBe(await folderIdentity(dir));
     expect(scans.foldersRead(`${dir}/gone`).size).toBe(0);
 
     repoIn(`${dir}/new`);
     fs.mkdirSync(`${dir}/group/.git`);
     await scans.rescan();
-    const inGroup = scans.foldersRead(dir).get(`${dir}/group`);
+    const inGroup = scans.foldersRead(dir).get(`${dir}/group`)?.inside;
     expect([...(inGroup ?? new Map()).keys()]).toEqual([".git", "b", "deep"]);
     expect(scans.repos().toSorted()).toEqual([`${dir}/a`, `${dir}/group/b`, `${dir}/new`]);
   });

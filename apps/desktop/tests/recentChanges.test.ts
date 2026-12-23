@@ -1097,6 +1097,86 @@ describe("findNew (#766)", () => {
     expect(paths(await checked())).toEqual(to);
   });
 
+  /** An opened repository with a worktree in it, and another repository, both
+   *  found and worked out. */
+  const withNested = async (more: Parameters<typeof setUpScans>[1] = {}) => {
+    const nested = "/r/app/.worktrees/x";
+    const set = setUpScans(
+      { "/r/app": [worktree("/r/app"), worktree(nested)], "/r/li": [worktree("/r/li")] },
+      { recent: [listed("/r/app")], ...more }
+    );
+    await set.finds("/r/app", "/r/li");
+    await set.checked();
+    const listedNow = () =>
+      set
+        .rows()
+        ?.map(([folder]) => folder)
+        .toSorted();
+    return { ...set, nested, listedNow };
+  };
+
+  it("lists a worktree in a deleted repository no more, and once the repository is back only if it is there too", async () => {
+    const { finds, deleted, nested, listedNow, onChange } = await withNested();
+    expect(listedNow()).toEqual(["/r/app", nested, "/r/li"]);
+
+    for (const folder of ["/r/app", nested]) deleted.add(folder);
+    await finds("/r/li");
+    expect(listedNow()).toEqual(["/r/li"]);
+
+    deleted.delete("/r/app");
+    await finds("/r/app", "/r/li");
+    expect(listedNow()).toEqual(["/r/app", "/r/li"]);
+
+    deleted.add("/r/app");
+    await finds("/r/li");
+    deleted.clear();
+    onChange.mockClear();
+    await finds("/r/app", "/r/li");
+    expect(listedNow()).toEqual(["/r/app", nested, "/r/li"]);
+    // The one, then the other once it was looked at.
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { what: "known before", known: true },
+    { what: "that check is the first to see", known: false }
+  ])(
+    "keeps a repository deleted while a page's check is under way off the list, with a worktree in it $what",
+    async ({ known }) => {
+      let answer!: () => void;
+      const activity = vi.fn<Deps["activity"]>(async () => ({ changedAt: 1, dirty: false }));
+      const worktrees = {
+        "/r/app": [worktree("/r/app")],
+        "/r/li": [worktree("/r/li")]
+      };
+      const { changes, checked, clock, finds, deleted, rows } = setUpScans(worktrees, {
+        recent: [listed("/r/app")],
+        activity
+      });
+      const nested = worktree("/r/app/.worktrees/x");
+      if (known) worktrees["/r/app"].push(nested);
+      await finds("/r/app", "/r/li");
+      await checked();
+      if (!known) worktrees["/r/app"].push(nested);
+
+      activity.mockImplementation((folder) =>
+        folder === "/r/li"
+          ? new Promise((resolve) => (answer = () => resolve({ changedAt: 1, dirty: false })))
+          : Promise.resolve({ changedAt: 1, dirty: false })
+      );
+      clock.now += 60_000;
+      changes.check();
+      await settled();
+      for (const folder of ["/r/app", nested.path]) deleted.add(folder);
+      await finds("/r/li");
+      expect(rows()?.map(([folder]) => folder)).toEqual(["/r/li"]);
+
+      answer();
+      await settled();
+      expect(rows()?.map(([folder]) => folder)).toEqual(["/r/li"]);
+    }
+  );
+
   it("tells it when a folder found gone is back, though it has nothing to work out", async () => {
     const { checked, finds, onChange, rows, deleted } = setUpScans(
       { "/r/app": [worktree("/r/app")] },
@@ -1203,7 +1283,8 @@ describe("findNew (#766)", () => {
         send();
         if (shown) changes.check();
         changes.findNew();
-      }
+      },
+      onScanned: () => {}
     });
     onTestFinished(() => scans.dispose());
     const { changes } = setUp(

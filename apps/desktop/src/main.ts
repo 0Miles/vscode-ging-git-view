@@ -1833,7 +1833,8 @@ if (cliArgs !== null) {
         refreshWelcomePages();
         checkRecentWhileShown();
         recentChanges?.findNew();
-      }
+      },
+      onScanned: (directory) => scanDirWatch?.saw(directory, scanOf(directory))
     });
     scanDirectories = scans;
     /** Watch the scan directories there are now. */

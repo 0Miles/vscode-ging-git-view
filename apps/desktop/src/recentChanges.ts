@@ -158,9 +158,9 @@ export function createRecentChanges({
    *  answer holds a thread. */
   const left = new Map<string, string>();
   let lookingAtLeft = false;
-  /** What of it is not there, as git lists it: not listed, though another
-   *  worktree of the repository still lists it, till worked out anew or found
-   *  again. */
+  /** What of it is not there, and what was listed in that, as git lists each:
+   *  not listed, though another worktree of the repository still lists it,
+   *  till worked out anew or found again. */
   const gone = new Set<string>();
 
   /** The repositories there are, each path once: the recent list's, less
@@ -274,6 +274,7 @@ export function createRecentChanges({
       )
     );
     const at = timed ? now() : null;
+    const goneSince = [...gone].filter((folder) => !goneBefore.has(folder));
     for (const { repo, key, main, own, worktrees } of listed) {
       // Which of the worktrees it is, is not known yet.
       if (own === null && !timed) continue;
@@ -283,8 +284,11 @@ export function createRecentChanges({
         return did === null ? [] : [{ path: one.path, branch, ...did }];
       });
       workedOut.set(repo, { at, key, main, own: own ?? repo, entries });
-      // There after all; one gone since this began may not be.
-      for (const { path: folder } of entries) if (goneBefore.has(folder)) gone.delete(folder);
+      // There after all; but not one gone since this began, nor one in it.
+      for (const { path: folder } of entries) {
+        if (goneSince.some((one) => isIn(one, folder))) gone.add(folder);
+        else gone.delete(folder);
+      }
     }
     const kept = new Set([...recent.list().map((repo) => repo.path), ...scanned.repos()]);
     for (const known of [workedOut, cameLate]) {
@@ -350,13 +354,19 @@ export function createRecentChanges({
   const own = (folder: string) => cameLate.get(folder) ?? workedOut.get(folder)?.own ?? folder;
 
   /** `folder`, which the scans found no more, listed as `at`, was looked at:
-   *  whether it is `there`. */
+   *  whether it is `there`. With one that is not went all that was in it. */
   const lookedAtLeft = (folder: string, at: string, there: boolean) => {
-    if (disposed || there || scanned.repos().includes(folder)) return;
-    const wasListed = list()?.some((one) => one.path === at);
-    gone.add(at);
+    if (disposed) return;
+    if (there) {
+      if (gone.delete(at)) onChange();
+      return;
+    }
+    if (scanned.repos().includes(folder)) return;
+    const before = list()?.length;
+    const known = [...workedOut.values()].flatMap(({ entries }) => entries.map((one) => one.path));
+    for (const one of [at, ...known]) if (isIn(at, one)) gone.add(one);
     logger?.log(`recent changes: no longer found: ${folder}`);
-    if (wasListed) onChange();
+    if (list()?.length !== before) onChange();
   };
 
   /** Whether each of `left` is there, the one after the other: while one does
@@ -396,7 +406,10 @@ export function createRecentChanges({
     let back = false;
     for (const folder of found) {
       left.delete(folder);
-      if (gone.delete(own(folder))) back = true;
+      if (!gone.delete(own(folder))) continue;
+      back = true;
+      // What went with it may be back too, which no scan says.
+      for (const one of gone) if (isIn(own(folder), one)) left.set(one, one);
     }
     if (back) onChange();
     void lookAtLeft();

@@ -8,7 +8,7 @@ import { identifyRepository } from "@ging/core/extension/repoWorktrees";
 import { createRecentChanges } from "@ging/desktop/recentChanges";
 import {
   createScanDirectories,
-  type FoldersIn,
+  type FolderRead,
   isReadableDirectory,
   type ScanDirectories,
   searchScanDirectory
@@ -54,15 +54,19 @@ const repoIn = (...parts: string[]) => path.posix.dirname(mkdir(...parts, ".git"
 /** What a scan of `dir` finds and reads where the repositories are `repos`,
  *  without asking git, whose client leaves timers of its own. */
 function scanOf(dir: string, repos: string[] = []): Scan {
-  const read = new Map<string, FoldersIn>();
+  const read = new Map<string, FolderRead>();
+  const identity = (folder: string) => {
+    const stat = fs.statSync(folder, { bigint: true });
+    return stat.isDirectory() ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : null;
+  };
   const walk = (folder: string, levels: number) => {
     if (levels === 0 || repos.includes(folder)) return;
     const inside = new Map<string, string>();
     for (const name of fs.readdirSync(folder)) {
-      const stat = fs.statSync(`${folder}/${name}`, { bigint: true });
-      if (stat.isDirectory()) inside.set(name, `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`);
+      const one = identity(`${folder}/${name}`);
+      if (one !== null) inside.set(name, one);
     }
-    read.set(folder, inside);
+    read.set(folder, { was: identity(folder)!, inside });
     for (const name of inside.keys()) if (name !== ".git") walk(`${folder}/${name}`, levels - 1);
   };
   walk(dir, 2);
@@ -71,8 +75,8 @@ function scanOf(dir: string, repos: string[] = []): Scan {
 
 /** What the scan of `dir` the app does finds and reads. */
 async function realScan(dir: string): Promise<Scan> {
-  const read = new Map<string, FoldersIn>();
-  const repos = await searchScanDirectory(dir, "git", (folder, inside) => read.set(folder, inside));
+  const read = new Map<string, FolderRead>();
+  const repos = await searchScanDirectory(dir, "git", (folder, one) => read.set(folder, one));
   return { repos, read };
 }
 
@@ -343,7 +347,8 @@ describe("createScanDirWatch", () => {
       store: { get: (_key, initial) => initial, update: async () => {} },
       isReadable: isReadableDirectory,
       search: (dir, onRead) => searchScanDirectory(dir, "git", onRead),
-      onChange: () => changes.findNew()
+      onChange: () => changes.findNew(),
+      onScanned: () => {}
     });
     const activity = vi.fn<Parameters<typeof createRecentChanges>[0]["activity"]>();
     const changes = createRecentChanges({
@@ -1009,7 +1014,8 @@ describe("createScanDirWatch", () => {
       store: { get: (_key, initial) => initial, update: async () => {} },
       isReadable: isReadableDirectory,
       search: (dir, onRead) => searchScanDirectory(dir, "git", onRead),
-      onChange: () => {}
+      onChange: () => {},
+      onScanned: (dir) => watch.saw(dir, lastScan(scans, dir))
     });
     scans.add(dirs.map((dir) => `${root}/${dir}`));
     const { watch } = setUp({
@@ -1035,7 +1041,8 @@ describe("createScanDirWatch", () => {
       store: { get: (_key, initial) => initial, update: async () => {} },
       isReadable: isReadableDirectory,
       search: (dir, onRead) => searchScanDirectory(dir, "git", onRead),
-      onChange: () => {}
+      onChange: () => {},
+      onScanned: (dir) => watch.saw(dir, lastScan(scans, dir))
     });
     scans.add(dirs);
     const { watch } = setUp({
@@ -1054,6 +1061,103 @@ describe("createScanDirWatch", () => {
     pass(POLL_EVERY_MS * 3);
     await settled();
     expect(held()).toBe(3);
+  });
+
+  /** The scans of `root` and the watch on it, wired as the app has them; a
+   *  folder with a `.git` is a repository. `background` scans are those the
+   *  watch asked for. */
+  const asWired = async (root: string, more: Partial<ScanDirWatchDeps> = {}) => {
+    const scans = createScanDirectories({
+      store: { get: (_key, initial) => initial, update: async () => {} },
+      isReadable: isReadableDirectory,
+      search: async (dir, onRead) => {
+        const isRepo = (folder: string) => fs.existsSync(`${folder}/.git`);
+        const within = (folder: string) => fs.readdirSync(folder).map((one) => `${folder}/${one}`);
+        const repos = within(dir).flatMap((one) =>
+          isRepo(one) ? one : within(one).filter(isRepo)
+        );
+        for (const [folder, read] of scanOf(dir, repos).read) onRead(folder, read);
+        return repos;
+      },
+      onChange: () => {},
+      onScanned: (dir) => set.watch.saw(dir, lastScan(scans, dir))
+    });
+    onTestFinished(() => scans.dispose());
+    const background = vi.fn<ScanDirWatchDeps["rescan"]>((dir) =>
+      scans.rescan(dir).then(() => lastScan(scans, dir))
+    );
+    const set = setUp({
+      scanned: (dir) => scans.scanOnce(dir).then(() => lastScan(scans, dir)),
+      rescan: background,
+      ...more
+    });
+    scans.add([root]);
+    set.watch.watch([root]);
+    await settled(100);
+    /** A Home page has it scanned. */
+    const page = async () => {
+      await scans.rescan();
+      await settled(100);
+    };
+    return { ...set, scans, background, page };
+  };
+
+  // As a folder above it renamed and made anew does, or, below, a link that
+  // leads elsewhere.
+  it.each([
+    { what: "the directory's place", place: "", rootOnly: false },
+    { what: "the directory's place, the one watch open", place: "", rootOnly: true },
+    { what: "the place a link in it leads to", place: "/group", rootOnly: false }
+  ])(
+    "watches the folder that took $what untold, once a page's scan has seen it",
+    async ({ place, rootOnly }) => {
+      const [above, root] = [mkdir(scanDir(), "above"), mkdir(scanDir(), "code")];
+      const real = place === "" ? root : mkdir(above, "group");
+      if (place !== "") fs.symlinkSync(real, `${root}${place}`, "junction");
+      const folder = `${root}${place}`;
+      repoIn(real, "a");
+      /** The folder each watch is open on, whatever is at its path now. */
+      const on = new Map<string, bigint>();
+      const inode = (at: string) => fs.statSync(at, { bigint: true }).ino;
+      const fake = fakeWatches();
+      const watchFolder = vi.fn<WatchFolder>((at, ...told) => {
+        on.set(at, inode(at));
+        return fake.watchFolder(at, ...told);
+      });
+      const { scans, background, page, log } = await asWired(root, { watchFolder, rootOnly });
+      const opened = watchFolder.mock.calls.length;
+
+      // The same folder: watched as it was.
+      await page();
+      expect(watchFolder).toHaveBeenCalledTimes(opened);
+      await passLooking(LOOK_EVERY_MS + RESCAN_AFTER_MS);
+      expect(background).not.toHaveBeenCalled();
+
+      fs.renameSync(place === "" ? root : above, `${scanDir()}/moved`);
+      // What it holds is spelled as before.
+      repoIn(real, "a");
+      await page();
+      expect(background).not.toHaveBeenCalled();
+      repoIn(folder, "cloned");
+      if (on.get(folder) === inode(folder)) fake.heard(folder, "cloned");
+      await settled();
+      pass(RESCAN_AFTER_MS);
+      await calledTimes(background, 1);
+      await settled(100);
+      expect(scans.repos().toSorted()).toEqual([`${folder}/a`, `${folder}/cloned`]);
+      expect(log).not.toHaveBeenCalled();
+    }
+  );
+
+  it("polls a directory a page's scan found not to be there, though its watch was not told", async () => {
+    const root = mkdir(scanDir(), "code");
+    const { background, page, log, watched } = await asWired(root);
+    fs.rmdirSync(root);
+    await page();
+    expect(watched()).toEqual([]);
+    expect(log).toHaveBeenCalledTimes(1);
+    pass(POLL_EVERY_MS);
+    await calledTimes(background, 1);
   });
 
   it("leaves no watch and no timer for a directory taken out, nor for any once disposed of", async () => {
@@ -1137,6 +1241,26 @@ describe("createScanDirWatch", () => {
       expect(log).not.toHaveBeenCalled();
     }
   );
+
+  it("hears of what comes where a scan directory that is a link leads since, once a page's scan has followed it", async () => {
+    const base = scanDir();
+    const root = `${base}/code`;
+    const [one, other] = [mkdir(base, "one"), mkdir(base, "other")];
+    fs.symlinkSync(one, root, "junction");
+    const { scans, background, page } = await asWired(root, onDisk);
+    await settled(300);
+
+    fs.unlinkSync(root);
+    fs.symlinkSync(other, root, "junction");
+    await page();
+    await settled(300);
+    repoIn(other, "cloned");
+    await settled(300);
+    pass(RESCAN_AFTER_MS);
+    await calledTimes(background, 1);
+    await settled(100);
+    expect(scans.repos()).toEqual([`${root}/cloned`]);
+  });
 
   it("keeps no one from renaming or deleting a folder it watches, or the directory", async () => {
     const root = scanDir();
