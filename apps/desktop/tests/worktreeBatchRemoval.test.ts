@@ -33,6 +33,7 @@ import {
   git,
   makeRepo,
   makeTempDir,
+  out,
   rebaseWithTodo,
   rmrf,
   toRepoPath
@@ -102,6 +103,8 @@ function setUp() {
   const refreshed: string[] = [];
   /** Run just before `git worktree remove` runs on a worktree. */
   let beforeGitRemove: (worktree: string) => void = nothing;
+  /** Run while the user is asked about letting a busy Tab go. */
+  let whileLeaveAsked: () => void = nothing;
 
   const window = createTabWindow<FakeView, FakePage>({
     tabStates: new TabStates(storage),
@@ -115,6 +118,7 @@ function setUp() {
     unusable: (worktree, repository) => worktreeUnusableIn(worktree, repository, "git"),
     confirmLeave: async (tab) => {
       leaveAsked.push(isRepoTab(tab) ? tab.content.worktree : null);
+      whileLeaveAsked();
       return true;
     },
     makeView: () => ({ loads: [] }),
@@ -221,12 +225,35 @@ function setUp() {
     removeMany,
     beforeGitRemove: (run: (worktree: string) => void) => {
       beforeGitRemove = run;
+    },
+    whileLeaveAsked: (run: () => void) => {
+      whileLeaveAsked = run;
     }
   };
 }
 
+/** `worktree` as ticked while listed as it is now. */
+const rowOf = (
+  worktree: string,
+  told: Partial<Pick<WorktreeBatchRow, "force" | "loseAutostash">> = {}
+): WorktreeBatchRow => ({
+  worktree,
+  force: false,
+  loseAutostash: false,
+  shown: {
+    branch: out(worktree, "branch", "--show-current") || null,
+    head: out(worktree, "rev-parse", "HEAD")
+  },
+  ...told
+});
 const rows = (...worktrees: string[]): WorktreeBatchRow[] =>
-  worktrees.map((worktree) => ({ worktree, force: false, loseAutostash: false }));
+  worktrees.map((worktree) => rowOf(worktree));
+
+/** Commit in `worktree`; the commit's hash. */
+function commitIn(worktree: string): string {
+  git(["commit", "-q", "--allow-empty", "-m", "since it was listed"], worktree);
+  return out(worktree, "rev-parse", "HEAD");
+}
 
 /** A folder outside every worktree holding one file: what a link points at,
  *  and what must outlive the removal. */
@@ -262,10 +289,7 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     git(["worktree", "add", inner, "-b", "inner"], main);
     const tab = await window.openRepo(inner);
 
-    const outcomes = await removeMany(tab.id, [
-      { worktree: inner, force: false, loseAutostash: false },
-      { worktree: a, force: true, loseAutostash: false }
-    ]);
+    const outcomes = await removeMany(tab.id, [rowOf(inner), rowOf(a, { force: true })]);
 
     expect(outcomes).toEqual([{ kind: "removed" }, { kind: "removed" }]);
     expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
@@ -282,8 +306,8 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     }
 
     const outcomes = await removeMany(tab.id, [
-      { worktree: a, force: true, loseAutostash: false },
-      { worktree: b, force: false, loseAutostash: true }
+      rowOf(a, { force: true }),
+      rowOf(b, { loseAutostash: true })
     ]);
 
     expect(outcomes).toEqual([
@@ -560,15 +584,18 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     beforeGitRemove((worktree) => {
       if (worktree === b) git(["worktree", "lock", b], main);
     });
-    let lists = 0;
+    let started = -1;
     let moved: unknown = "not yet";
 
     const outcomes = await removeMany(tab.id, rows(a, b, c), {
+      onProgress: (index) => {
+        started = index;
+      },
       list: async () => {
-        // The listing row c reads before it is let go of: by then the Tab
+        // The first listing row c reads before it is let go of: by then the Tab
         // the batch opened again on the nested repository is moved by the
         // user onto its worktree in c.
-        if (++lists === 4) {
+        if (started === 2 && moved === "not yet") {
           await window.settled();
           const again = window.tabs
             .list()
@@ -589,6 +616,72 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     expect(fs.existsSync(elsewhere)).toBe(true);
     expect(shown().map(({ shows }) => shows)).toEqual([main, elsewhere]);
     expect(asked).toEqual([]);
+  });
+
+  describe("a worktree with another commit checked out than when it was listed (#780)", () => {
+    const moved = { kind: "skipped", reason: "desktop.worktree.cannotRemove.headMoved" };
+
+    it("skips a detached one, whose new commit no ref has, before letting go of it, and removes one left as it was", async () => {
+      const { main, a, b, window, leaveAsked, shown, removeMany } = setUp();
+      for (const worktree of [a, b]) git(["checkout", "-q", "--detach"], worktree);
+      const tab = await window.openRepo(a);
+      const ticked = rows(a, b);
+      const commit = commitIn(a);
+
+      expect(await removeMany(tab.id, ticked)).toEqual([moved, { kind: "removed" }]);
+
+      expect(out(main, "for-each-ref", "--contains", commit)).toBe("");
+      expect(out(a, "rev-parse", "HEAD")).toBe(commit);
+      expect(fs.existsSync(b)).toBe(false);
+      expect(leaveAsked).toEqual([]);
+      expect(shown()).toEqual([{ shows: a, focused: true, standalone: false }]);
+    });
+
+    it("skips one listed on its branch and detached since", async () => {
+      const { a, window, main, removeMany } = setUp();
+      const tab = await window.openRepo(main);
+      const ticked = rows(a);
+      git(["checkout", "-q", "--detach"], a);
+      const commit = commitIn(a);
+
+      expect(await removeMany(tab.id, ticked)).toEqual([moved]);
+
+      expect(out(a, "rev-parse", "HEAD")).toBe(commit);
+    });
+
+    it("skips a detached one committed in while the user was asked about its Tab, which is opened again", async () => {
+      const { main, a, window, pages, leaveAsked, shown, removeMany, whileLeaveAsked } = setUp();
+      git(["checkout", "-q", "--detach"], a);
+      const tab = await window.openRepo(main);
+      await window.openStandalone(a, main);
+      pages.at(-1)!.busy = () => true;
+      window.tabs.focus(tab.id);
+      let commit = "";
+      whileLeaveAsked(() => {
+        commit = commitIn(a);
+      });
+
+      expect(await removeMany(tab.id, rows(a))).toEqual([moved]);
+      await window.settled();
+
+      expect(leaveAsked).toEqual([a]);
+      expect(out(a, "rev-parse", "HEAD")).toBe(commit);
+      expect(shown()).toEqual([
+        { shows: main, focused: true, standalone: false },
+        { shows: a, focused: false, standalone: true }
+      ]);
+    });
+
+    it("removes one on its branch, which has the new commit", async () => {
+      const { main, a, window, removeMany } = setUp();
+      const tab = await window.openRepo(main);
+      const ticked = rows(a);
+      const commit = commitIn(a);
+
+      expect(await removeMany(tab.id, ticked)).toEqual([{ kind: "removed" }]);
+
+      expect(out(main, "rev-parse", "w0")).toBe(commit);
+    });
   });
 
   it("tells the Tab that asked to read the repository again after each row git ran on", async () => {
@@ -614,7 +707,9 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
  *  the repository and this window's batch removal. */
 function cleanupDialog(
   { main, window, remover }: Pick<ReturnType<typeof setUp>, "main" | "window" | "remover">,
-  id: number
+  id: number,
+  /** Told of each view as the page is. */
+  onView: (view: WorktreeCleanupView) => void = nothing
 ) {
   const { gitClientFor } = listingClients;
   const branchFacts = createBranchFacts({
@@ -660,6 +755,7 @@ function cleanupDialog(
         "Branch {0} deleted",
         "Branch {0} kept: {1}"
       ]);
+      onView(view);
     },
     say: nothing,
     sayError: nothing
@@ -732,5 +828,59 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     expect([a, b, c].map((dir) => fs.existsSync(dir))).toEqual([false, false, true]);
     expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
     expect(asked).toEqual([]);
+  });
+
+  it("keeps a detached worktree committed in while the deep check ran, listed as merged and clean at the commit it had, and removes one left as it was (#780)", async () => {
+    const made = setUp();
+    const { main, a, b, c, window } = made;
+    for (const worktree of [a, b]) git(["checkout", "-q", "--detach"], worktree);
+    const listedHead = out(a, "rev-parse", "HEAD");
+    // Something for the deep check to judge, and not list.
+    fs.writeFileSync(path.join(c, "new.txt"), "new");
+    git(["add", "new.txt"], c);
+    commitIn(c);
+    const tab = await window.openRepo(main);
+    let commit = "";
+    const { dialog, views } = cleanupDialog(made, tab.id, (view) => {
+      // One judged: the HEADs were read before it.
+      if (commit === "" && view.phase === "choosing" && view.scan?.includes("1 of 1")) {
+        commit = commitIn(a);
+      }
+    });
+
+    await dialog.receive({ command: "sideViewCleanUpWorktrees" });
+    const choosing = views.at(-1)!;
+    expect(commit).not.toBe("");
+    expect(
+      choosing.phase === "choosing" &&
+        choosing.rows.map(({ path: at, candidate }) => [
+          at,
+          candidate.head,
+          isWorktreePreChecked(candidate)
+        ])
+    ).toEqual([
+      [a, listedHead, true],
+      [b, listedHead, true]
+    ]);
+    await dialog.receive({
+      command: "sideViewWorktreeCleanupRun",
+      rows: [a, b].map((at) => ({ path: at, force: false, loseAutostash: false })),
+      deleteBranches: false
+    });
+
+    expect(views.at(-1)).toMatchObject({
+      phase: "done",
+      rows: [
+        {
+          outcome: {
+            kind: "skipped",
+            reason: "desktop.worktree.cannotRemove.headMoved"
+          }
+        },
+        { outcome: { kind: "removed" } }
+      ]
+    });
+    expect(out(a, "rev-parse", "HEAD")).toBe(commit);
+    expect(fs.existsSync(b)).toBe(false);
   });
 });

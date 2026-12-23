@@ -813,6 +813,7 @@
   "desktop.worktree.cannotRemove.asking": "開著它的分頁正在等你回答",
   "desktop.worktree.cannotRemove.mainElsewhere": "主 worktree 開在其他分頁：先關掉那個分頁，才能在這裡切回去",
   "desktop.worktree.cannotRemove.openedMeanwhile": "詢問期間 {0} 在其他分頁開啟了：沒有移除任何東西",
+  "desktop.worktree.cannotRemove.headMoved": "它現在 checkout 的 commit 和列出時不同：沒有移除",
   "desktop.worktree.cannotRemove.noMain": "這個分頁沒有主 worktree 可以切回",
   "desktop.worktree.cannotRemove.kept": "顯示它的分頁留在它上面：沒有移除任何東西",
   "desktop.sideView.cleanUpWorktrees": "清理 Worktree…",
