@@ -24,6 +24,25 @@ const WELCOME = {
       missing: true
     }
   ],
+  changed: [
+    {
+      path: "/repos/beta-fix",
+      repo: "/repos/beta",
+      name: "beta",
+      branch: "fix/login",
+      changedAt: Date.now() - 5 * 60_000 - 1_000,
+      dirty: true
+    },
+    {
+      path: `/a/folder/${"very-deep/".repeat(20)}beta`,
+      repo: "/repos/beta",
+      name: "beta",
+      branch: "main",
+      changedAt: Date.now() - 26 * 3_600_000,
+      dirty: false
+    }
+  ],
+  locale: "en",
   strings: {
     openFolder: "Open Folder...",
     cloneRepo: "Clone Repository...",
@@ -31,7 +50,11 @@ const WELCOME = {
     recent: "Recent",
     noRecent: "Repositories you open are listed here.",
     missing: "Not found",
-    forget: "Remove from Recent"
+    forget: "Remove from Recent",
+    changed: "Recent Changes",
+    changedComputing: "Calculating…",
+    noChanged: "Worktrees are listed here.",
+    dirty: "Uncommitted changes"
   }
 };
 
@@ -119,8 +142,6 @@ test("the Welcome page is two columns from the left edge, filling the width: ent
   }
   const recent = (await page.locator(".welcomeSide .recent").boundingBox())!;
   expect(recent.y).toBeGreaterThanOrEqual(entries[2].bottom);
-  // Its place is kept for what comes there later (#760).
-  await expect(page.locator(".welcomeMain")).toBeEmpty();
 
   // The left column keeps its width in a wider window; the main area grows.
   await page.setViewportSize({ width: width + 200, height });
@@ -198,6 +219,109 @@ test("the keyboard goes down the left column, each stop outlined", async ({ page
   await tabTo(side.locator(".recentForget"));
   await page.keyboard.press("Enter");
   expect((await posted(page)).at(-1)).toEqual({ command: "forgetRecent", path: "/repos/beta" });
+});
+
+test("the main area lists the worktrees that changed last, each on one line, and asks the host for the one clicked (#763)", async ({
+  page
+}) => {
+  await hostSays(page, welcomeState());
+  const main = page.locator(".welcomeMain");
+  await expect(main.getByRole("heading", { name: "Recent Changes" })).toBeVisible();
+
+  const rows = await main.locator(".changedOpen").evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      const [mark, name, branch, path, time] = Array.from(el.children);
+      return {
+        oneLine: r.height < 40,
+        fills: Math.round(el.closest("ul")!.getBoundingClientRect().width - r.width),
+        nameAt: Math.round(name.getBoundingClientRect().left - r.left),
+        timeInside: time.getBoundingClientRect().right <= r.right,
+        time: time.textContent,
+        clipped: path.scrollWidth > path.clientWidth,
+        whole: [name, branch].every((part) => part.scrollWidth <= part.clientWidth),
+        marked: globalThis.getComputedStyle(mark).backgroundColor !== "rgba(0, 0, 0, 0)"
+      };
+    })
+  );
+  const { nameAt } = rows[0];
+  const row = { oneLine: true, fills: 0, nameAt, timeInside: true, whole: true };
+  expect(rows).toEqual([
+    { ...row, time: "5 minutes ago", clipped: false, marked: true },
+    { ...row, time: "yesterday", clipped: true, marked: false }
+  ]);
+  await expect(main.getByRole("img", { name: "Uncommitted changes" })).toHaveCount(1);
+
+  await main.locator(".changedOpen", { hasText: "main" }).click();
+  expect((await posted(page)).at(-1)).toEqual({
+    command: "openChangedWorktree",
+    path: WELCOME.changed[1].path
+  });
+});
+
+for (const width of [900, 320]) {
+  test(`in a window ${width}px wide a worktree's long name and branch are cut short, its time still in the row`, async ({
+    page
+  }) => {
+    const long = {
+      ...WELCOME.changed[0],
+      name: "long-name-".repeat(12),
+      branch: "feature/long-branch-".repeat(12)
+    };
+    await page.setViewportSize({ width, height: 500 });
+    await hostSays(page, welcomeState({ ...WELCOME, changed: [long] }));
+
+    expect(await sidewaysOverflow(page)).toEqual([0, 0, 0, 0]);
+    const row = (await page.locator(".changedOpen").boundingBox())!;
+    const time = (await page.locator(".changedTime").boundingBox())!;
+    expect(time.x + time.width).toBeLessThanOrEqual(row.x + row.width);
+    await expect(page.locator(".changedTime")).toBeVisible();
+    // Neither is squeezed out by the other.
+    const [name, branch] = await Promise.all([
+      page.locator(".changedName").boundingBox(),
+      page.locator(".changedBranch").boundingBox()
+    ]);
+    expect(name!.width).toBeGreaterThan(40);
+    expect(branch!.width).toBeGreaterThan(40);
+  });
+}
+
+test("the main area says the recent changes are being worked out, then that there are none", async ({
+  page
+}) => {
+  await hostSays(page, welcomeState({ ...WELCOME, changed: null }));
+  const main = page.locator(".welcomeMain");
+  await expect(main.getByText("Calculating…")).toBeVisible();
+  await expect(main.locator(".changedOpen")).toHaveCount(0);
+
+  await hostSays(page, welcomeState({ ...WELCOME, changed: [] }));
+  await expect(main.getByText("Worktrees are listed here.")).toBeVisible();
+  await expect(main.getByText("Calculating…")).toHaveCount(0);
+
+  await hostSays(page, welcomeState());
+  await expect(main.locator(".changedOpen")).toHaveCount(2);
+  await expect(main.locator(".changedNone")).toHaveCount(0);
+});
+
+test("the keyboard goes on from the left column down the recent changes, each stop outlined, and opens one", async ({
+  page
+}) => {
+  await hostSays(page, welcomeState());
+  await page.locator(".recentForget").last().focus();
+  const rows = page.locator(".changedOpen");
+  await page.keyboard.press("Tab");
+  await expect(rows.nth(0)).toBeFocused();
+  await expect(rows.nth(0)).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Tab");
+  await expect(rows.nth(1)).toBeFocused();
+  // Worked out again meanwhile: the keyboard stays where it is.
+  await hostSays(page, welcomeState({ ...WELCOME, changed: WELCOME.changed.toReversed() }));
+  await expect(rows.nth(0)).toBeFocused();
+  await page.keyboard.press("Enter");
+  expect((await posted(page)).at(-1)).toEqual({
+    command: "openChangedWorktree",
+    path: WELCOME.changed[1].path
+  });
 });
 
 test("a recent repository's long name is cut short, its remove button still in the row", async ({

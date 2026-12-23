@@ -25,11 +25,33 @@ async function load() {
   return mock;
 }
 
+/** Three hours before a test loads the page. */
+const HOURS_AGO = Date.now() - 3 * 3_600_000 - 60_000;
+
 const WELCOME: WelcomeContent = {
   recent: [
     { path: "/repos/beta", name: "<beta>", missing: false },
     { path: "/gone/alpha", name: "alpha", missing: true }
   ],
+  changed: [
+    {
+      path: "/repos/beta-<fix>",
+      repo: "/repos/beta",
+      name: "<beta>",
+      branch: "fix/<b>",
+      changedAt: HOURS_AGO,
+      dirty: true
+    },
+    {
+      path: "/repos/beta",
+      repo: "/repos/beta",
+      name: "<beta>",
+      branch: "01234567",
+      changedAt: null,
+      dirty: false
+    }
+  ],
+  locale: "en",
   strings: {
     openFolder: "Open Folder...",
     cloneRepo: "Clone Repository...",
@@ -37,7 +59,11 @@ const WELCOME: WelcomeContent = {
     recent: "Recent",
     noRecent: "Repositories you open are listed here.",
     missing: "Not found",
-    forget: "Remove from Recent"
+    forget: "Remove from Recent",
+    changed: "Recent Changes",
+    changedComputing: "Calculating…",
+    noChanged: "Worktrees are listed here.",
+    dirty: "Uncommitted changes"
   }
 };
 
@@ -86,14 +112,13 @@ describe("the desktop entry on a new tab's page", () => {
     expect(welcome().querySelector(".welcomeNotice")).toBeNull();
   });
 
-  it("keeps the entries and the recent list in the left column, before a main area left empty for now", async () => {
+  it("keeps the entries and the recent list in the left column, before the main area", async () => {
     await load();
     hear(STATE);
 
     expect(side().querySelectorAll(".welcomeAction")).toHaveLength(3);
     expect(side().querySelectorAll(".recentRepo")).toHaveLength(2);
     expect(side().nextElementSibling).toBe(main());
-    expect(main().childElementCount).toBe(0);
   });
 
   it("draws a new state into the same two columns, so each keeps where it is scrolled to", async () => {
@@ -142,6 +167,85 @@ describe("the desktop entry on a new tab's page", () => {
     expect(welcome().querySelector(".recentEmpty")!.textContent).toBe(
       "Repositories you open are listed here."
     );
+  });
+
+  it("lists the worktrees that changed last in the main area, in the host's order, one with changes marked", async () => {
+    await load();
+    hear(STATE);
+
+    expect(main().querySelector(".changed h3")!.textContent).toBe("Recent Changes");
+    const rows = Array.from(main().querySelectorAll<HTMLElement>(".changedOpen"));
+    expect(
+      rows.map((row) => ({
+        name: row.querySelector(".changedName")!.textContent,
+        branch: row.querySelector(".changedBranch")!.textContent,
+        path: row.querySelector(".changedPath")!.textContent,
+        time: row.querySelector(".changedTime")!.textContent,
+        dirty: row.querySelector('[role="img"]')?.getAttribute("aria-label") ?? null
+      }))
+    ).toEqual([
+      {
+        name: "<beta>",
+        branch: "fix/<b>",
+        path: "/repos/beta-<fix>",
+        time: "3 hours ago",
+        dirty: "Uncommitted changes"
+      },
+      { name: "<beta>", branch: "01234567", path: "/repos/beta", time: "", dirty: null }
+    ]);
+  });
+
+  it("says the times in the host's language", async () => {
+    await load();
+    hear({ ...STATE, welcome: { ...WELCOME, locale: "zh-TW" } });
+
+    expect(main().querySelector(".changedTime")!.textContent).toBe("3 小時前");
+  });
+
+  it("says the recent changes are being worked out, or that there are none", async () => {
+    await load();
+    hear({ ...STATE, welcome: { ...WELCOME, changed: null } });
+    expect(main().querySelector(".changedList")).toBeNull();
+    expect(main().querySelector(".changedNone")!.textContent).toBe("Calculating…");
+
+    hear({ ...STATE, welcome: { ...WELCOME, changed: [] } });
+    expect(main().querySelector(".changedList")).toBeNull();
+    expect(main().querySelector(".changedNone")!.textContent).toBe("Worktrees are listed here.");
+  });
+
+  it("asks the host to open the worktree of the row clicked", async () => {
+    const mock = await load();
+    hear(STATE);
+    mock.sentMessages.length = 0;
+
+    main().querySelector<HTMLElement>(".changedBranch")!.click();
+    main().querySelector<HTMLElement>("h3")!.click();
+
+    expect(mock.sentMessages).toEqual([
+      { command: "openChangedWorktree", path: "/repos/beta-<fix>" }
+    ]);
+  });
+
+  it("keeps the keyboard on the row it was on when the host sends its state again, wherever the row went", async () => {
+    await load();
+    hear(STATE);
+    main().querySelectorAll<HTMLElement>(".changedOpen")[0].focus();
+
+    hear({ ...STATE, welcome: { ...WELCOME, changed: WELCOME.changed!.toReversed() } });
+
+    const held = document.activeElement as HTMLElement;
+    expect(held).toBe(main().querySelectorAll(".changedOpen")[1]);
+    expect(held.dataset.path).toBe("/repos/beta-<fix>");
+
+    // A row's Forget is not the row's own button.
+    const forget = side().querySelectorAll<HTMLElement>(".recentForget")[1];
+    forget.focus();
+    hear(STATE);
+    expect(document.activeElement).toBe(side().querySelectorAll(".recentForget")[1]);
+
+    // Its row gone, nowhere.
+    hear({ ...STATE, welcome: { ...WELCOME, recent: [] } });
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("asks the host to open a folder, clone, initialize one, open or forget a recent repository", async () => {

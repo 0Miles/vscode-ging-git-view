@@ -13,6 +13,10 @@ import { runWithin } from "@ging/core/backend/gitRun";
 import { findGitDirs } from "@ging/core/backend/queries/gitDirs";
 import { listWorktrees, parseWorktreeList } from "@ging/core/backend/queries/listWorktrees";
 import {
+  type WorktreeActivity,
+  worktreeActivity
+} from "@ging/core/backend/queries/worktreeActivity";
+import {
   GIT_FOLDER_PLACE_ARGS,
   gitFolderPlaceFor,
   gitFolderPlaceFrom
@@ -122,6 +126,12 @@ export async function loadWorktrees(git: SimpleGit): Promise<WorktreeEntry[]> {
     git.raw(["-C", at, ...args]).catch(() => null)
   );
   return worktrees;
+}
+
+/** When the worktree at `folder` last changed, and whether it has changes not
+ *  committed (`worktreeActivity`, #763): what a host orders worktrees by. */
+export function loadWorktreeActivity(folder: string, gitPath: string): Promise<WorktreeActivity> {
+  return worktreeActivity({ gitPath, repoPath: folder });
 }
 
 /** Why a worktree is not one to switch to: it has no working tree (bare),

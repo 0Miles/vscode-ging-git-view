@@ -5,8 +5,9 @@
  * worktrees (#506) through one webview instance with a dispatch of its own
  * over the services instances share (#388) — or, a new tab, the Welcome page
  * and what it runs of its own: its prompts, Open Folder, Initialize
- * Repository, the recent list, and the clone it started (#501). The window
- * always has a Tab: a new tab where there would be none. */
+ * Repository, the recent list, the recent changes (#763), and the clone it
+ * started (#501). The window always has a Tab: a new tab where there would be
+ * none. */
 
 import childProcess from "node:child_process";
 import path from "node:path";
@@ -34,6 +35,7 @@ import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { createRepoInitCommand } from "@ging/core/extension/repoInitCommand";
 import {
   identifyRepository,
+  loadWorktreeActivity,
   loadWorktrees,
   storedWorktreeUnusable,
   worktreeUnusableIn
@@ -69,6 +71,7 @@ import {
 } from "@ging/webview/desktop/sideViews/protocol";
 import {
   isWelcomeRequest,
+  type RecentChangeEntry,
   type WelcomeContent,
   type WelcomeRequest,
   type WelcomeStateMessage
@@ -104,6 +107,7 @@ import {
 import { latestMacRelease, type ReleaseProbe } from "./macRelease";
 import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./page";
 import { keepPageInPlace } from "./pageGuard";
+import { createRecentChanges, openIfListed, type RecentChanges } from "./recentChanges";
 import {
   createRecentRepos,
   forgetUnlessHeld,
@@ -470,6 +474,8 @@ if (cliArgs !== null) {
   let keyboardTab: number | null = null;
   /** The recently opened list, in the order it was opened in (#394). */
   let recent: RecentRepos | null = null;
+  /** That list's worktrees, by when each last changed (#763). */
+  let recentChanges: RecentChanges | null = null;
   /** The menu's Open Folder and Open Recent (#394), once the window is there
    *  to ask in: a new tab's own are its (`WelcomeTab.opening`). */
   let menuOpening: RepoOpening | null = null;
@@ -642,12 +648,15 @@ if (cliArgs !== null) {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   };
 
-  /** What the Welcome page offers (#394): its entries and the recent list. */
+  /** What the Welcome page offers (#394): its entries, the recent list and
+   *  the recent changes (#763). */
   const welcomeContent = (): WelcomeContent | null => {
-    if (shared === null || recent === null) return null;
+    if (shared === null || recent === null || recentChanges === null) return null;
     const { l10n } = shared;
     return {
       recent: recent.list(),
+      changed: recentChanges.list(),
+      locale: shared.locale,
       strings: {
         // The menu's words: the same entries (#396).
         openFolder: l10n.t("desktop.menu.openFolder"),
@@ -656,7 +665,11 @@ if (cliArgs !== null) {
         recent: l10n.t("desktop.welcome.recent"),
         noRecent: l10n.t("desktop.welcome.noRecent"),
         missing: l10n.t("desktop.welcome.missing"),
-        forget: l10n.t("desktop.welcome.forget")
+        forget: l10n.t("desktop.welcome.forget"),
+        changed: l10n.t("desktop.welcome.changed"),
+        changedComputing: l10n.t("desktop.welcome.changedComputing"),
+        noChanged: l10n.t("desktop.welcome.noChanged"),
+        dirty: l10n.t("desktop.welcome.dirty")
       }
     };
   };
@@ -700,9 +713,10 @@ if (cliArgs !== null) {
     owner.webContents.send(CHANNELS.hostMessage, message);
   };
 
-  /** Show every new tab's Welcome page anew: the recent list changed. What it
-   *  says of each folder is what was last found (`RecentRepos.check`), never
-   *  looked at here. */
+  /** Show every new tab's Welcome page anew: the recent list changed, or the
+   *  recent changes were worked out. What it says of each folder is what was
+   *  last found (`RecentRepos.check`, `RecentChanges.check`), never looked at
+   *  here. */
   const refreshWelcomePages = () => {
     for (const tab of tabList()) if (isNewTab(tab)) tab.content.page.welcome.refresh();
   };
@@ -744,11 +758,14 @@ if (cliArgs !== null) {
     void tabsShowing.learn([]);
   };
 
-  /** Look at the recent list's folders again, while a new tab in front shows
-   *  it: what is found comes back through `refreshWelcomePages`. */
+  /** Look at the recent list's folders again, and at when their worktrees
+   *  last changed (#763), while a new tab in front shows them: what is found
+   *  comes back through `refreshWelcomePages`. */
   const checkRecentWhileShown = () => {
     const focused = focusedTab();
-    if (focused !== null && isNewTab(focused)) recent?.check();
+    if (focused === null || !isNewTab(focused)) return;
+    recent?.check();
+    recentChanges?.check();
   };
 
   /** New Tab (#502): the strip's + button, the menu's entry and its
@@ -936,6 +953,7 @@ if (cliArgs !== null) {
     // quitting waits for it (`clonesEnded`).
     tabWindow?.tabs.disposeAll();
     recent?.dispose();
+    recentChanges?.dispose();
   };
 
   const launch = parseLaunchArgs(thisLaunch, runtime);
@@ -1527,6 +1545,8 @@ if (cliArgs !== null) {
       let listening = false;
       /** Why it shows no repository: a launch named a path that is none. */
       let notice: Notice | null = null;
+      /** The recent changes it was sent last: all it may open (#763). */
+      let sentChanges: RecentChangeEntry[] | null = null;
       const prompts = createDesktopPrompts({
         dialogs: dialogsFor(owner),
         l10n: host.l10n,
@@ -1553,6 +1573,7 @@ if (cliArgs !== null) {
           welcome,
           clone: cloning.panel()
         };
+        sentChanges = welcome.changed;
         send(message);
       };
       const cloning = createRepoCloning({
@@ -1604,6 +1625,9 @@ if (cliArgs !== null) {
             break;
           case "forgetRecent":
             forgetRecent(message.path);
+            break;
+          case "openChangedWorktree":
+            openIfListed(sentChanges, message.path, openHere, logger);
             break;
         }
       };
@@ -1746,11 +1770,19 @@ if (cliArgs !== null) {
       identify: (folder) =>
         recentIdentity(folder, desktopGitPath(), (repo) => tabWindow?.resolve(repo) ?? repo),
       // A folder found otherwise than the list said, or the list otherwise
-      // ordered: every new tab's Welcome page and Open Recent's menu say so.
+      // ordered: every new tab's Welcome page and Open Recent's menu say so,
+      // and the one in front looks at the worktrees there are now (#763).
       onChange: () => {
         refreshWelcomePages();
         syncMenu();
+        checkRecentWhileShown();
       }
+    });
+    recentChanges = createRecentChanges({
+      recent,
+      identify: (folder) => identifyRepository(folder, desktopGitPath()),
+      activity: (worktree) => loadWorktreeActivity(worktree, desktopGitPath()),
+      onChange: refreshWelcomePages
     });
     // The menu's Open Folder and Open Recent: what they open takes the place
     // of an empty new tab in front (#501) — the one in front when the command

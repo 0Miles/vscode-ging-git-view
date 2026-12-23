@@ -1,0 +1,161 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import { describe, expect, it, onTestFinished } from "vitest";
+
+import { worktreeActivity } from "@ging/core/backend/queries/worktreeActivity";
+
+import { git, makeRepo, makeTempDir, rmrf } from "@ging/core/tests/helpers";
+
+// When a worktree last changed (#763), read from real repositories: their
+// commits dated by hand, their files' mtimes set with `utimes`.
+
+const COMMITTED = Date.UTC(2026, 0, 10, 12, 0, 0);
+const BEFORE = Date.UTC(2026, 0, 5, 8, 0, 0);
+const AFTER = Date.UTC(2026, 0, 20, 9, 30, 0);
+const LATER = Date.UTC(2026, 0, 25, 9, 30, 0);
+
+/** A repository whose one commit, holding `f`, was made at `COMMITTED`. */
+function datedRepo(): string {
+  const repo = makeRepo();
+  onTestFinished(() => rmrf(repo));
+  amendDated(repo, COMMITTED);
+  return repo;
+}
+
+/** Date `repo`'s HEAD commit: committed at `at`, authored long before. */
+function amendDated(repo: string, at: number) {
+  const env = "GIT_COMMITTER_DATE";
+  const had = process.env[env];
+  process.env[env] = `${at / 1000} +0000`;
+  try {
+    git(["commit", "--amend", "--no-edit", "--date=2020-01-01T00:00:00Z"], repo);
+  } finally {
+    if (had === undefined) delete process.env[env];
+    else process.env[env] = had;
+  }
+}
+
+/** Write `file` in `repo`, last modified at `at`. */
+function write(repo: string, file: string, at: number, content = "changed") {
+  const full = path.join(repo, file);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content);
+  fs.utimesSync(full, at / 1000, at / 1000);
+}
+
+const activity = (repo: string) => worktreeActivity({ gitPath: "git", repoPath: repo });
+
+describe("worktreeActivity (real git)", () => {
+  it("is the HEAD commit's committer date in a clean worktree, whenever its files were written", async () => {
+    const repo = datedRepo();
+    write(repo, "f", AFTER, "x");
+
+    expect(await activity(repo)).toEqual({ changedAt: COMMITTED, dirty: false });
+  });
+
+  it("is a changed file's mtime when that is later than the commit", async () => {
+    const repo = datedRepo();
+    write(repo, "f", AFTER);
+
+    expect(await activity(repo)).toEqual({ changedAt: AFTER, dirty: true });
+  });
+
+  it("stays the commit's date when every changed file is older, and is dirty all the same", async () => {
+    const repo = datedRepo();
+    write(repo, "f", BEFORE);
+
+    expect(await activity(repo)).toEqual({ changedAt: COMMITTED, dirty: true });
+  });
+
+  it("takes the latest of the changed files, staged, untracked in a folder of its own, or oddly named", async () => {
+    const repo = datedRepo();
+    write(repo, "staged", BEFORE);
+    git(["add", "staged"], repo);
+    write(repo, "f", BEFORE);
+    write(repo, "new folder/deep/é 檔案.txt", LATER);
+    // The folder's own time says nothing of the file in it.
+    fs.utimesSync(path.join(repo, "new folder"), BEFORE / 1000, BEFORE / 1000);
+
+    expect(await activity(repo)).toEqual({ changedAt: LATER, dirty: true });
+  });
+
+  it("sees untracked files whatever status.showUntrackedFiles says", async () => {
+    const repo = datedRepo();
+    git(["config", "status.showUntrackedFiles", "no"], repo);
+    write(repo, "untracked", AFTER);
+
+    expect(await activity(repo)).toEqual({ changedAt: AFTER, dirty: true });
+  });
+
+  it("passes over a deleted file, which has no mtime, for the others", async () => {
+    const repo = datedRepo();
+    fs.rmSync(path.join(repo, "f"));
+    expect(await activity(repo)).toEqual({ changedAt: COMMITTED, dirty: true });
+
+    write(repo, "untracked", AFTER);
+    expect(await activity(repo)).toEqual({ changedAt: AFTER, dirty: true });
+  });
+
+  it("reads the renamed file, not the name it had", async () => {
+    const repo = datedRepo();
+    git(["mv", "f", "g"], repo);
+    fs.utimesSync(path.join(repo, "g"), AFTER / 1000, AFTER / 1000);
+
+    expect(await activity(repo)).toEqual({ changedAt: AFTER, dirty: true });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "reads a symbolic link's own mtime, not what it points to",
+    async () => {
+      const repo = datedRepo();
+      const target = path.join(makeTempDir("ging-target-"), "t");
+      onTestFinished(() => rmrf(path.dirname(target)));
+      fs.writeFileSync(target, "t");
+      fs.utimesSync(target, LATER / 1000, LATER / 1000);
+      fs.symlinkSync(target, path.join(repo, "link"));
+      fs.lutimesSync(path.join(repo, "link"), AFTER / 1000, AFTER / 1000);
+
+      expect(await activity(repo)).toEqual({ changedAt: AFTER, dirty: true });
+    }
+  );
+
+  it("goes by the changed files alone in a repository with no commit yet, and by nothing with none", async () => {
+    const repo = makeTempDir("ging-unborn-");
+    onTestFinished(() => rmrf(repo));
+    git(["init", "--template=", "-b", "main"], repo);
+    expect(await activity(repo)).toEqual({ changedAt: null, dirty: false });
+
+    write(repo, "first", BEFORE);
+    expect(await activity(repo)).toEqual({ changedAt: BEFORE, dirty: true });
+  });
+
+  it("reads a linked worktree's own HEAD and files, not its main worktree's", async () => {
+    const repo = datedRepo();
+    const linked = `${repo}-linked`;
+    onTestFinished(() => rmrf(linked));
+    git(["worktree", "add", linked, "-b", "linked"], repo);
+    write(repo, "f", LATER);
+
+    expect(await activity(linked)).toEqual({ changedAt: COMMITTED, dirty: false });
+    write(linked, "f", AFTER);
+    expect(await activity(linked)).toEqual({ changedAt: AFTER, dirty: true });
+  });
+
+  it("looks at no more than its limit of files, the tracked ones first", async () => {
+    const repo = datedRepo();
+    write(repo, "f", AFTER);
+    write(repo, "a-untracked", LATER);
+
+    const run = { gitPath: "git", repoPath: repo };
+    expect(await worktreeActivity(run, 1)).toEqual({ changedAt: AFTER, dirty: true });
+    expect(await worktreeActivity(run, 2)).toEqual({ changedAt: LATER, dirty: true });
+  });
+
+  it("knows nothing of a folder git cannot read", async () => {
+    const folder = makeTempDir("ging-plain-");
+    onTestFinished(() => rmrf(folder));
+    expect(await activity(folder)).toEqual({ changedAt: null, dirty: false });
+    expect(await activity(path.join(folder, "gone"))).toEqual({ changedAt: null, dirty: false });
+  });
+});
