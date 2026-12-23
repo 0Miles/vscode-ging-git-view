@@ -321,7 +321,7 @@ test("the repositories in a scan directory are among the recent changes, not in 
   mkdirSync(path.join(code, "group"), { recursive: true });
   mkdirSync(gone);
   const cloneTo = (...to: string[]) => {
-    const folder = path.join(code, ...to);
+    const folder = path.resolve(code, ...to);
     execFileSync("git", ["clone", "--quiet", origin.path, folder], { env });
     return spelled(folder);
   };
@@ -353,10 +353,15 @@ test("the repositories in a scan directory are among the recent changes, not in 
   expect(await recentList(welcome)).toEqual([]);
   expect(await openRecentIds()).toEqual([]);
 
-  // Another, gone since: marked, the first one's still listed.
+  // Another, gone since: marked, what it held with it, the first one's still
+  // listed. Gone only once what it held is listed: its own row is there
+  // before it is scanned, and a git still running in it holds the folder on
+  // Windows.
+  const inGone = cloneTo(gone, "e");
   await answerFolderDialog(electronApp, gone);
   await add.click();
   await expect(welcome.locator(".scanDirectory")).toHaveCount(2);
+  await expect.poll(listed).toEqual([a, b, c, inGone].toSorted());
   rmSync(gone, { recursive: true });
   const rescan = welcome.getByRole("button", { name: "Rescan" });
   // Cloned since: there once asked for.

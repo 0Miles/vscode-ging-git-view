@@ -83,9 +83,12 @@ export async function isReadableDirectory(directory: string): Promise<boolean> {
 }
 
 /** `search` as the main process answers it: every repository, those known
- *  already too — which one the recent changes list it by is theirs to say. */
+ *  already too — which one the recent changes list it by is theirs to say —
+ *  but not one whose working tree `directory` is only a folder of: with
+ *  dotfiles in a repository at the home folder, `~/code` is still the
+ *  repositories in it. */
 export function searchScanDirectory(directory: string, gitPath: string): Promise<string[]> {
-  return searchDirectoryForRepos(directory, SCAN_DEPTH, gitPath, []);
+  return searchDirectoryForRepos(directory, SCAN_DEPTH, gitPath, [], { onlyBelow: true });
 }
 
 /** `directory` in the one spelling it is listed in: git's separators, and

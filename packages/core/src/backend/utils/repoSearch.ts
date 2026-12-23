@@ -47,14 +47,19 @@ async function submoduleRepos(repo: string): Promise<string[]> {
  * entry are asked about, a spawn apiece. That misses folders that reach into a
  * working tree without one: a junction or symlink to a repository's subfolder,
  * or a `core.worktree` pointing into the walked tree.
+ *
+ * With `onlyBelow`, the start is asked about as the folders below it are: one
+ * without a `.git` entry is walked though it lies inside a working tree, whose
+ * repository is not among those found (#765).
  */
 export function searchDirectoryForRepos(
   directory: string,
   maxDepth: number,
   gitPath: string,
-  knownRepoPaths: string[]
+  knownRepoPaths: string[],
+  { onlyBelow = false }: { onlyBelow?: boolean } = {}
 ): Promise<string[]> {
-  return search(directory, maxDepth, gitPath, knownRepoPaths, true);
+  return search(directory, maxDepth, gitPath, knownRepoPaths, !onlyBelow);
 }
 
 async function search(
@@ -62,7 +67,7 @@ async function search(
   maxDepth: number,
   gitPath: string,
   knownRepoPaths: string[],
-  isStart: boolean
+  askGit: boolean
 ): Promise<string[]> {
   if (knownRepoPaths.some((r) => directory === r || directory.startsWith(r + "/"))) {
     return [];
@@ -71,7 +76,7 @@ async function search(
   // A `.git` entry git does not take for a repository (an empty folder, say)
   // is not one, and the walk goes on below it.
   const isRepo =
-    (isStart || (await hasGitEntry(directory))) && (await isGitRepository(directory, gitPath));
+    (askGit || (await hasGitEntry(directory))) && (await isGitRepository(directory, gitPath));
   if (isRepo) {
     // Also surface any git submodules declared in the repo's .gitmodules.
     return [directory, ...(await submoduleRepos(directory))];

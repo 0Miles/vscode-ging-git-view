@@ -632,6 +632,32 @@ describe("createRecentChanges", () => {
     expect(rows?.map((entry) => entry.repo)).toEqual([main, main]);
   });
 
+  it("runs no program a scanned repository's own config names for watching its files, and lists it all the same (#765, real git)", async () => {
+    const dir = toRepoPath(makeTempDir("ging-untrusted-"));
+    const repo = toRepoPath(makeRepo());
+    onTestFinished(() => [dir, repo].forEach(rmrf));
+    // As a folder unpacked from an archive brings its `.git/config` along.
+    const [script, marker] = [`${dir}/monitor.sh`, `${dir}/ran`];
+    fs.writeFileSync(script, `#!/bin/sh\necho ran > '${marker}'\n`);
+    fs.chmodSync(script, 0o755);
+    git(["config", "core.fsmonitor", script], repo);
+    fs.writeFileSync(path.join(repo, "f"), "changed");
+    const { checked } = setUpScanned(
+      [],
+      [repo],
+      {},
+      {},
+      {
+        identify: (folder) => identifyRepository(folder, "git"),
+        activity: (folder) => loadWorktreeActivity(folder, "git"),
+        isUsable: undefined
+      }
+    );
+
+    expect((await checked())?.map(({ path: at, dirty }) => [at, dirty])).toEqual([[repo, true]]);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
   it("tells nothing once disposed of", async () => {
     let answer!: (activity: WorktreeActivity) => void;
     const activity = vi.fn<Deps["activity"]>(
