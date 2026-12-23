@@ -203,7 +203,8 @@ export function startWorktreeCleanupDialog(
         const rows = ticked().map(({ path, candidate }) => ({
           path,
           force: candidate.changes === "dirty",
-          loseAutostash: candidate.inProgress?.autostash === true
+          loseAutostash: candidate.inProgress?.autostash === true,
+          loseSubmodules: candidate.submodules
         }));
         if (rows.length === 0) return;
         // Once: the host's next word is the batch's.

@@ -16,13 +16,17 @@ import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup
 import type { WorktreeCleanupCandidate } from "@ging/shared/types";
 
 import {
+  addNestedSubmodule,
+  addSubmodule,
   git,
+  initSubmodules,
   makeMergeAutostash,
   makeRepo,
   makeTempDir,
   out,
   rebaseWithTodo,
-  rmrf
+  rmrf,
+  startUnborn
 } from "@ging/core/tests/helpers";
 
 // #757: the worktree cleanup payload, read from real repositories.
@@ -231,7 +235,8 @@ describe("nothingToClean", () => {
     head: "a".repeat(40),
     facts: { merged: false, redundant: false, inactive: true },
     changes: "clean",
-    inProgress: null
+    inProgress: null,
+    submodules: false
   };
 
   it("is false while a deep check could still add a candidate", () => {
@@ -528,6 +533,122 @@ describe("a worktree with an operation in progress (#779)", () => {
     expect(payload.candidates.map((c) => [c.facts.merged, c.changes])).toEqual([[true, "clean"]]);
     expect(said(payload.candidates)).toEqual({
       linked: [{ operation: "merge", autostash: true }, false]
+    });
+  });
+});
+
+describe("a worktree with submodules (#783)", () => {
+  let repo: string;
+  let trees: string;
+  let library: string;
+  const at = (name: string) => path.join(trees, name);
+
+  beforeAll(() => {
+    repo = makeRepo();
+    trees = makeTempDir("ngg-wtc-");
+    library = addSubmodule(repo);
+    // What git would leave out of a worktree's changes: all that is in the
+    // submodule, and the untracked files in it by its own config.
+    git(["config", "submodule.sub.ignore", "all"], repo);
+    for (const name of ["plain", "clean", "changed", "untracked"]) {
+      git(["worktree", "add", "-q", "-b", name, at(name), "main"], repo);
+      if (name !== "plain") initSubmodules(at(name));
+    }
+    fs.writeFileSync(path.join(at("changed"), "sub", "f"), "changed");
+    git(["config", "status.showUntrackedFiles", "no"], path.join(at("untracked"), "sub"));
+    fs.writeFileSync(path.join(at("untracked"), "sub", "new"), "x");
+  });
+
+  afterAll(() => {
+    rmrf(repo);
+    rmrf(trees);
+    rmrf(library);
+  });
+
+  it("is told, and not ticked, once they are initialised, though merged and clean", async () => {
+    const { payload } = await cleanupFor().build(repo);
+    expect(
+      byName(payload.candidates, (c) => [c.facts.merged, c.submodules, isWorktreePreChecked(c)])
+    ).toEqual({
+      plain: [true, false, true],
+      clean: [true, true, false],
+      changed: [true, true, false],
+      untracked: [true, true, false]
+    });
+  });
+
+  it("has the changes in them counted, though the submodule is set to `ignore = all`", async () => {
+    const { payload } = await cleanupFor().build(repo);
+    expect(byName(payload.candidates, (c) => c.changes)).toEqual({
+      plain: "clean",
+      clean: "clean",
+      changed: "dirty",
+      untracked: "dirty"
+    });
+  });
+
+  it("is clean with its submodule on a branch with no commit yet and no file", async () => {
+    const main = makeRepo();
+    const folders = [main, makeTempDir("ngg-wtc-"), addSubmodule(main)];
+    onTestFinished(() => folders.forEach(rmrf));
+    const worktree = path.join(folders[1], "unborn");
+    git(["worktree", "add", "-q", "-b", "unborn", worktree, "main"], main);
+    initSubmodules(worktree);
+    startUnborn(path.join(worktree, "sub"));
+
+    const { payload } = await cleanupFor().build(main);
+
+    expect(byName(payload.candidates, (c) => c.changes)).toEqual({ unborn: "clean" });
+  });
+
+  it("is clean with only links to folders in its submodule, not with a file, or staged content a link stands in for (#784)", async () => {
+    const main = makeRepo();
+    const outside = makeTempDir("ngg-wtc-outside-");
+    const folders = [main, outside, makeTempDir("ngg-wtc-"), addSubmodule(main)];
+    onTestFinished(() => folders.forEach(rmrf));
+    // Not empty: on Windows git goes into a junction, and lists no empty folder.
+    fs.writeFileSync(path.join(outside, "keep.txt"), "x");
+    const inSubmodule = (name: string, file: string) => path.join(folders[2], name, "sub", file);
+    const linkAt = (link: string) =>
+      fs.symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+    for (const name of ["link", "link-and-file", "over-staged"]) {
+      const worktree = path.join(folders[2], name);
+      git(["worktree", "add", "-q", "-b", name, worktree, "main"], main);
+      initSubmodules(worktree);
+    }
+    linkAt(inSubmodule("link", "shared"));
+    linkAt(inSubmodule("link-and-file", "shared"));
+    fs.writeFileSync(inSubmodule("link-and-file", "new"), "x");
+    fs.writeFileSync(inSubmodule("over-staged", "f"), "staged only");
+    git(["add", "f"], inSubmodule("over-staged", ""));
+    fs.rmSync(inSubmodule("over-staged", "f"));
+    linkAt(inSubmodule("over-staged", "f"));
+
+    const { payload } = await cleanupFor().build(main);
+
+    expect(byName(payload.candidates, (c) => [c.changes, isWorktreePreChecked(c)])).toEqual({
+      link: ["clean", false],
+      "link-and-file": ["dirty", false],
+      "over-staged": ["dirty", false]
+    });
+  });
+
+  it("has the changes counted in a submodule of a submodule, set to `ignore = all` there", async () => {
+    const main = makeRepo();
+    const folders = [main, makeTempDir("ngg-wtc-"), ...addNestedSubmodule(main)];
+    onTestFinished(() => folders.forEach(rmrf));
+    for (const name of ["clean", "changed"]) {
+      const worktree = path.join(folders[1], name);
+      git(["worktree", "add", "-q", "-b", name, worktree, "main"], main);
+      initSubmodules(worktree);
+    }
+    fs.writeFileSync(path.join(folders[1], "changed", "sub", "nested", "f"), "changed");
+
+    const { payload } = await cleanupFor().build(main);
+
+    expect(byName(payload.candidates, (c) => c.changes)).toEqual({
+      clean: "clean",
+      changed: "dirty"
     });
   });
 });

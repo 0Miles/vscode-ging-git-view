@@ -131,10 +131,11 @@ export type WorktreeCleanupRequest =
   | { command: "sideViewWorktreeCleanupStopScan" }
   /** Remove the worktrees at these paths, each listed last: the dialog is the
    *  one confirmation (ADR-0017). `force` when its row said its uncommitted
-   *  changes are lost, `loseAutostash` when it said those set aside are. */
+   *  changes are lost, `loseAutostash` when it said those set aside are,
+   *  `loseSubmodules` when it said its submodules are deleted. */
   | {
       command: "sideViewWorktreeCleanupRun";
-      rows: { path: string; force: boolean; loseAutostash: boolean }[];
+      rows: { path: string; force: boolean; loseAutostash: boolean; loseSubmodules: boolean }[];
       deleteBranches: boolean;
     }
   /** Stop the batch after the worktree being removed. */
@@ -174,7 +175,8 @@ export function isWorktreeCleanupRequest(data: unknown): data is WorktreeCleanup
             isRecord(row) &&
             typeof row.path === "string" &&
             typeof row.force === "boolean" &&
-            typeof row.loseAutostash === "boolean"
+            typeof row.loseAutostash === "boolean" &&
+            typeof row.loseSubmodules === "boolean"
         )
       );
     case "sideViewWorktreeCleanupReveal":

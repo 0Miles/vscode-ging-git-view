@@ -52,7 +52,8 @@ const row = (n: number, extra: Record<string, unknown> = {}) => ({
     head: "0123456789abcdef0123456789abcdef01234567",
     facts: { merged: true, redundant: false, inactive: false },
     changes: "clean",
-    inProgress: null
+    inProgress: null,
+    submodules: false
   },
   facts: ["Merged"],
   marks: [],

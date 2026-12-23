@@ -49,6 +49,7 @@ function candidate(
     facts: { merged: false, redundant: false, inactive: false, ...facts },
     changes: "clean",
     inProgress: null,
+    submodules: false,
     ...extra
   };
 }
@@ -171,7 +172,12 @@ function setUp(
     run: (names: string[], deleteBranches = false, force = false) =>
       tab.receive({
         command: "sideViewWorktreeCleanupRun",
-        rows: names.map((name) => ({ path: wt(name), force, loseAutostash: false })),
+        rows: names.map((name) => ({
+          path: wt(name),
+          force,
+          loseAutostash: false,
+          loseSubmodules: false
+        })),
         deleteBranches
       })
   };
@@ -258,6 +264,18 @@ describe("opening the worktree cleanup dialog", () => {
         loss: "desktop.worktreeCleanup.dirtyLoss",
         refused: null
       }
+    ]);
+  });
+
+  it("says a worktree's submodules are deleted with it, besides its changes (#783)", async () => {
+    const { open, views } = setUp([
+      candidate("clean", { merged: true }, { submodules: true }),
+      candidate("dirty", { merged: true }, { submodules: true, changes: "dirty" })
+    ]);
+    await open();
+    expect(choosingRows(views.at(-1)).map(({ loss }) => loss)).toEqual([
+      "desktop.worktreeCleanup.submodulesLoss",
+      "desktop.worktreeCleanup.submodulesLoss\ndesktop.worktreeCleanup.dirtyLoss"
     ]);
   });
 
@@ -404,16 +422,28 @@ describe("removing the worktrees ticked", () => {
     const ran = tab.receive({
       command: "sideViewWorktreeCleanupRun",
       rows: [
-        { path: wt("c"), force: true, loseAutostash: true },
-        { path: wt("b"), force: false, loseAutostash: false },
-        { path: "/etc", force: true, loseAutostash: false },
-        { path: wt("a"), force: false, loseAutostash: false }
+        { path: wt("c"), force: true, loseAutostash: true, loseSubmodules: false },
+        { path: wt("b"), force: false, loseAutostash: false, loseSubmodules: false },
+        { path: "/etc", force: true, loseAutostash: false, loseSubmodules: false },
+        { path: wt("a"), force: false, loseAutostash: false, loseSubmodules: false }
       ],
       deleteBranches: false
     });
     expect(batches[0].rows).toEqual([
-      { worktree: wt("a"), force: false, loseAutostash: false, shown: { branch: "a", head: HEAD } },
-      { worktree: wt("c"), force: true, loseAutostash: true, shown: { branch: null, head: HEAD } }
+      {
+        worktree: wt("a"),
+        force: false,
+        loseAutostash: false,
+        loseSubmodules: false,
+        shown: { branch: "a", head: HEAD }
+      },
+      {
+        worktree: wt("c"),
+        force: true,
+        loseAutostash: true,
+        loseSubmodules: false,
+        shown: { branch: null, head: HEAD }
+      }
     ]);
     await batches[0].list();
     expect(listedAt).toEqual([MAIN]);
@@ -421,22 +451,24 @@ describe("removing the worktrees ticked", () => {
     await ran;
   });
 
-  it("hands over each row's consent to force, and to lose its autostash, by itself (#779)", async () => {
+  it("hands over each row's consent to force, to lose its autostash and its submodules, by itself (#779, #783)", async () => {
     const { tab, open, batches } = setUp(three());
     await open();
     const ran = tab.receive({
       command: "sideViewWorktreeCleanupRun",
       rows: [
-        { path: wt("a"), force: true, loseAutostash: false },
-        { path: wt("b"), force: false, loseAutostash: true }
+        { path: wt("a"), force: true, loseAutostash: false, loseSubmodules: false },
+        { path: wt("b"), force: false, loseAutostash: true, loseSubmodules: false },
+        { path: wt("c"), force: false, loseAutostash: false, loseSubmodules: true }
       ],
       deleteBranches: false
     });
     expect(batches[0].rows).toMatchObject([
-      { worktree: wt("a"), force: true, loseAutostash: false },
-      { worktree: wt("b"), force: false, loseAutostash: true }
+      { worktree: wt("a"), force: true, loseAutostash: false, loseSubmodules: false },
+      { worktree: wt("b"), force: false, loseAutostash: true, loseSubmodules: false },
+      { worktree: wt("c"), force: false, loseAutostash: false, loseSubmodules: true }
     ]);
-    batches[0].end([{ kind: "removed" }, { kind: "removed" }]);
+    batches[0].end([{ kind: "removed" }, { kind: "removed" }, { kind: "removed" }]);
     await ran;
   });
 

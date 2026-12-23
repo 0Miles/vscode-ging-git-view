@@ -130,7 +130,7 @@ _Avoid_: dimmed branch, hidden branch
 _Avoid_: deletable branch, disposable branch, stale branch, 可刪除分支, 遺留分支
 
 **Worktree cleanup candidate**:
-被提議移除的 linked **Worktree** —— 它 checkout 的分支(detached 時就是它的 HEAD)merged、redundant、inactive 三個事實至少中一個,且不在豁免名單上([#756](https://github.com/0Miles/vscode-ging-git-view/issues/756))。它與 **Cleanup candidate** 的差別:作用單位是 worktree,不是分支;豁免名單多了主 worktree、locked 的、prunable 的(交給 Prune),其餘是 checkout default branch(或其同名本地分支)的、分支符合「總是顯示」樣式的;分支清理豁免的「被別的 worktree checkout」在這裡不適用 —— 佔著那條分支的正是這個 worktree 自己。它同樣只是**提議**,不宣稱移除安全:三個事實的強度一如分支,而且每一列另外標出 worktree 有沒有未提交的變更(讀不到就是「無法判斷」,不當成乾淨;指向資料夾的連結不算變更,移除只拆掉連結本身)。rebase 或 bisect 進行中的 worktree 被 git 列為 detached,事實照樣量它的 HEAD,豁免則看被拿走 HEAD 的那條分支;有操作進行中的列會標示出來。預設勾選的只有 merged 或 redundant、乾淨、而且沒有操作進行中的。
+被提議移除的 linked **Worktree** —— 它 checkout 的分支(detached 時就是它的 HEAD)merged、redundant、inactive 三個事實至少中一個,且不在豁免名單上([#756](https://github.com/0Miles/vscode-ging-git-view/issues/756))。它與 **Cleanup candidate** 的差別:作用單位是 worktree,不是分支;豁免名單多了主 worktree、locked 的、prunable 的(交給 Prune),其餘是 checkout default branch(或其同名本地分支)的、分支符合「總是顯示」樣式的;分支清理豁免的「被別的 worktree checkout」在這裡不適用 —— 佔著那條分支的正是這個 worktree 自己。它同樣只是**提議**,不宣稱移除安全:三個事實的強度一如分支,而且每一列另外標出 worktree 有沒有未提交的變更(讀不到就是「無法判斷」,不當成乾淨;指向資料夾的連結不算變更,移除只拆掉連結本身)。rebase 或 bisect 進行中的 worktree 被 git 列為 detached,事實照樣量它的 HEAD,豁免則看被拿走 HEAD 的那條分支;有操作進行中的列會標示出來，有已初始化 submodule 的列會說明 submodule 會一起刪除。預設勾選的只有 merged 或 redundant、乾淨、沒有操作進行中、也沒有已初始化 submodule 的。
 _Avoid_: stale worktree, removable worktree, 可刪除的 worktree, 遺留 worktree
 
 **Branch filter**:

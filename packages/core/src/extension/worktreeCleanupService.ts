@@ -2,8 +2,9 @@
  * Assembles the worktree cleanup dialog's payload (#757): the candidate rules
  * of `worktreeCleanup.ts` applied to the shared branch facts and the
  * repository's worktrees, plus what the rules cannot know by themselves — the
- * detached HEADs' ancestry and dates, each listed worktree's changes and the
- * operation in progress there, and how current the basis is.
+ * detached HEADs' ancestry and dates, each listed worktree's changes, the
+ * operation in progress there and whether it has submodules, and how current
+ * the basis is.
  *
  * The counterpart of `branchCleanupService.ts`, and built in the host for the
  * same reason (ADR-0017): the caller can learn there is nothing to clean
@@ -16,11 +17,13 @@ import type { SimpleGit } from "simple-git";
 
 import { basisDate } from "@ging/core/backend/queries/branchRedundancy";
 import { scanBranchRedundancy } from "@ging/core/backend/queries/scanBranchRedundancy";
+import { changesIn, stagedOnly } from "@ging/core/backend/queries/worktreeChanges";
 import {
   detachedFromIn,
   inProgressIn,
   linkedGitDirs
 } from "@ging/core/backend/queries/worktreeInProgress";
+import { submodulesIn } from "@ging/core/backend/queries/worktreeSubmodules";
 import type { DateType, WorktreeEntry } from "@ging/shared/backend/types";
 import type { WorktreeChanges, WorktreeCleanupPayload } from "@ging/shared/types";
 
@@ -32,7 +35,7 @@ import {
   type WorktreeCleanupCandidates,
   type WorktreeCleanupInput
 } from "./worktreeCleanup";
-import { changedEntries, onlyLinksToFolders } from "./worktreeRemoval";
+import { onlyLinksToFolders } from "./worktreeRemoval";
 
 export type WorktreeCleanupDeps = {
   branchFacts: BranchFacts;
@@ -123,33 +126,16 @@ async function readDetachedFrom(
   return from;
 }
 
-/** The worktree's changes as `git status --porcelain` lists them, untracked
- *  files included whatever `status.showUntrackedFiles` says: a forced removal
- *  loses those as well. Links to folders are none: a removal takes them out
- *  and leaves what they point to (#784) — unless the index holds something
- *  else there, staged before the link came, which goes with the worktree. A
- *  failed read is `unknown`, never clean, and so is a link whose target does
- *  not answer.
- *
- *  `--branch` puts a `## <branch>` header first in every successful read, so
- *  a read that printed nothing failed: simple-git reports a git that exits
- *  non-zero, or is killed, without a word on stderr as a success with empty
- *  output, and empty output is what a clean worktree gives without it. */
+/** Whether the worktree has changes a forced removal loses, those in its
+ *  submodules included. Links to folders are none, in a submodule or not: a
+ *  removal takes them out and leaves what they point to (#784) — unless the
+ *  index holds something else there, staged before the link came, which goes
+ *  with the worktree. A failed read is `unknown`, never clean, and so is a
+ *  link whose target does not answer. */
 async function readChanges(git: SimpleGit, worktree: string): Promise<WorktreeChanges> {
-  const status = await tryRaw(git, [
-    "-C",
-    worktree,
-    "status",
-    "--porcelain",
-    "-z",
-    "--branch",
-    "--untracked-files=normal"
-  ]);
-  if (status === null || !status.startsWith("## ")) return "unknown";
-  const changed = changedEntries(status.slice(status.indexOf("\0") + 1));
-  // Both letters set: what is staged is neither what is committed nor what is
-  // on disk.
-  if (changed.some((entry) => /^[^ ?][^ ]$/.test(entry.status))) return "dirty";
+  const changed = await changesIn(git, worktree);
+  if (changed === null) return "unknown";
+  if (changed.some(stagedOnly)) return "dirty";
   const onlyLinks = await onlyLinksToFolders(
     worktree,
     changed.flatMap((entry) => entry.paths)
@@ -206,8 +192,8 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
     });
   }
 
-  /** The payload of `resolved`, each listed worktree's changes, and what it
-   *  has in progress, read now. */
+  /** The payload of `resolved`, each listed worktree's changes, what it has in
+   *  progress and whether it has submodules, read now. */
   async function finish(
     repo: string,
     gitDirOf: GitDirOf,
@@ -221,8 +207,12 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
             readChanges(git, row.path),
             gitDirOf(row.path)
           ]);
-          const inProgress = gitDir === null ? null : await inProgressIn(git, gitDir);
-          return { ...row, changes, inProgress };
+          if (gitDir === null) return { ...row, changes, inProgress: null, submodules: false };
+          const [inProgress, submodules] = await Promise.all([
+            inProgressIn(git, gitDir),
+            submodulesIn(git, gitDir, row.path)
+          ]);
+          return { ...row, changes, inProgress, submodules: submodules !== null };
         })
       ),
       resolved.defaultBranch === null ? 0 : basisDate(git, resolved.defaultBranch, deps.dateType())
