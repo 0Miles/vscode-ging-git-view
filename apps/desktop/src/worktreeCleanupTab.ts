@@ -195,11 +195,12 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
   };
 
   /** What removing the worktree loses, a line each: the operation in progress,
-   *  the changes it set aside, the changes in the worktree. */
-  const lossOf = ({ changes, inProgress }: WorktreeCleanupCandidate): string | null => {
+   *  the changes it set aside, its submodules, the changes in the worktree. */
+  const lossOf = ({ changes, inProgress, submodules }: WorktreeCleanupCandidate): string | null => {
     const lines = [
       ...(inProgress === null ? [] : [l10n.t("desktop.worktreeCleanup.abandonLoss")]),
       ...(inProgress?.autostash ? [l10n.t("desktop.worktreeCleanup.autostashLoss")] : []),
+      ...(submodules ? [l10n.t("desktop.worktreeCleanup.submodulesLoss")] : []),
       ...(changes === "dirty" ? [l10n.t("desktop.worktreeCleanup.dirtyLoss")] : [])
     ];
     return lines.length === 0 ? null : lines.join("\n");
@@ -402,10 +403,11 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
     let notice: string | null = null;
     try {
       const outcomes = await deps.removeMany(
-        ticked.map(({ row, asked: { force, loseAutostash } }) => ({
+        ticked.map(({ row, asked: { force, loseAutostash, loseSubmodules } }) => ({
           worktree: row.path,
           force,
           loseAutostash,
+          loseSubmodules,
           // As the facts were measured, not as `listed`: that is read after
           // the deep check, which a commit may be made during (#780).
           shown: { branch: row.candidate.branch, head: row.candidate.head }

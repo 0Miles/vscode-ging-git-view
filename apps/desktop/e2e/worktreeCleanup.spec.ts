@@ -13,6 +13,7 @@ import path from "node:path";
 
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 
+import { cleanupSteps, recordCleanupSteps } from "./cleanupSteps";
 import { datedGit, type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
 import { answerMessageBoxes, messageBoxes } from "./mainProcess";
@@ -134,8 +135,25 @@ test("Clean Up ticks the merged worktrees, finds the squash merged one by itself
 
   await tick(page, dirty).check();
   await page.locator("#worktreeCleanupDeleteBranches").check();
+  await page.evaluate(recordCleanupSteps);
   await dialog(page).locator('[data-action="remove"]').click();
 
+  // Each step waited for by itself: the batch is many git runs in turn, and one
+  // wait for its end would not say which of them it stopped at (#804).
+  for (const step of [
+    "cleanup dialog: running",
+    `${merged}: removed`,
+    `${dirty}: removed`,
+    `${squashed}: removed`,
+    // The batch is over, and the branches are the graph's to delete.
+    "cleanup dialog: closed",
+    "force offer"
+  ]) {
+    // eslint-disable-next-line no-await-in-loop -- in turn: the first that does not come is named
+    await expect
+      .poll(() => page.evaluate(cleanupSteps), `the batch did not get to "${step}"`)
+      .toContainEqual(expect.objectContaining({ step }));
+  }
   // No second question but the graph's own force round, for the branch git
   // cannot see merged.
   await expect(page.locator("#batchRetryOffer")).toContainText("squashed");
@@ -243,6 +261,34 @@ test("a worktree paused in a rebase is not ticked, says what goes with it, and i
   await expect(dialog(page)).toHaveAttribute("data-phase", "done");
   await expect(result(page, rebasing)).toHaveAttribute("data-outcome", "removed");
   expect(existsSync(rebasing)).toBe(false);
+  await closeWithoutErrors();
+});
+
+test("a worktree with a submodule initialised is not ticked, says the submodule goes too, and is removed once ticked", async () => {
+  const library = path.join(scratch, "library");
+  execFileSync("git", ["init", "--template=", library], { env, stdio: "ignore" });
+  datedGit(library, env, 1_700_002_000)("commit", "--allow-empty", "-m", "In the submodule");
+  const withFiles = ["-c", "protocol.file.allow=always", "submodule"];
+  git(...withFiles, "add", library, "sub");
+  datedGit(repo.path, env, 1_700_002_000)("commit", "-m", "Add a submodule");
+  const plain = addWorktree("plain", "main");
+  const modules = addWorktree("modules", "main");
+  git("-C", modules, ...withFiles, "update", "--init");
+
+  const page = await launch();
+  await cleanUp(page).click();
+  await expect(tick(page, plain)).toBeChecked();
+  await expect(tick(page, modules)).not.toBeChecked();
+  await expect(dialog(page)).toContainText(
+    "Its submodules will be deleted with everything in them"
+  );
+
+  await tick(page, modules).check();
+  await dialog(page).locator('[data-action="remove"]').click();
+  await expect(dialog(page)).toHaveAttribute("data-phase", "done");
+  await expect(result(page, plain)).toHaveAttribute("data-outcome", "removed");
+  await expect(result(page, modules)).toHaveAttribute("data-outcome", "removed");
+  expect([existsSync(plain), existsSync(modules)]).toEqual([false, false]);
   await closeWithoutErrors();
 });
 

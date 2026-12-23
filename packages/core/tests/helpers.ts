@@ -287,6 +287,58 @@ export function makeMergeAutostash(options: { squash: boolean; refFormat?: RefFo
   return { main, trees, linked };
 }
 
+/** Commit a submodule `sub` to `repo`, of a repository of its own, whose folder
+ *  is returned for the caller to remove. A worktree added later has it not
+ *  initialised, as git leaves it: `initSubmodules`. */
+export function addSubmodule(repo: string): string {
+  const library = makeRepo();
+  git(["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "sub"], repo);
+  git(["commit", "-qm", "add a submodule"], repo);
+  return library;
+}
+
+/** `addSubmodule`, `sub` with a submodule of its own, `sub/nested`, which its
+ *  `.gitmodules` sets to `ignore = all`; the folders for the caller to remove. */
+export function addNestedSubmodule(repo: string): string[] {
+  const add = ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add"];
+  const [library, inner] = [makeRepo(), makeRepo()];
+  git([...add, inner, "nested"], library);
+  git(["config", "-f", ".gitmodules", "submodule.nested.ignore", "all"], library);
+  git(["add", ".gitmodules"], library);
+  git(["commit", "-qm", "add a submodule"], library);
+  git([...add, library, "sub"], repo);
+  git(["commit", "-qm", "add a submodule"], repo);
+  return [library, inner];
+}
+
+/** Put `repo` on a new branch with no commit yet, and no file. */
+export const startUnborn = (repo: string): void => git(["switch", "-q", "--orphan", "fresh"], repo);
+
+/** Run `run` with every folder another user's to git, which looks for a
+ *  repository only in those `safe.directory` names: `named` alone. */
+export async function withOthersFolders<T>(named: string[], run: () => Promise<T>): Promise<T> {
+  const before = { ...process.env };
+  const at = Number(process.env.GIT_CONFIG_COUNT ?? 0);
+  named.forEach((folder, i) => {
+    process.env[`GIT_CONFIG_KEY_${at + i}`] = "safe.directory";
+    process.env[`GIT_CONFIG_VALUE_${at + i}`] = folder;
+  });
+  process.env.GIT_CONFIG_COUNT = String(at + named.length);
+  process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = "1";
+  try {
+    return await run();
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key];
+    Object.assign(process.env, before);
+  }
+}
+
+/** Initialise the submodules of `worktree`, and theirs. */
+export function initSubmodules(worktree: string): void {
+  const update = ["submodule", "--quiet", "update", "--init", "--recursive"];
+  git(["-c", "protocol.file.allow=always", ...update], worktree);
+}
+
 /**
  * Push two stashes onto `repo` (a `makeRepo()`), changing its file "f" for
  * each, and return their SHAs. `older` is what a caller would have read as

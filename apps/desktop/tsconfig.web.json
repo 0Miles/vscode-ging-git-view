@@ -2,11 +2,16 @@
   // The page's bundle entry (src/web/page.ts) starts the webview's desktop
   // entry, and with it the graph, whose globals (`viewState`, `l10n`, the GG
   // types...) are ambient declarations of the webview's. Checked on its own,
-  // so the main process's code never sees them.
+  // so the main process's code never sees them. So is the test that runs one of
+  // the webview's dialogs.
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "types": []
   },
-  "include": ["src/web/page.ts", "../../packages/webview/src/**/*.d.ts"],
+  "include": [
+    "src/web/page.ts",
+    "tests/dom/cleanupSteps.test.ts",
+    "../../packages/webview/src/**/*.d.ts"
+  ],
   "exclude": []
 }

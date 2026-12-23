@@ -30,7 +30,9 @@ import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup
 import type { WorktreeCleanupView } from "@ging/webview/desktop/worktreeCleanup/protocol";
 
 import {
+  addSubmodule,
   git,
+  initSubmodules,
   makeRepo,
   makeTempDir,
   out,
@@ -235,11 +237,12 @@ function setUp() {
 /** `worktree` as ticked while listed as it is now. */
 const rowOf = (
   worktree: string,
-  told: Partial<Pick<WorktreeBatchRow, "force" | "loseAutostash">> = {}
+  told: Partial<Pick<WorktreeBatchRow, "force" | "loseAutostash" | "loseSubmodules">> = {}
 ): WorktreeBatchRow => ({
   worktree,
   force: false,
   loseAutostash: false,
+  loseSubmodules: false,
   shown: {
     branch: out(worktree, "branch", "--show-current") || null,
     head: out(worktree, "rev-parse", "HEAD")
@@ -317,6 +320,29 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     ]);
     expect(worktreePaths(main)).toEqual([main, a, c]);
     expect(fs.existsSync(a)).toBe(true);
+  });
+
+  it("removes a worktree with submodules only when told to delete those: told to force is not (#783)", async () => {
+    const { main, a, b, c, window, removeMany } = setUp();
+    const library = addSubmodule(main);
+    onTestFinished(() => rmrf(library));
+    const tab = await window.openRepo(main);
+    for (const worktree of [a, b]) {
+      git(["merge", "-q", "main"], worktree);
+      initSubmodules(worktree);
+    }
+
+    const outcomes = await removeMany(tab.id, [
+      rowOf(a, { force: true }),
+      rowOf(b, { loseSubmodules: true })
+    ]);
+
+    expect(outcomes).toEqual([
+      { kind: "failed", reason: expect.stringContaining("worktree.remove.submodulesPrompt") },
+      { kind: "removed" }
+    ]);
+    expect(worktreePaths(main)).toEqual([main, a, c]);
+    expect(fs.existsSync(path.join(a, "sub", "f"))).toBe(true);
   });
 
   it("goes on past one git refuses: its link put back and the Tab closed for it opened again in the background, the others removed", async () => {
@@ -451,7 +477,7 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     expect(asked).toEqual([]);
   });
 
-  it("removes a worktree nested in one git refused, closing the Tab on it the batch opened again for that one", async () => {
+  it("removes a worktree nested in a row before it, closing the Tab on it, and then goes on to that row, which git refuses", async () => {
     const { main, a, b, c, window, asked, shown, removeMany, beforeGitRemove } = setUp();
     const inner = `${b}/inner`;
     git(["worktree", "add", inner, "-b", "inner"], main);
@@ -476,13 +502,37 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     expect(asked).toEqual([]);
   });
 
-  describe("a Tab on a worktree a later row removes, opened meanwhile by someone else", () => {
-    // The batch opens again the Tab it closed for a row git refused; the
-    // open finds a Tab the user put on that worktree while git ran there,
-    // and that one is not the batch's own to let go of (#758, F3).
+  it("skips a row holding a worktree the batch skipped, leaving the Tab on that row open (#778)", async () => {
+    const { main, b, window, asked, shown, removeMany } = setUp();
+    const inner = `${b}/inner`;
+    git(["worktree", "add", inner, "-b", "inner"], main);
+    fs.writeFileSync(path.join(inner, "untracked.txt"), "work");
+    git(["worktree", "lock", inner], main);
+    const tab = await window.openRepo(main);
+    await window.openStandalone(b, main);
+    window.tabs.focus(tab.id);
+    const before = shown();
 
-    /** Rows a, b, and `inner` nested in b, shown in a standalone Tab; git
-     *  refuses b, and while it runs `meanwhile` puts a Tab on `inner`. */
+    const outcomes = await removeMany(tab.id, [
+      rowOf(b, { force: true }),
+      rowOf(inner, { force: true })
+    ]);
+    await window.settled();
+
+    expect(outcomes).toEqual([
+      { kind: "skipped", reason: `worktree.remove.holdsWorktree|${b}|${inner}` },
+      { kind: "skipped", reason: "desktop.worktree.cannotRemove.locked" }
+    ]);
+    expect(fs.existsSync(path.join(inner, "untracked.txt"))).toBe(true);
+    expect(shown()).toEqual(before);
+    expect(asked).toEqual([]);
+  });
+
+  describe("a Tab on a worktree a later row removes, opened meanwhile by someone else", () => {
+    // Not one the user said yes to letting go of (#758, F3).
+
+    /** Rows a, b, and `inner` nested in b, which goes before b; while git
+     *  removes a, `meanwhile` puts a Tab on `inner`. */
     async function innerMeanwhile(
       meanwhile: (s: ReturnType<typeof setUp>, tab: number, inner: string) => Promise<unknown>
     ) {
@@ -490,13 +540,9 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
       const inner = `${s.b}/inner`;
       git(["worktree", "add", inner, "-b", "inner"], s.main);
       const tab = await s.window.openRepo(s.main);
-      await s.window.openStandalone(inner, s.main);
-      s.window.tabs.focus(tab.id);
       let opened: Promise<unknown> = Promise.resolve();
       s.beforeGitRemove((worktree) => {
-        if (worktree !== s.b) return;
-        git(["worktree", "lock", s.b], s.main);
-        opened = meanwhile(s, tab.id, inner);
+        if (worktree === s.a) opened = meanwhile(s, tab.id, inner);
       });
       const outcomes = await s.removeMany(tab.id, rows(s.a, s.b, inner));
       await s.window.settled();
@@ -505,13 +551,13 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     }
 
     it("skips the row, leaving the Tab the user opened on it in a Tab of its own", async () => {
-      const { inner, outcomes, shown, asked, main } = await innerMeanwhile((s, _tab, nestedIn) =>
+      const { b, inner, outcomes, shown, asked, main } = await innerMeanwhile((s, _tab, nestedIn) =>
         s.window.openStandalone(nestedIn, s.main)
       );
 
       expect(outcomes).toEqual([
         { kind: "removed" },
-        { kind: "failed", reason: expect.any(String) },
+        { kind: "skipped", reason: `worktree.remove.holdsWorktree|${b}|${inner}` },
         { kind: "skipped", reason: `desktop.worktree.cannotRemove.openedMeanwhile|${inner}` }
       ]);
       expect(fs.existsSync(inner)).toBe(true);
@@ -523,13 +569,13 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     });
 
     it("skips the row when the Tab that asked was switched to it", async () => {
-      const { inner, outcomes, shown, asked } = await innerMeanwhile((s, tab, nestedIn) =>
+      const { b, inner, outcomes, shown, asked } = await innerMeanwhile((s, tab, nestedIn) =>
         s.window.switchWorktree(tab, nestedIn)
       );
 
       expect(outcomes).toEqual([
         { kind: "removed" },
-        { kind: "failed", reason: expect.any(String) },
+        { kind: "skipped", reason: `worktree.remove.holdsWorktree|${b}|${inner}` },
         { kind: "skipped", reason: `desktop.worktree.cannotRemove.openedMeanwhile|${inner}` }
       ]);
       expect(fs.existsSync(inner)).toBe(true);
@@ -539,15 +585,13 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
 
     it("skips a later row the Tab that asked is switched to, though the open again found that Tab", async () => {
       const s = setUp();
-      const inner = `${s.b}/inner`;
-      git(["worktree", "add", inner, "-b", "inner"], s.main);
       const tab = await s.window.openRepo(s.main);
-      await s.window.openStandalone(inner, s.main);
+      await s.window.openStandalone(s.b, s.main);
       s.window.tabs.focus(tab.id);
       s.beforeGitRemove((worktree) => {
         if (worktree !== s.b) return;
         git(["worktree", "lock", s.b], s.main);
-        void s.window.switchWorktree(tab.id, inner);
+        void s.window.switchWorktree(tab.id, s.b);
       });
 
       const outcomes = await s.removeMany(tab.id, rows(s.a, s.b, s.c), {
@@ -636,6 +680,22 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
       expect(fs.existsSync(b)).toBe(false);
       expect(leaveAsked).toEqual([]);
       expect(shown()).toEqual([{ shows: a, focused: true, standalone: false }]);
+    });
+
+    it("skips the row holding a detached one it skipped too, whose new commit stays (#778)", async () => {
+      const { main, a, window, removeMany } = setUp();
+      const inner = `${a}/inner`;
+      git(["worktree", "add", "--detach", inner], main);
+      const tab = await window.openRepo(main);
+      const ticked = [rowOf(a, { force: true }), rowOf(inner, { force: true })];
+      const commit = commitIn(inner);
+
+      expect(await removeMany(tab.id, ticked)).toEqual([
+        { kind: "skipped", reason: `worktree.remove.holdsWorktree|${a}|${inner}` },
+        moved
+      ]);
+
+      expect(out(inner, "rev-parse", "HEAD")).toBe(commit);
     });
 
     it("skips one listed on its branch and detached since", async () => {
@@ -825,9 +885,9 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     await dialog.receive({
       command: "sideViewWorktreeCleanupRun",
       rows: [
-        { path: a, force: false, loseAutostash: false },
-        { path: b, force: true, loseAutostash: false },
-        { path: c, force: false, loseAutostash: false }
+        { path: a, force: false, loseAutostash: false, loseSubmodules: false },
+        { path: b, force: true, loseAutostash: false, loseSubmodules: false },
+        { path: c, force: false, loseAutostash: false, loseSubmodules: false }
       ],
       deleteBranches: true
     });
@@ -845,6 +905,74 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     expect(worktreePaths(main)).toEqual([main, c]);
     expect([a, b, c].map((dir) => fs.existsSync(dir))).toEqual([false, false, true]);
     expect(shown()).toEqual([{ shows: main, focused: true, standalone: false }]);
+    expect(asked).toEqual([]);
+  });
+
+  it("ticks a merged worktree whose only change is a link to a folder, warning of nothing, and leaves what the link points at whole once removed (#784)", async () => {
+    const made = setUp();
+    const { main, a, b, window, asked } = made;
+    const kept = sentinel();
+    for (const worktree of [a, b]) {
+      const link = path.join(worktree, "node_modules");
+      fs.symlinkSync(kept, link, process.platform === "win32" ? "junction" : "dir");
+    }
+    fs.writeFileSync(path.join(b, "untracked.txt"), "work");
+    const tab = await window.openRepo(main);
+    const { dialog, views } = cleanupDialog(made, tab.id);
+
+    await dialog.receive({ command: "sideViewCleanUpWorktrees" });
+    const choosing = views.at(-1)!;
+    expect(
+      choosing.phase === "choosing" &&
+        choosing.rows
+          .filter((row) => row.path === a || row.path === b)
+          .map((row) => [row.path, isWorktreePreChecked(row.candidate), row.loss])
+    ).toEqual([
+      [a, true, null],
+      [b, false, "Its uncommitted changes and untracked files will be lost."]
+    ]);
+    await dialog.receive({
+      command: "sideViewWorktreeCleanupRun",
+      rows: [{ path: a, force: false, loseAutostash: false, loseSubmodules: false }],
+      deleteBranches: false
+    });
+
+    expect(views.at(-1)).toMatchObject({
+      phase: "done",
+      rows: [{ outcome: { kind: "removed" } }]
+    });
+    expect(fs.existsSync(a)).toBe(false);
+    expect(fs.readFileSync(path.join(kept, "keep.txt"), "utf8")).toBe("still here");
+    expect(asked).toEqual([]);
+  });
+
+  it("removes a worktree listed clean for a link whose name the disk keeps decomposed, as macOS may, where git spells it composed (#784)", async () => {
+    const made = setUp();
+    const { main, a, window, asked } = made;
+    const kept = sentinel();
+    const link = path.join(a, "cafe\u0301");
+    fs.symlinkSync(kept, link, process.platform === "win32" ? "junction" : "dir");
+    const tab = await window.openRepo(main);
+    const { dialog, views } = cleanupDialog(made, tab.id);
+
+    await dialog.receive({ command: "sideViewCleanUpWorktrees" });
+    const choosing = views.at(-1)!;
+    expect(
+      choosing.phase === "choosing" &&
+        choosing.rows.find((row) => row.path === a)?.candidate.changes
+    ).toBe("clean");
+    await dialog.receive({
+      command: "sideViewWorktreeCleanupRun",
+      rows: [{ path: a, force: false, loseAutostash: false, loseSubmodules: false }],
+      deleteBranches: false
+    });
+
+    expect(views.at(-1)).toMatchObject({
+      phase: "done",
+      rows: [{ outcome: { kind: "removed" } }]
+    });
+    expect(fs.existsSync(a)).toBe(false);
+    expect(fs.readFileSync(path.join(kept, "keep.txt"), "utf8")).toBe("still here");
     expect(asked).toEqual([]);
   });
 
@@ -882,7 +1010,12 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     ]);
     await dialog.receive({
       command: "sideViewWorktreeCleanupRun",
-      rows: [a, b].map((at) => ({ path: at, force: false, loseAutostash: false })),
+      rows: [a, b].map((at) => ({
+        path: at,
+        force: false,
+        loseAutostash: false,
+        loseSubmodules: false
+      })),
       deleteBranches: false
     });
 
@@ -915,7 +1048,7 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     await dialog.receive({ command: "sideViewCleanUpWorktrees" });
     await dialog.receive({
       command: "sideViewWorktreeCleanupRun",
-      rows: [{ path: a, force: false, loseAutostash: false }],
+      rows: [{ path: a, force: false, loseAutostash: false, loseSubmodules: false }],
       deleteBranches: true
     });
     await window.settled();

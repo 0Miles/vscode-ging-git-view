@@ -11,7 +11,8 @@ import type { WorktreeChanges, WorktreeCleanupCandidate } from "@ging/shared/typ
 function row(
   facts: Partial<WorktreeCleanupCandidate["facts"]>,
   changes: WorktreeChanges,
-  inProgress: WorktreeInProgress | null = null
+  inProgress: WorktreeInProgress | null = null,
+  submodules = false
 ): WorktreeCleanupCandidate {
   return {
     path: "/wt/x",
@@ -19,7 +20,8 @@ function row(
     head: "a".repeat(40),
     facts: { merged: false, redundant: false, inactive: false, ...facts },
     changes,
-    inProgress
+    inProgress,
+    submodules
   };
 }
 
@@ -50,5 +52,10 @@ describe("isWorktreePreChecked", () => {
     const bisect = { operation: "bisect", autostash: false } as const;
     expect(isWorktreePreChecked(row({ merged: true }, "clean", rebase))).toBe(false);
     expect(isWorktreePreChecked(row({ redundant: true }, "clean", bisect))).toBe(false);
+  });
+
+  it("never checks a worktree with submodules initialised, merged or redundant (#783)", () => {
+    expect(isWorktreePreChecked(row({ merged: true }, "clean", null, true))).toBe(false);
+    expect(isWorktreePreChecked(row({ redundant: true }, "clean", null, true))).toBe(false);
   });
 });

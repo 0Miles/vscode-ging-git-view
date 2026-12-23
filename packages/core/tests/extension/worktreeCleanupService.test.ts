@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { type SimpleGit, simpleGit } from "simple-git";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { createBranchFacts, createGitSnapshotReader } from "@ging/core/extension/branchFacts";
 import { loadWorktrees } from "@ging/core/extension/repoWorktrees";
@@ -16,13 +16,17 @@ import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup
 import type { WorktreeCleanupCandidate } from "@ging/shared/types";
 
 import {
+  addNestedSubmodule,
+  addSubmodule,
   git,
+  initSubmodules,
   makeMergeAutostash,
   makeRepo,
   makeTempDir,
   out,
   rebaseWithTodo,
-  rmrf
+  rmrf,
+  startUnborn
 } from "@ging/core/tests/helpers";
 
 // #757: the worktree cleanup payload, read from real repositories.
@@ -231,7 +235,8 @@ describe("nothingToClean", () => {
     head: "a".repeat(40),
     facts: { merged: false, redundant: false, inactive: true },
     changes: "clean",
-    inProgress: null
+    inProgress: null,
+    submodules: false
   };
 
   it("is false while a deep check could still add a candidate", () => {
@@ -529,5 +534,283 @@ describe("a worktree with an operation in progress (#779)", () => {
     expect(said(payload.candidates)).toEqual({
       linked: [{ operation: "merge", autostash: true }, false]
     });
+  });
+});
+
+describe("a worktree with submodules (#783)", () => {
+  let repo: string;
+  let trees: string;
+  let library: string;
+  const at = (name: string) => path.join(trees, name);
+
+  beforeAll(() => {
+    repo = makeRepo();
+    trees = makeTempDir("ngg-wtc-");
+    library = addSubmodule(repo);
+    // What git would leave out of a worktree's changes: all that is in the
+    // submodule, and the untracked files in it by its own config.
+    git(["config", "submodule.sub.ignore", "all"], repo);
+    for (const name of ["plain", "clean", "changed", "untracked"]) {
+      git(["worktree", "add", "-q", "-b", name, at(name), "main"], repo);
+      if (name !== "plain") initSubmodules(at(name));
+    }
+    fs.writeFileSync(path.join(at("changed"), "sub", "f"), "changed");
+    git(["config", "status.showUntrackedFiles", "no"], path.join(at("untracked"), "sub"));
+    fs.writeFileSync(path.join(at("untracked"), "sub", "new"), "x");
+  });
+
+  afterAll(() => {
+    rmrf(repo);
+    rmrf(trees);
+    rmrf(library);
+  });
+
+  it("is told, and not ticked, once they are initialised, though merged and clean", async () => {
+    const { payload } = await cleanupFor().build(repo);
+    expect(
+      byName(payload.candidates, (c) => [c.facts.merged, c.submodules, isWorktreePreChecked(c)])
+    ).toEqual({
+      plain: [true, false, true],
+      clean: [true, true, false],
+      changed: [true, true, false],
+      untracked: [true, true, false]
+    });
+  });
+
+  it("has the changes in them counted, though the submodule is set to `ignore = all`", async () => {
+    const { payload } = await cleanupFor().build(repo);
+    expect(byName(payload.candidates, (c) => c.changes)).toEqual({
+      plain: "clean",
+      clean: "clean",
+      changed: "dirty",
+      untracked: "dirty"
+    });
+  });
+
+  it("is clean with its submodule on a branch with no commit yet and no file", async () => {
+    const main = makeRepo();
+    const folders = [main, makeTempDir("ngg-wtc-"), addSubmodule(main)];
+    onTestFinished(() => folders.forEach(rmrf));
+    const worktree = path.join(folders[1], "unborn");
+    git(["worktree", "add", "-q", "-b", "unborn", worktree, "main"], main);
+    initSubmodules(worktree);
+    startUnborn(path.join(worktree, "sub"));
+
+    const { payload } = await cleanupFor().build(main);
+
+    expect(byName(payload.candidates, (c) => c.changes)).toEqual({ unborn: "clean" });
+  });
+
+  it("is clean with only links to folders in its submodule, not with a file, or staged content a link stands in for (#784)", async () => {
+    const main = makeRepo();
+    const outside = makeTempDir("ngg-wtc-outside-");
+    const folders = [main, outside, makeTempDir("ngg-wtc-"), addSubmodule(main)];
+    onTestFinished(() => folders.forEach(rmrf));
+    // Not empty: on Windows git goes into a junction, and lists no empty folder.
+    fs.writeFileSync(path.join(outside, "keep.txt"), "x");
+    const inSubmodule = (name: string, file: string) => path.join(folders[2], name, "sub", file);
+    const linkAt = (link: string) =>
+      fs.symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+    for (const name of ["link", "link-and-file", "over-staged"]) {
+      const worktree = path.join(folders[2], name);
+      git(["worktree", "add", "-q", "-b", name, worktree, "main"], main);
+      initSubmodules(worktree);
+    }
+    linkAt(inSubmodule("link", "shared"));
+    linkAt(inSubmodule("link-and-file", "shared"));
+    fs.writeFileSync(inSubmodule("link-and-file", "new"), "x");
+    fs.writeFileSync(inSubmodule("over-staged", "f"), "staged only");
+    git(["add", "f"], inSubmodule("over-staged", ""));
+    fs.rmSync(inSubmodule("over-staged", "f"));
+    linkAt(inSubmodule("over-staged", "f"));
+
+    const { payload } = await cleanupFor().build(main);
+
+    expect(byName(payload.candidates, (c) => [c.changes, isWorktreePreChecked(c)])).toEqual({
+      link: ["clean", false],
+      "link-and-file": ["dirty", false],
+      "over-staged": ["dirty", false]
+    });
+  });
+
+  it("has the changes counted in a submodule of a submodule, set to `ignore = all` there", async () => {
+    const main = makeRepo();
+    const folders = [main, makeTempDir("ngg-wtc-"), ...addNestedSubmodule(main)];
+    onTestFinished(() => folders.forEach(rmrf));
+    for (const name of ["clean", "changed"]) {
+      const worktree = path.join(folders[1], name);
+      git(["worktree", "add", "-q", "-b", name, worktree, "main"], main);
+      initSubmodules(worktree);
+    }
+    fs.writeFileSync(path.join(folders[1], "changed", "sub", "nested", "f"), "changed");
+
+    const { payload } = await cleanupFor().build(main);
+
+    expect(byName(payload.candidates, (c) => c.changes)).toEqual({
+      clean: "clean",
+      changed: "dirty"
+    });
+  });
+});
+
+describe("a worktree whose only changes are links to folders (#784)", () => {
+  let repo: string;
+  let trees: string;
+  let outside: string;
+  const at = (name: string) => path.join(trees, name);
+  /** A link at `link` to `target`: a junction on Windows, a symlink elsewhere. */
+  const linkTo = (target: string, link: string) =>
+    fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+  /** What each row says of its changes, and whether it opens ticked. */
+  const said = async (gitClientFor?: WorktreeCleanupDeps["gitClientFor"]) => {
+    const { payload } = await cleanupFor(gitClientFor && { gitClientFor }).build(repo);
+    return byName(payload.candidates, (c) => [c.changes, isWorktreePreChecked(c)]);
+  };
+  /** Clients whose `git status` answers what `answer` makes of its output. */
+  const statusAs =
+    (answer: (out: string, worktree: string) => string | Promise<string>) =>
+    (r: string): SimpleGit =>
+      new Proxy(simpleGit(r), {
+        get(target, key, receiver) {
+          if (key !== "raw") return Reflect.get(target, key, receiver);
+          return async (args: string[]) => {
+            const printed = await target.raw(args);
+            if (!args.includes("status")) return printed;
+            return answer(printed, path.basename(args[args.indexOf("-C") + 1]));
+          };
+        }
+      });
+
+  beforeAll(() => {
+    repo = makeRepo();
+    trees = makeTempDir("ngg-wtc-");
+    outside = makeTempDir("ngg-wtc-outside-");
+    // Not empty: on Windows git goes into a junction, and lists no empty folder.
+    fs.writeFileSync(path.join(outside, "keep.txt"), "x");
+    fs.mkdirSync(path.join(outside, "folder"));
+    linkTo(path.join(outside, "folder"), path.join(outside, "inner"));
+    // With the slash, git ignores a folder of the name, not a symlink.
+    fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n");
+    git(["add", ".gitignore"], repo);
+    // A tracked folder with a name `outside` has too, for a link to stand in for.
+    fs.mkdirSync(path.join(repo, "dir"));
+    fs.writeFileSync(path.join(repo, "dir", "inner"), "x");
+    fs.writeFileSync(path.join(repo, "a.txt"), "x");
+    git(["add", "dir", "a.txt"], repo);
+    git(["commit", "-qm", "ignore"], repo);
+    for (const name of [
+      "links",
+      "link-and-file",
+      "link-in-folder",
+      "replaced",
+      "link-to-file",
+      "over-staged-edit",
+      "over-staged-new"
+    ]) {
+      git(["worktree", "add", "-q", "-b", name, at(name), "main"], repo);
+    }
+    linkTo(outside, path.join(at("links"), "node_modules"));
+    linkTo(outside, path.join(at("links"), "資料 夾"));
+    linkTo(outside, path.join(at("link-and-file"), "shared"));
+    fs.writeFileSync(path.join(at("link-and-file"), "untracked"), "x");
+    // Git names the folder alone: what else is in it, it does not say.
+    fs.mkdirSync(path.join(at("link-in-folder"), "new"));
+    linkTo(outside, path.join(at("link-in-folder"), "new", "shared"));
+    fs.writeFileSync(path.join(at("link-in-folder"), "new", "untracked"), "x");
+    // `dir/inner` is gone, though a link to a folder is found at its path, past the link.
+    rmrf(path.join(at("replaced"), "dir"));
+    linkTo(outside, path.join(at("replaced"), "dir"));
+    // Staged content no commit has, a link now where its file was.
+    for (const [name, file] of [
+      ["over-staged-edit", "a.txt"],
+      ["over-staged-new", "new.txt"]
+    ]) {
+      fs.writeFileSync(path.join(at(name), file), "staged only");
+      git(["add", file], at(name));
+      fs.rmSync(path.join(at(name), file));
+      linkTo(outside, path.join(at(name), file));
+    }
+    // A symlink to a file needs a privilege on Windows: a plain file there.
+    const toFile = path.join(at("link-to-file"), "to-file");
+    if (process.platform === "win32") fs.writeFileSync(toFile, "x");
+    else fs.symlinkSync(path.join(repo, ".gitignore"), toFile);
+  });
+
+  afterAll(() => [repo, trees, outside].forEach(rmrf));
+
+  it("is clean and opens ticked; one with anything else changed is neither", async () => {
+    expect(await said()).toEqual({
+      links: ["clean", true],
+      "link-and-file": ["dirty", false],
+      "link-in-folder": ["dirty", false],
+      replaced: ["dirty", false],
+      "link-to-file": ["dirty", false],
+      "over-staged-edit": ["dirty", false],
+      "over-staged-new": ["dirty", false]
+    });
+  });
+
+  it("is the same where git lists a junction as a folder, with a slash, as on Windows", async () => {
+    const slashed = statusAs((printed, worktree) =>
+      worktree === "links" || worktree === "link-and-file"
+        ? printed
+            .split("\0")
+            .map((entry) =>
+              /^\?\? (node_modules|資料 夾|shared)$/.test(entry) ? `${entry}/` : entry
+            )
+            .join("\0")
+        : printed
+    );
+    expect(await said(slashed)).toMatchObject({
+      links: ["clean", true],
+      "link-and-file": ["dirty", false],
+      "link-in-folder": ["dirty", false]
+    });
+  });
+
+  it("cannot be told when git status fails or prints nothing, and is clean once it can", async () => {
+    const failing = statusAs(() => Promise.reject(new Error("status failed")));
+    expect((await said(failing)).links).toEqual(["unknown", false]);
+    expect((await said(statusAs(() => ""))).links).toEqual(["unknown", false]);
+    expect((await said()).links).toEqual(["clean", true]);
+  });
+
+  it("cannot be told when what a link points at never answers: every row is listed all the same, one with other changes as such", async () => {
+    // A mount that answers nothing: a look through the link never returns.
+    const real = fs.promises.stat;
+    let asked = 0;
+    const stat = vi.spyOn(fs.promises, "stat").mockImplementation(((entry, options) => {
+      // Through the link, or at where it points.
+      const looked = path.resolve(String(entry));
+      if (looked !== dead && path.basename(looked) !== "a-link")
+        return real(entry, options as never);
+      asked++;
+      return new Promise(() => {});
+    }) as typeof fs.promises.stat);
+    onTestFinished(() => stat.mockRestore());
+    const dead = path.join(outside, "dead");
+    fs.mkdirSync(dead);
+    fs.writeFileSync(path.join(dead, "keep.txt"), "x");
+    for (const name of ["dead-link", "dead-link-too", "dead-link-and-file"]) {
+      git(["worktree", "add", "-q", "-b", name, at(name), "main"], repo);
+      linkTo(dead, path.join(at(name), "a-link"));
+      onTestFinished(() => {
+        rmrf(at(name));
+        git(["worktree", "prune"], repo);
+      });
+    }
+    fs.writeFileSync(path.join(at("dead-link-and-file"), "untracked"), "x");
+
+    const listed = {
+      links: ["clean", true],
+      "link-and-file": ["dirty", false],
+      "dead-link": ["unknown", false],
+      "dead-link-too": ["unknown", false],
+      "dead-link-and-file": ["dirty", false]
+    };
+    expect(await said()).toMatchObject(listed);
+    expect(await said()).toMatchObject(listed);
+    // Each look left waiting holds a thread every other file read needs.
+    expect(asked).toBe(1);
   });
 });
