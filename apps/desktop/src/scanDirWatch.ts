@@ -13,7 +13,7 @@ import { answerBy, evalPromises } from "@ging/core/backend/utils/promise";
 import { folderIdentity } from "@ging/core/backend/utils/repoSearch";
 import type { HostLogger } from "@ging/core/host/ports";
 
-import type { FoldersIn, FoldersRead } from "./scanDirectories";
+import type { FolderRead, FoldersIn, FoldersRead } from "./scanDirectories";
 
 /** How long after the first folder came or went in a scan directory it is
  *  rescanned: whatever else does by then is found by the same scan. */
@@ -35,10 +35,9 @@ export type ScanDirWatch = {
    *  before is scanned, unless it has been, so a new tab has its repositories
    *  to show from the first. */
   watch(dirs: readonly string[]): void;
-  /** Any scan of `dir` ended, a Home page's too, and found `scan`. Where a
-   *  folder watched was another one by then, which its watch may not be told
-   *  — a folder above it was renamed, a link leads elsewhere — the one there
-   *  now is watched instead. */
+  /** Any scan of `dir` ended, a Home page's too, and found `scan`: the folders
+   *  it read are watched from then on, and no others, whatever was before. A
+   *  watch may not be told that its folder is another one now, or gone. */
   saw(dir: string, scan: Scan): void;
   /** Watch nothing, whatever `watch` is told after. */
   dispose(): void;
@@ -101,7 +100,12 @@ type ScanDir = {
   waiting: NodeJS.Timeout | null;
   /** Rescans it every `POLL_EVERY_MS`, while it is not watched. */
   polling: NodeJS.Timeout | null;
-  /** It could not be watched, and is not tried again. */
+  /** Why it is was said in the log. */
+  logged: boolean;
+  /** A look at its folders has not ended in time yet. Till it does there is
+   *  none at any, and only polling tells what comes to them. */
+  late: boolean;
+  /** The platform does not watch it, and is not asked again. */
   unwatchable: boolean;
   /** A rescan is under way; and another was asked for meanwhile. */
   running: boolean;
@@ -191,20 +195,26 @@ export function createScanDirWatch({
     }, RESCAN_AFTER_MS);
   };
 
-  const poll = (at: ScanDir) => {
+  /** Rescan `at` every five minutes instead of watching it, till a scan reads
+   *  it: `why`, for the log, unless it is only a repository now. */
+  const poll = (at: ScanDir, why: string | null) => {
+    if (at.gone || at.unwatchable) return;
+    if (why !== null && !at.logged) {
+      logger.log(
+        `scan directories: cannot watch ${at.dir}, rescanning it every ` +
+          `${POLL_EVERY_MS / 60_000} minutes instead: ${why}`
+      );
+    }
+    at.logged = why !== null;
     closeAll(at);
     at.polling ??= setInterval(() => void run(at, rescan), POLL_EVERY_MS);
   };
 
-  /** `at` cannot be watched: polled instead, for as long as the app runs. */
+  /** The platform does not watch `at`, or not in time: polled for as long as
+   *  the app runs, for it would most likely fail again each time. */
   const giveUp = (at: ScanDir, why: string) => {
-    if (at.gone || at.unwatchable) return;
+    poll(at, why);
     at.unwatchable = true;
-    logger.log(
-      `scan directories: cannot watch ${at.dir}, rescanning it every ` +
-        `${POLL_EVERY_MS / 60_000} minutes instead: ${why}`
-    );
-    poll(at);
   };
 
   /** Look whether the folders of `at` no watch is open on are as the last scan
@@ -218,9 +228,11 @@ export function createScanDirWatch({
     );
     const same = await answerBy(Date.now() + WATCH_WITHIN_MS, looks);
     if (same === null) {
-      giveUp(at, "it did not answer in time");
+      at.late = true;
+      poll(at, "it did not answer in time");
       // No other is begun beside it.
       await looks;
+      at.late = false;
     } else if (at.unwatched === unwatched && same.includes(false)) rescanLater(at);
   };
 
@@ -249,7 +261,7 @@ export function createScanDirWatch({
       if (watched.error !== undefined) giveUp(at, `${folder}: ${String(watched.error)}`);
       return;
     }
-    if (folder === at.dir && now === null) giveUp(at, "the folder is not there");
+    if (folder === at.dir && now === null) poll(at, "the folder is not there");
     else close(at, folder);
     rescanLater(at);
   };
@@ -285,17 +297,17 @@ export function createScanDirWatch({
     rescanLater(at);
   };
 
-  /** Watch `folder`, which a scan read and `saw` those folders in, if no watch
-   *  is open on it: what came or went before one was is rescanned for. */
-  const watchOne = async (at: ScanDir, folder: string, saw: FoldersIn): Promise<void> => {
-    if (at.gone || at.unwatchable) return;
+  /** Watch `folder`, as a scan `read` it, if no watch is open on that one:
+   *  what came or went in it before one was is rescanned for. */
+  const watchOne = async (at: ScanDir, folder: string, read: FolderRead): Promise<void> => {
+    if (at.gone || at.unwatchable || at.folders.get(folder)?.was === read.was) return;
     const was = await folderIdentity(folder);
     if (at.gone || at.unwatchable) return;
     // Deleted and made anew: the watch open is on the one deleted.
     if (at.folders.get(folder)?.was !== was) close(at, folder);
     if (at.folders.has(folder)) return;
     if (was === null) {
-      if (folder === at.dir) giveUp(at, "the folder is not there");
+      if (folder === at.dir) poll(at, "the folder is not there");
       else rescanLater(at);
       return;
     }
@@ -313,33 +325,33 @@ export function createScanDirWatch({
     }
     const inside = foldersIn(folder);
     at.folders.set(folder, { watcher, was, inside, looking: false });
-    if (!asSeen(await inside, saw)) rescanLater(at);
+    if (!asSeen(await inside, read.inside)) rescanLater(at);
   };
 
-  /** Watch the folders in `at` that the scan read, and no longer others.
-   *  Nothing in a repository is: a scan directory that is one itself is
-   *  polled, till it is one no more. */
+  /** Watch the folders in `at` that the scan read, and no longer others: one
+   *  watched already is not looked at. Nothing in a repository is: a scan
+   *  directory that is one itself is polled, till it is one no more. */
   const sync = async (at: ScanDir, { repos, read }: Scan): Promise<void> => {
-    if (at.gone || at.unwatchable) return;
+    if (at.gone || at.unwatchable || at.late) return;
     if (repos.includes(at.dir)) {
-      poll(at);
+      poll(at, null);
       return;
     }
     if (!read.has(at.dir)) {
-      giveUp(at, "it cannot be read");
+      poll(at, "it cannot be read");
       return;
     }
     if (at.polling !== null) clearInterval(at.polling);
     at.polling = null;
+    if (at.logged) logger.log(`scan directories: watching ${at.dir} again`);
+    at.logged = false;
     for (const folder of at.folders.keys()) if (!read.has(folder)) close(at, folder);
     const toWatch = ([folder]: [string, unknown]) => !rootOnly || folder === at.dir;
     const unwatched = [...read].filter((one) => !toWatch(one));
     at.unwatched = new Map(unwatched.map(([folder, { inside }]) => [folder, inside]));
     lookLater();
     // One at a time, as `foldersIn`.
-    await evalPromises([...read].filter(toWatch), 1, ([folder, { inside }]) =>
-      watchOne(at, folder, inside)
-    );
+    await evalPromises([...read].filter(toWatch), 1, ([folder, one]) => watchOne(at, folder, one));
   };
 
   /** Scan `at`, and only once that has answered look at its folders to watch
@@ -354,7 +366,7 @@ export function createScanDirWatch({
     at.running = true;
     try {
       const found = await answerBy(Date.now() + SCAN_WITHIN_MS, scan(at.dir));
-      if (found === null) giveUp(at, "it did not answer in time");
+      if (found === null) poll(at, "it did not answer in time");
       else {
         const synced = sync(at, found).then(() => true);
         if ((await answerBy(Date.now() + WATCH_WITHIN_MS, synced)) === null) {
@@ -364,21 +376,14 @@ export function createScanDirWatch({
         }
       }
     } catch (e) {
-      giveUp(at, String(e));
+      poll(at, String(e));
     }
     at.running = false;
     const { again, saw: seen } = at;
     at.again = false;
     at.saw = null;
     if (again) void run(at, rescan);
-    else if (seen !== null) follow(at, seen);
-  };
-
-  /** Watch what is in `at` as `scan` saw it, if a folder watched is not the
-   *  one it saw there: otherwise all is watched as it is to be. */
-  const follow = (at: ScanDir, scan: Scan) => {
-    const same = [...at.folders].every(([folder, { was }]) => scan.read.get(folder)?.was === was);
-    if (!same) void run(at, async () => scan);
+    else if (seen !== null) void run(at, async () => seen);
   };
 
   const forget = (at: ScanDir) => {
@@ -400,6 +405,8 @@ export function createScanDirWatch({
         unwatched: new Map(),
         waiting: null,
         polling: null,
+        logged: false,
+        late: false,
         unwatchable: false,
         running: false,
         again: false,
@@ -418,7 +425,7 @@ export function createScanDirWatch({
       const at = scanDirs.get(dir);
       if (at === undefined) return;
       if (at.running) at.saw = scan;
-      else follow(at, scan);
+      else void run(at, async () => scan);
     },
     dispose: () => {
       watch([]);

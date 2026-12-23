@@ -649,6 +649,39 @@ describe("createScanDirWatch", () => {
     });
   });
 
+  it("stays polled while a look does not end, for no other is begun beside it, and is watched again after", async () => {
+    const root = scanDir();
+    mkdir(root, "group", "a");
+    const rescan = vi.fn<ScanDirWatchDeps["rescan"]>(async (dir) => scanOf(dir));
+    const { watch, watched, log } = setUp({ rescan, rootOnly: true });
+    watch.watch([root]);
+    await calledTimes(rescan, 1);
+    await settled();
+    const { back } = deadDisk([`${root}/group/a`]);
+    pass(LOOK_EVERY_MS);
+    await settled();
+    pass(15_000);
+    await calledTimes(log, 1);
+
+    // The scan's own look at it was answered.
+    watch.saw(root, scanOf(root));
+    await settled();
+    expect(watched()).toEqual([]);
+    pass(POLL_EVERY_MS);
+    await calledTimes(rescan, 2);
+    await settled();
+    expect(watched()).toEqual([]);
+
+    back();
+    await settled();
+    pass(POLL_EVERY_MS);
+    await calledTimes(rescan, 3);
+    await settled();
+    expect(watched()).toEqual([root]);
+    expect(log).toHaveBeenLastCalledWith(`scan directories: watching ${root} again`);
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
   it("takes no notice of files, nor of a folder that is still the one it was", async () => {
     const root = scanDir();
     repoIn(root, "app");
@@ -864,7 +897,9 @@ describe("createScanDirWatch", () => {
     const { watch } = setUp({ rescan });
     watch.watch([root]);
     await calledTimes(rescan, 1);
-    await reaches(() => vi.getTimerCount(), 1);
+    // Past the time limit on opening the watches, a timer too.
+    await settled();
+    expect(vi.getTimerCount()).toBe(1);
     pass(RESCAN_AFTER_MS);
     await calledTimes(rescan, 2);
     await settled();
@@ -1064,19 +1099,35 @@ describe("createScanDirWatch", () => {
   });
 
   /** The scans of `root` and the watch on it, wired as the app has them; a
-   *  folder with a `.git` is a repository. `background` scans are those the
-   *  watch asked for. */
+   *  folder with a `.git` is a repository. Its watches are the fake ones, each
+   *  open on a folder rather than a path, unless `more` has others.
+   *  `background` scans are those the watch asked for. */
   const asWired = async (root: string, more: Partial<ScanDirWatchDeps> = {}) => {
+    /** Folders that cannot be read; and what a scan waits for, once it looks
+     *  whether `root` is there or in it. */
+    const disk = {
+      unreadable: new Set<string>(),
+      silent: { root: Promise.resolve(), inside: Promise.resolve() }
+    };
     const scans = createScanDirectories({
       store: { get: (_key, initial) => initial, update: async () => {} },
-      isReadable: isReadableDirectory,
+      isReadable: async (dir) => {
+        await disk.silent.root;
+        return !disk.unreadable.has(dir) && isReadableDirectory(dir);
+      },
       search: async (dir, onRead) => {
+        await disk.silent.inside;
         const isRepo = (folder: string) => fs.existsSync(`${folder}/.git`);
-        const within = (folder: string) => fs.readdirSync(folder).map((one) => `${folder}/${one}`);
-        const repos = within(dir).flatMap((one) =>
-          isRepo(one) ? one : within(one).filter(isRepo)
-        );
-        for (const [folder, read] of scanOf(dir, repos).read) onRead(folder, read);
+        const within = (folder: string) =>
+          disk.unreadable.has(folder)
+            ? []
+            : fs.readdirSync(folder).map((one) => `${folder}/${one}`);
+        const repos = isRepo(dir)
+          ? [dir]
+          : within(dir).flatMap((one) => (isRepo(one) ? one : within(one).filter(isRepo)));
+        for (const [folder, read] of scanOf(dir, repos).read) {
+          if (!disk.unreadable.has(folder)) onRead(folder, read);
+        }
         return repos;
       },
       onChange: () => {},
@@ -1086,9 +1137,18 @@ describe("createScanDirWatch", () => {
     const background = vi.fn<ScanDirWatchDeps["rescan"]>((dir) =>
       scans.rescan(dir).then(() => lastScan(scans, dir))
     );
+    /** The folder each watch is open on, whatever is at its path now. */
+    const on = new Map<string, bigint>();
+    const inode = (folder: string) => fs.statSync(folder, { bigint: true }).ino;
+    const fake = fakeWatches();
+    const watchFolder = vi.fn<WatchFolder>((folder, ...told) => {
+      on.set(folder, inode(folder));
+      return fake.watchFolder(folder, ...told);
+    });
     const set = setUp({
       scanned: (dir) => scans.scanOnce(dir).then(() => lastScan(scans, dir)),
       rescan: background,
+      watchFolder,
       ...more
     });
     scans.add([root]);
@@ -1099,55 +1159,232 @@ describe("createScanDirWatch", () => {
       await scans.rescan();
       await settled(100);
     };
-    return { ...set, scans, background, page };
+    /** A repository comes to `folder`, which its watch tells, if one is open
+     *  on what is there now. */
+    const comes = async (folder: string, name: string) => {
+      const repo = repoIn(folder, name);
+      if (fake.watched().includes(folder) && on.get(folder) === inode(folder)) {
+        fake.heard(folder, name);
+      }
+      await settled();
+      return repo;
+    };
+    const { heard, failed, watched } = fake;
+    return { ...set, scans, background, page, comes, disk, watchFolder, heard, failed, watched };
   };
 
-  // As a folder above it renamed and made anew does, or, below, a link that
-  // leads elsewhere.
-  it.each([
-    { what: "the directory's place", place: "", rootOnly: false },
-    { what: "the directory's place, the one watch open", place: "", rootOnly: true },
-    { what: "the place a link in it leads to", place: "/group", rootOnly: false }
-  ])(
-    "watches the folder that took $what untold, once a page's scan has seen it",
-    async ({ place, rootOnly }) => {
-      const [above, root] = [mkdir(scanDir(), "above"), mkdir(scanDir(), "code")];
-      const real = place === "" ? root : mkdir(above, "group");
-      if (place !== "") fs.symlinkSync(real, `${root}${place}`, "junction");
-      const folder = `${root}${place}`;
-      repoIn(real, "a");
-      /** The folder each watch is open on, whatever is at its path now. */
-      const on = new Map<string, bigint>();
-      const inode = (at: string) => fs.statSync(at, { bigint: true }).ino;
-      const fake = fakeWatches();
-      const watchFolder = vi.fn<WatchFolder>((at, ...told) => {
-        on.set(at, inode(at));
-        return fake.watchFolder(at, ...told);
-      });
-      const { scans, background, page, log } = await asWired(root, { watchFolder, rootOnly });
-      const opened = watchFolder.mock.calls.length;
+  // Whatever was watched before, what is watched after a scan is what it read.
+  describe("after a scan that answered", () => {
+    type Wired = Awaited<ReturnType<typeof asWired>>;
+    type Where = { at: string; aside: string; scan: () => Promise<void>; disk: Wired["disk"] };
+    const goes = ({ at, aside }: Where) => fs.renameSync(at, aside);
+    const isBack = ({ at, aside }: Where) => fs.renameSync(aside, at);
+    const unreadableOnce = async ({ at, disk, scan }: Where) => {
+      disk.unreadable.add(at);
+      await scan();
+      disk.unreadable.clear();
+    };
 
-      // The same folder: watched as it was.
-      await page();
-      expect(watchFolder).toHaveBeenCalledTimes(opened);
-      await passLooking(LOOK_EVERY_MS + RESCAN_AFTER_MS);
-      expect(background).not.toHaveBeenCalled();
+    /** What becomes of the scan directory, or of `group` in it, that no watch
+     *  is told of, before the last scan. */
+    const changes: Record<string, (where: Where) => void | Promise<void>> = {
+      "as it was": () => {},
+      "another folder": (where) => {
+        goes(where);
+        mkdir(where.at);
+      },
+      gone: goes,
+      "back as the same folder": async (where) => {
+        goes(where);
+        await where.scan();
+        isBack(where);
+      },
+      "back as another folder": async (where) => {
+        goes(where);
+        await where.scan();
+        mkdir(where.at);
+      },
+      "readable again": unreadableOnce,
+      "a repository no more": async ({ at, scan }) => {
+        mkdir(at, ".git");
+        await scan();
+        fs.rmdirSync(`${at}/.git`);
+      }
+    };
+    /** What is watched then, below the scan directory: null when that is
+     *  polled. The other folder in it stays as it is. */
+    const inPlace = { root: ["", "/group", "/other"], group: ["", "/group", "/other"] };
+    const watchedThen: Record<string, { root: string[] | null; group: string[] }> = {
+      "as it was": inPlace,
+      "another folder": { root: [""], group: ["", "/group", "/other"] },
+      gone: { root: null, group: ["", "/other"] },
+      "back as the same folder": inPlace,
+      "back as another folder": { root: [""], group: ["", "/group", "/other"] },
+      "readable again": inPlace,
+      "a repository no more": inPlace
+    };
+    const rows = Object.keys(changes).flatMap((what) =>
+      (["root", "group"] as const).flatMap((place) =>
+        [
+          { by: "a page's scan", own: false, rootOnly: false },
+          { by: "a page's scan, one watch open", own: false, rootOnly: true },
+          { by: "its own", own: true, rootOnly: false },
+          { by: "its own, one watch open", own: true, rootOnly: true }
+        ].map((how) => ({ what, place, ...how }))
+      )
+    );
 
-      fs.renameSync(place === "" ? root : above, `${scanDir()}/moved`);
-      // What it holds is spelled as before.
-      repoIn(real, "a");
-      await page();
-      expect(background).not.toHaveBeenCalled();
-      repoIn(folder, "cloned");
-      if (on.get(folder) === inode(folder)) fake.heard(folder, "cloned");
+    /** A clone in `folder` is found by the one rescan a minute later, or,
+     *  where that is only looked at, once it was. */
+    const finds = async ({ comes, background, scans }: Wired, folder: string, looked: boolean) => {
+      const asked = background.mock.calls.length;
+      const clone = await comes(folder, "clone");
+      if (looked) {
+        pass(LOOK_EVERY_MS);
+        await settled();
+      }
+      pass(RESCAN_AFTER_MS - 1);
       await settled();
-      pass(RESCAN_AFTER_MS);
-      await calledTimes(background, 1);
+      expect(background).toHaveBeenCalledTimes(asked);
+      pass(1);
+      await calledTimes(background, asked + 1);
       await settled(100);
-      expect(scans.repos().toSorted()).toEqual([`${folder}/a`, `${folder}/cloned`]);
-      expect(log).not.toHaveBeenCalled();
-    }
-  );
+      expect(scans.repos()).toContain(clone);
+    };
+
+    const setUpRow = async (rootOnly: boolean) => {
+      const base = scanDir();
+      const root = mkdir(base, "code");
+      const group = mkdir(root, "group");
+      mkdir(root, "other");
+      const wired = await asWired(root, { rootOnly });
+      /** The watch has it scanned, whatever it was that told it to. */
+      const own = async () => {
+        const asked = wired.background.mock.calls.length;
+        if (wired.watched().includes(root)) {
+          wired.heard(root, null);
+          pass(RESCAN_AFTER_MS);
+        } else pass(POLL_EVERY_MS);
+        await calledTimes(wired.background, asked + 1);
+        await settled(100);
+      };
+      return { wired, base, root, group, own };
+    };
+
+    it.each(rows)("$place $what, by $by", async ({ what, place, own: byOwn, rootOnly }) => {
+      const { wired, base, root, group, own } = await setUpRow(rootOnly);
+      const { page, disk, watched, watchFolder, background } = wired;
+      const at = place === "root" ? root : group;
+      const scan = byOwn ? own : page;
+      const opened = watchFolder.mock.calls.length;
+      await changes[what]({ at, aside: `${base}/aside`, scan, disk });
+      await scan();
+
+      const then = watchedThen[what][place];
+      const folders = (then ?? []).map((folder) => root + folder);
+      expect(watched()).toEqual(rootOnly ? folders.slice(0, 1) : folders);
+      if (what === "as it was") expect(watchFolder).toHaveBeenCalledTimes(opened);
+      // No rescan armed: only the poll, or the look at the folders below.
+      const looked = rootOnly && folders.length > 1;
+      expect(vi.getTimerCount()).toBe(then === null || looked ? 1 : 0);
+
+      if (then === null) {
+        // Nothing to clone into, till it is there again.
+        const asked = background.mock.calls.length;
+        repoIn(root, "clone");
+        pass(POLL_EVERY_MS);
+        await calledTimes(background, asked + 1);
+        await settled(100);
+        expect(wired.scans.repos()).toEqual([`${root}/clone`]);
+        expect(watched()).toEqual([root]);
+        return;
+      }
+      const into = then.includes("/group") ? at : root;
+      await finds(wired, into, looked && into !== root);
+    });
+
+    it.each([
+      { by: "a page's scan", own: false, rootOnly: false },
+      { by: "a page's scan, one watch open", own: false, rootOnly: true },
+      { by: "its own", own: true, rootOnly: false },
+      { by: "its own, one watch open", own: true, rootOnly: true }
+    ])("a folder come untold since the last one, by $by", async ({ own: byOwn, rootOnly }) => {
+      const { wired, root, group, own } = await setUpRow(rootOnly);
+      const come = mkdir(root, "come");
+      await (byOwn ? own : wired.page)();
+      const folders = [root, come, group, `${root}/other`];
+      expect(wired.watched()).toEqual(rootOnly ? [root] : folders);
+      expect(vi.getTimerCount()).toBe(rootOnly ? 1 : 0);
+      await finds(wired, come, rootOnly);
+    });
+
+    // A page's that is late is told to no one till it answers.
+    it.each([
+      { place: "root", by: "a page's scan", own: false },
+      { place: "inside", by: "a page's scan", own: false },
+      { place: "root", by: "its own", own: true },
+      { place: "inside", by: "its own", own: true }
+    ] as const)("late, silent at $place, by $by", async ({ place, own: byOwn }) => {
+      const { wired, root, group } = await setUpRow(false);
+      const { disk, watched, heard, scans, background } = wired;
+      const folders = [root, group, `${root}/other`];
+      let answer!: () => void;
+      disk.silent[place] = new Promise((resolve) => (answer = resolve));
+      if (byOwn) {
+        heard(root, null);
+        pass(RESCAN_AFTER_MS);
+        await calledTimes(background, 1);
+      } else void scans.rescan();
+      await settled();
+      pass(2 * 60_000);
+      await settled();
+      expect(watched()).toEqual(byOwn ? [] : folders);
+
+      answer();
+      await settled(100);
+      expect(watched()).toEqual(folders);
+      expect(vi.getTimerCount()).toBe(0);
+      await finds(wired, group, false);
+    });
+
+    it("one the platform does not watch stays polled, whoever has it scanned", async () => {
+      const { wired, group, own } = await setUpRow(false);
+      const { failed, watched, page, comes, background, scans, log } = wired;
+      failed(group, new Error("EIO"));
+      await settled();
+      for (const scan of [page, own, page]) {
+        await scan();
+        expect(watched()).toEqual([]);
+        expect(vi.getTimerCount()).toBe(1);
+      }
+      expect(log).toHaveBeenCalledTimes(1);
+      const asked = background.mock.calls.length;
+      const clone = await comes(group, "clone");
+      pass(POLL_EVERY_MS);
+      await calledTimes(background, asked + 1);
+      await settled(100);
+      expect(scans.repos()).toEqual([clone]);
+    });
+  });
+
+  it("watches the folder that took the place a link in the directory leads to, once a page's scan has seen it", async () => {
+    // By a folder above it renamed and made anew.
+    const [above, root] = [mkdir(scanDir(), "above"), mkdir(scanDir(), "code")];
+    const real = mkdir(above, "group");
+    const group = `${root}/group`;
+    fs.symlinkSync(real, group, "junction");
+    const { scans, background, page, comes } = await asWired(root);
+    fs.renameSync(above, `${scanDir()}/moved`);
+    // What it holds is spelled as before.
+    repoIn(real, "a");
+    await page();
+    expect(background).not.toHaveBeenCalled();
+    await comes(group, "cloned");
+    pass(RESCAN_AFTER_MS);
+    await calledTimes(background, 1);
+    await settled(100);
+    expect(scans.repos().toSorted()).toEqual([`${group}/a`, `${group}/cloned`]);
+  });
 
   it("polls a directory a page's scan found not to be there, though its watch was not told", async () => {
     const root = mkdir(scanDir(), "code");
@@ -1260,6 +1497,25 @@ describe("createScanDirWatch", () => {
     await calledTimes(background, 1);
     await settled(100);
     expect(scans.repos()).toEqual([`${root}/cloned`]);
+  });
+
+  it("hears again of what comes to a linked disk that was away for one of a page's scans", async () => {
+    const [disk, root] = [mkdir(scanDir(), "disk"), scanDir()];
+    fs.symlinkSync(disk, `${root}/ext`, "junction");
+    const { scans, page } = await asWired(root, onDisk);
+    await settled(300);
+
+    fs.renameSync(disk, `${disk}-away`);
+    await page();
+    fs.renameSync(`${disk}-away`, disk);
+    await page();
+    // Past the rescan its own watch may have asked for as it went.
+    await passLooking(RESCAN_AFTER_MS + 5000);
+    repoIn(disk, "new");
+    await settled(300);
+    const listed = () => scans.repos().includes(`${root}/ext/new`);
+    await passLooking(LOOK_EVERY_MS + RESCAN_AFTER_MS + 5000, listed);
+    expect(scans.repos()).toEqual([`${root}/ext/new`]);
   });
 
   it("keeps no one from renaming or deleting a folder it watches, or the directory", async () => {
