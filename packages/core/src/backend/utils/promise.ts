@@ -38,3 +38,14 @@ export function evalPromises<X, Y>(
     }
   });
 }
+
+/** What `reading` answers, or null once `deadline` (epoch ms) has passed: a
+ *  look at a disk that does not answer (a network share gone away) never
+ *  ends. It is not stopped, only no longer waited for. */
+export function answerBy<T>(deadline: number, reading: Promise<T>): Promise<T | null> {
+  let late: NodeJS.Timeout | undefined;
+  const timeUp = new Promise<null>((resolve) => {
+    late = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now()));
+  });
+  return Promise.race([reading, timeUp]).finally(() => clearTimeout(late));
+}

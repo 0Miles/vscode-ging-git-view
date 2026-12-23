@@ -199,13 +199,19 @@ function createColumns(welcome: HTMLElement): WelcomeColumns {
   };
 }
 
-/** Fill `column` with `html`, the keyboard staying on the button it was on, if
- *  that is still there: the host sends its state again on its own, each time
- *  it has worked the recent changes out. */
+/** Fill `column` with `html`. The host sends its state again on its own, each
+ *  time it has worked the recent changes out: a column it says the same of is
+ *  left as it is, since a button being pressed must be the one still there
+ *  when the press ends; in one it does not, the keyboard stays on the button
+ *  it was on, if that is still there. */
 function fillColumn(column: HTMLElement, html: string): void {
+  // Read back as the page writes what it holds, to be told from it.
+  const made = document.createElement("div");
+  made.innerHTML = html;
+  if (made.innerHTML === column.innerHTML) return;
   const held = document.activeElement;
   const from = held instanceof HTMLElement && column.contains(held) ? held : null;
-  column.innerHTML = html;
+  column.replaceChildren(...Array.from(made.childNodes));
   if (from === null) return;
   Array.from(column.querySelectorAll<HTMLElement>("button"))
     .find(

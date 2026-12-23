@@ -286,6 +286,32 @@ for (const width of [900, 320]) {
   });
 }
 
+for (const { pressed, selector, asks } of [
+  { pressed: "Open Folder", selector: ".welcomeAction", asks: { command: "openFolder" } },
+  {
+    pressed: "a recent repository",
+    selector: ".recentOpen",
+    asks: { command: "openRecent", path: WELCOME.recent[0].path }
+  },
+  {
+    pressed: "a worktree of the recent changes",
+    selector: ".changedOpen",
+    asks: { command: "openChangedWorktree", path: WELCOME.changed[0].path }
+  }
+]) {
+  test(`a press on ${pressed} is not lost when the host sends the same state before it ends (#763)`, async ({
+    page
+  }) => {
+    await hostSays(page, welcomeState());
+    await page.locator(selector).first().hover();
+    await page.mouse.down();
+    await hostSays(page, welcomeState());
+    await page.mouse.up();
+
+    expect((await posted(page)).slice(2)).toEqual([asks]);
+  });
+}
+
 test("the main area says the recent changes are being worked out, then that there are none", async ({
   page
 }) => {

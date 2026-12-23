@@ -5,13 +5,18 @@
  * caller's thread; nothing of it is kept across sessions. */
 
 import type { WorktreeActivity } from "@ging/core/backend/queries/worktreeActivity";
+import { answerBy } from "@ging/core/backend/utils/promise";
 import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
 import { abbrevCommit } from "@ging/core/backend/utils/string";
 import { listedWorktreeUnusable, type RepoIdentity } from "@ging/core/extension/repoWorktrees";
 import type { HostLogger } from "@ging/core/host/ports";
-import type { RecentChangeEntry, RecentRepoEntry } from "@ging/webview/desktop/welcome/protocol";
+import type { RecentChangeEntry } from "@ging/webview/desktop/welcome/protocol";
 
 import type { RecentRepos } from "./recentRepos";
+
+/** How long a worktree's folder may take to say that it is there: one on a
+ *  network share gone away must not hold the list back for ever. */
+const FOLDER_TIMEOUT_MS = 5000;
 
 export type RecentChanges = {
   /** The worktrees as last worked out, less those of a repository no longer
@@ -56,38 +61,58 @@ export function createRecentChanges({
   onChange
 }: RecentChangesDeps): RecentChanges {
   let last: RecentChangeEntry[] | null = null;
+  /** Folders being looked at now, some since an earlier run. */
+  const looking = new Set<string>();
   let checking = false;
   let checkAgain = false;
   let disposed = false;
 
-  const entriesOf = async (repo: RecentRepoEntry): Promise<RecentChangeEntry[]> => {
-    const worktrees = (await identify(repo.path))?.worktrees ?? [];
-    const entries = await Promise.all(
-      worktrees.map(async (entry) => {
-        if (listedWorktreeUnusable(entry) !== null || !(await isUsable(entry.path))) return null;
-        const { changedAt, dirty } = await activity(entry.path);
-        return {
-          path: entry.path,
-          repo: repo.path,
-          name: repo.name,
-          branch: entry.branch ?? abbrevCommit(entry.head ?? ""),
-          changedAt,
-          dirty
-        };
-      })
-    );
-    return entries.filter((entry) => entry !== null);
+  /** Whether `folder` is there; null when it does not say in time, or a look
+   *  at it from an earlier run has still not ended. Such a look holds one of
+   *  the few threads every read of the disk shares, so no other is started
+   *  beside it. */
+  const usable = async (folder: string): Promise<boolean | null> => {
+    if (looking.has(folder)) return null;
+    looking.add(folder);
+    const look = isUsable(folder).finally(() => looking.delete(folder));
+    return answerBy(Date.now() + FOLDER_TIMEOUT_MS, look);
   };
+
+  /** What `worktree` did last; null when its folder is not there, or does not
+   *  say so in time. */
+  const activityOf = async (worktree: string): Promise<WorktreeActivity | null> =>
+    (await usable(worktree)) === true ? activity(worktree) : null;
 
   /** Every worktree there is to list, each once: the recent list's order,
    *  then git's, where nothing else orders them. */
   const workOut = async (): Promise<RecentChangeEntry[]> => {
     const repos = recent.list().filter((repo) => !repo.missing);
-    const entries = (
-      await Promise.all(repos.map((repo) => entriesOf(repo).catch(() => [])))
-    ).flat();
+    const listed = await Promise.all(
+      repos.map(async (repo) => {
+        const identity = await identify(repo.path).catch(() => null);
+        const worktrees = identity?.worktrees ?? [];
+        return { repo, worktrees: worktrees.filter((one) => listedWorktreeUnusable(one) === null) };
+      })
+    );
+    const folders = new Set(listed.flatMap(({ worktrees }) => worktrees.map((one) => one.path)));
+    const activities = new Map(
+      await Promise.all(
+        [...folders].map(
+          async (folder) => [folder, await activityOf(folder).catch(() => null)] as const
+        )
+      )
+    );
     const seen = new Set<string>();
-    return entries
+    return listed
+      .flatMap(({ repo, worktrees }) =>
+        worktrees.flatMap((one) => {
+          const did = activities.get(one.path) ?? null;
+          const branch = one.branch ?? abbrevCommit(one.head ?? "");
+          return did === null
+            ? []
+            : [{ path: one.path, repo: repo.path, name: repo.name, branch, ...did }];
+        })
+      )
       .filter((entry) => !seen.has(entry.path) && seen.add(entry.path))
       .toSorted(byLastChange);
   };

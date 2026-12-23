@@ -3,6 +3,7 @@ import * as path from "node:path";
 
 import { type GitRunOptions, runWithin } from "@ging/core/backend/gitRun";
 import { parseWorkingTreeStatus } from "@ging/core/backend/queries/workingTreeStatus";
+import { answerBy } from "@ging/core/backend/utils/promise";
 
 /** How long the reads may take when the caller sets no deadline: a status of
  *  a large working tree not in the disk cache takes many seconds. */
@@ -68,11 +69,14 @@ export async function worktreeActivity(
   const { staged, unstaged, conflicted } = parseWorkingTreeStatus(listed ?? "");
   // git lists the untracked files last, so they are the end of `unstaged`.
   const changed = new Set([...staged, ...conflicted, ...unstaged].map((file) => file.path));
-  const mtimes = await Promise.all(
-    [...changed].slice(0, lookedAt).map((file) => mtimeOf(path.join(git.repoPath, file)))
+  const mtimes = await answerBy(
+    deadline,
+    Promise.all(
+      [...changed].slice(0, lookedAt).map((file) => mtimeOf(path.join(git.repoPath, file)))
+    )
   );
   const seconds = Number.parseInt(committed ?? "", 10);
-  const times = [Number.isNaN(seconds) ? null : seconds * 1000, ...mtimes].filter(
+  const times = [Number.isNaN(seconds) ? null : seconds * 1000, ...(mtimes ?? [])].filter(
     (time) => time !== null
   );
   return {
