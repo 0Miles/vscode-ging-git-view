@@ -80,11 +80,17 @@ export async function changesIn(
     // The paths below are named from `folder`: it has to be the top.
     if (submodule && (await here("rev-parse", "--show-prefix")) !== "\n") return null;
     const status = ["status", "--porcelain", "--branch", "-z", "--ignore-submodules=dirty"];
-    const out = await here(...SHOW_UNTRACKED, ...status);
+    // Both at once, neither needing the other's, and both over before anything
+    // else is done, one failing or not: a removal may be next.
+    const [listed, staged] = await Promise.allSettled([
+      here(...SHOW_UNTRACKED, ...status),
+      here("ls-files", "--stage", "-z")
+    ]);
+    if (listed.status === "rejected" || staged.status === "rejected") return null;
+    const [out, index] = [listed.value, staged.value];
     const header = out.startsWith("## ") ? out.indexOf("\0") : -1;
     if (header === -1) return null;
     const changed = changedEntries(out.slice(header + 1));
-    const index = await here("ls-files", "--stage", "-z");
     // It failed the same way, unless there is no file to list: none committed,
     // or, on a branch with no commit yet, none that is not among the changes.
     if (index === "" && changed.length === 0 && !out.startsWith(NO_COMMITS_YET)) {
