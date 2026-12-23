@@ -136,8 +136,13 @@ export function createRecentChanges({
 }: RecentChangesDeps): RecentChanges {
   /** By the repository's path on the recent list, or as a scan found it. */
   const workedOut = new Map<string, WorkedOut>();
-  /** Folders being looked at now, some since an earlier run. */
-  const looking = new Set<string>();
+  /** Folders being looked at now, some since an earlier run: the look. */
+  const looking = new Map<string, Promise<boolean>>();
+  /** What scans found through a link, whose real path the OS is being asked
+   *  for: how git lists each. And that of those it told too late, for the next
+   *  who asks. */
+  const resolving = new Map<string, Promise<string>>();
+  const cameLate = new Map<string, string>();
   /** The list was worked out once, if only to be empty. */
   let once = false;
   let checking = false;
@@ -174,7 +179,9 @@ export function createRecentChanges({
   const due = (asked: Asked): string[] => {
     // Only what a scan has just read: no other folder is looked at while no
     // page shows, for on a disk that does not answer each look holds a thread.
-    if (asked === "new") return scanned.repos().filter((folder) => !workedOut.has(folder));
+    if (asked === "new") {
+      return scanned.repos().filter((folder) => !workedOut.has(folder) && !resolving.has(folder));
+    }
     return sources().flatMap(({ folder }) => {
       const known = workedOut.get(folder);
       if (known === undefined || asked === "all") return [folder];
@@ -186,8 +193,9 @@ export function createRecentChanges({
 
   /** Look at `folder`, which nothing else does now: whether it is there. */
   const look = (folder: string): Promise<boolean> => {
-    looking.add(folder);
-    return isUsable(folder).finally(() => looking.delete(folder));
+    const under = isUsable(folder).finally(() => looking.delete(folder));
+    looking.set(folder, under);
+    return under;
   };
 
   /** Whether `folder` is there; null when it does not say in time, or a look
@@ -204,14 +212,39 @@ export function createRecentChanges({
   const activityOf = async (worktree: string): Promise<WorktreeActivity | null> =>
     (await usable(worktree)) === true ? activity(worktree) : null;
 
+  /** The real path of `repo`, or `repo` when the OS cannot say. One asked for
+   *  at a time, as in `usable`. */
+  const resolved = (repo: string): Promise<string> => {
+    const under = resolving.get(repo);
+    if (under !== undefined) return under;
+    const asked = realpath(repo)
+      .then((real) => (real === null ? repo : getPathFromStr(real)))
+      .finally(() => resolving.delete(repo));
+    resolving.set(repo, asked);
+    return asked;
+  };
+
   /** `repo` as git lists it among `worktrees`: a scan may have come to it
-   *  through a link. As it was found when git lists none. */
-  const spelledByGit = async (repo: string, worktrees: WorktreeEntry[]): Promise<string> => {
+   *  through a link. As it was found when git lists none; null while the OS
+   *  does not say in time, and once it does, what is not worked out for that
+   *  is. */
+  const spelledByGit = async (repo: string, worktrees: WorktreeEntry[]): Promise<string | null> => {
     const isListed = (folder: string) => worktrees.some((one) => one.path === folder);
     if (worktrees.length === 0 || isListed(repo) || !scanned.repos().includes(repo)) return repo;
-    const real = await answerBy(Date.now() + FOLDER_TIMEOUT_MS, realpath(repo));
-    const spelled = real === null ? repo : getPathFromStr(real);
-    return isListed(spelled) ? spelled : repo;
+    const asOne = (real: string) => (isListed(real) ? real : repo);
+    const late = cameLate.get(repo);
+    if (late !== undefined) {
+      cameLate.delete(repo);
+      return asOne(late);
+    }
+    const asked = resolved(repo);
+    const real = await answerBy(Date.now() + FOLDER_TIMEOUT_MS, asked);
+    if (real !== null) return asOne(real);
+    void asked.then((told) => {
+      cameLate.set(repo, asOne(told));
+      run("new");
+    });
+    return null;
   };
 
   /** Work out every worktree of `repos`, each worktree once though two of
@@ -242,17 +275,21 @@ export function createRecentChanges({
     );
     const at = timed ? now() : null;
     for (const { repo, key, main, own, worktrees } of listed) {
+      // Which of the worktrees it is, is not known yet.
+      if (own === null && !timed) continue;
       const entries = worktrees.flatMap((one) => {
         const did = timed ? (activities.get(one.path) ?? null) : { changedAt: null, dirty: null };
         const branch = one.branch ?? abbrevCommit(one.head ?? "");
         return did === null ? [] : [{ path: one.path, branch, ...did }];
       });
-      workedOut.set(repo, { at, key, main, own, entries });
+      workedOut.set(repo, { at, key, main, own: own ?? repo, entries });
       // There after all; one gone since this began may not be.
       for (const { path: folder } of entries) if (goneBefore.has(folder)) gone.delete(folder);
     }
     const kept = new Set([...recent.list().map((repo) => repo.path), ...scanned.repos()]);
-    for (const repo of workedOut.keys()) if (!kept.has(repo)) workedOut.delete(repo);
+    for (const known of [workedOut, cameLate]) {
+      for (const repo of known.keys()) if (!kept.has(repo)) known.delete(repo);
+    }
   };
 
   const run = (asked: Asked) => {
@@ -267,7 +304,8 @@ export function createRecentChanges({
     void workOut(repos, asked !== "new").then(() => {
       checking = false;
       if (disposed) return;
-      if (asked === "new") logger?.log(`recent changes: found: ${repos.join(", ")}`);
+      const found = asked === "new" ? repos.filter((repo) => workedOut.has(repo)) : [];
+      if (found.length > 0) logger?.log(`recent changes: found: ${found.join(", ")}`);
       once = true;
       onChange();
       if (again === null) return;
@@ -309,7 +347,17 @@ export function createRecentChanges({
   };
 
   /** `folder`, which a scan came to, as git lists it. */
-  const own = (folder: string) => workedOut.get(folder)?.own ?? folder;
+  const own = (folder: string) => cameLate.get(folder) ?? workedOut.get(folder)?.own ?? folder;
+
+  /** `folder`, which the scans found no more, listed as `at`, was looked at:
+   *  whether it is `there`. */
+  const lookedAtLeft = (folder: string, at: string, there: boolean) => {
+    if (disposed || there || scanned.repos().includes(folder)) return;
+    const wasListed = list()?.some((one) => one.path === at);
+    gone.add(at);
+    logger?.log(`recent changes: no longer found: ${folder}`);
+    if (wasListed) onChange();
+  };
 
   /** Whether each of `left` is there, the one after the other: while one does
    *  not answer, the others stay as they are. */
@@ -319,18 +367,15 @@ export function createRecentChanges({
     if (next === undefined) return;
     const [folder, at] = next;
     left.delete(folder);
-    // Looked at for a page already, which says so itself.
-    if (!looking.has(at)) {
+    const under = looking.get(at);
+    if (under === undefined) {
       lookingAtLeft = true;
       const there = await look(at).catch(() => true);
       lookingAtLeft = false;
-      if (disposed) return;
-      if (!there && !scanned.repos().includes(folder)) {
-        const wasListed = list()?.some((one) => one.path === at);
-        gone.add(at);
-        logger?.log(`recent changes: no longer found: ${folder}`);
-        if (wasListed) onChange();
-      }
+      lookedAtLeft(folder, at, there);
+    } else {
+      // For a page, which waits for it no longer than its limit.
+      void under.catch(() => true).then((there) => lookedAtLeft(folder, at, there));
     }
     await lookAtLeft();
   };

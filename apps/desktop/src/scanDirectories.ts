@@ -36,8 +36,8 @@ export type ScanDirectories = {
    *  path once: none in one that cannot be read, or not scanned yet. */
   repos(directory?: string): string[];
   /** The folders the last scan of `directory` read, by path, each with the
-   *  names of the folders in it then: no repository is one, nor a folder that
-   *  could not be read (#766). */
+   *  folders in it then: no repository is one, nor a folder that could not be
+   *  read (#766). */
   foldersRead(directory: string): FoldersRead;
   /** Whether `directory` said, when last looked at, what is in it or that it
    *  cannot be read: false while it does not answer, or was never looked at
@@ -64,7 +64,11 @@ export type ScanDirectories = {
   dispose(): void;
 };
 
-export type FoldersRead = ReadonlyMap<string, readonly string[]>;
+/** What was in a folder read, by name: which folder each was (core's
+ *  `folderIdentity`). */
+export type FoldersIn = ReadonlyMap<string, string>;
+
+export type FoldersRead = ReadonlyMap<string, FoldersIn>;
 
 type ScanDirectoriesDeps = {
   /** The global tier. */
@@ -76,11 +80,12 @@ type ScanDirectoriesDeps = {
    *  them. */
   search: (
     directory: string,
-    onRead: (folder: string, names: readonly string[]) => void
+    onRead: (folder: string, inside: FoldersIn) => void
   ) => Promise<string[]>;
   /** The time it is, in epoch ms. */
   now?: () => number;
-  /** What `list`, `repos` or `pending` says changed. */
+  /** What `list`, `repos` or `pending` says changed, or a folder that did not
+   *  answer does. */
   onChange: () => void;
 };
 
@@ -107,7 +112,7 @@ export async function isReadableDirectory(directory: string): Promise<boolean> {
 export function searchScanDirectory(
   directory: string,
   gitPath: string,
-  onRead?: (folder: string, names: readonly string[]) => void
+  onRead?: (folder: string, inside: FoldersIn) => void
 ): Promise<string[]> {
   return searchDirectoryForRepos(directory, SCAN_DEPTH, gitPath, [], {
     onlyBelow: true,
@@ -158,7 +163,10 @@ export function createScanDirectories({
     if (disposed || !directories.includes(directory)) return;
     const before = scanned.get(directory);
     scanned.set(directory, { at: now(), repos, read, answers });
-    if (before === undefined || !sameRepos(before.repos, repos)) onChange();
+    // That it has nothing, once it says so itself, is news to whoever held on
+    // to what it had while it did not answer (#766).
+    const answered = answers && before?.answers === false;
+    if (before === undefined || answered || !sameRepos(before.repos, repos)) onChange();
   };
 
   const run = async (directory: string): Promise<void> => {
@@ -168,9 +176,9 @@ export function createScanDirectories({
     if ((await answerBy(Date.now() + FOLDER_TIMEOUT_MS, reading)) === null) {
       record(directory, null, undefined, false);
     }
-    const read = new Map<string, readonly string[]>();
+    const read = new Map<string, FoldersIn>();
     const searched = (await reading)
-      ? search(directory, (folder, names) => read.set(folder, names))
+      ? search(directory, (folder, inside) => read.set(folder, inside))
       : null;
     record(directory, (await searched?.catch(() => null)) ?? null, read);
     if (again.has(directory) && !disposed && directories.includes(directory)) return run(directory);

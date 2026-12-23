@@ -3,6 +3,7 @@ import * as path from "node:path";
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { folderIdentity } from "@ging/core/backend/utils/repoSearch";
 import type { StateStore } from "@ging/core/host/ports";
 import {
   createScanDirectories,
@@ -366,6 +367,30 @@ describe("createScanDirectories", () => {
     expect(scans.answers("/net")).toBe(true);
   });
 
+  it("tells it when a folder that did not answer says that it is not there, and only then (#766)", async () => {
+    vi.useFakeTimers();
+    const disk: Record<string, string[]> = { "/code": ["/code/a"] };
+    let answer!: (there: boolean) => void;
+    const isReadable = vi.fn<Deps["isReadable"]>(
+      async (directory) => disk[directory] !== undefined
+    );
+    const { scans, onChange } = setUp(disk, { isReadable });
+    scans.add(["/code"]);
+    await vi.advanceTimersByTimeAsync(0);
+    delete disk["/code"];
+    isReadable.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    void scans.rescan();
+    await vi.advanceTimersByTimeAsync(5000);
+    onChange.mockClear();
+
+    answer(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scans.answers("/code")).toBe(true);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    await scans.rescan();
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
   it("says nothing once disposed of, and scans nothing more", async () => {
     const first = held<string[]>();
     const search = vi.fn<(directory: string) => Promise<string[]>>(() => first.promise);
@@ -411,18 +436,20 @@ describe("a scan of the disk (real git)", () => {
     expect(scans.list().map((entry) => entry.unreadable)).toEqual([false, true, true]);
 
     // No repository, nor one too deep to be asked about, is read (#766).
-    expect(new Map(scans.foldersRead(dir))).toEqual(
-      new Map([
-        [dir, ["a", "group"]],
-        [`${dir}/group`, ["b", "deep"]]
-      ])
-    );
+    const read = scans.foldersRead(dir);
+    expect([...read].map(([folder, inside]) => [folder, [...inside.keys()]])).toEqual([
+      [dir, ["a", "group"]],
+      [`${dir}/group`, ["b", "deep"]]
+    ]);
+    // Which folder each was, by what tells it from another of its name.
+    expect(read.get(dir)?.get("a")).toBe(await folderIdentity(`${dir}/a`));
     expect(scans.foldersRead(`${dir}/gone`).size).toBe(0);
 
     repoIn(`${dir}/new`);
     fs.mkdirSync(`${dir}/group/.git`);
     await scans.rescan();
-    expect(scans.foldersRead(dir).get(`${dir}/group`)).toEqual([".git", "b", "deep"]);
+    const inGroup = scans.foldersRead(dir).get(`${dir}/group`);
+    expect([...(inGroup ?? new Map()).keys()]).toEqual([".git", "b", "deep"]);
     expect(scans.repos().toSorted()).toEqual([`${dir}/a`, `${dir}/group/b`, `${dir}/new`]);
   });
 

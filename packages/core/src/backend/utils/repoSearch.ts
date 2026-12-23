@@ -4,23 +4,21 @@ import { isGitRepository, isUntrustedRepository } from "@ging/core/backend/utils
 import { submodulePathsFromGitmodules } from "@ging/core/backend/utils/gitmodules";
 import { evalPromises } from "@ging/core/backend/utils/promise";
 
-async function isDirectory(path: string): Promise<boolean> {
-  return fs
-    .stat(path)
-    .then((s) => s.isDirectory())
-    .catch(() => false);
+/** Which folder `path` names, through a link, or which `.git`, which may be a
+ *  file — one deleted and made anew is another, though at the same path — or
+ *  null when it names none. The time it was made as well as its inode: a file
+ *  system may give a new folder the inode of one just deleted. */
+export async function folderIdentity(path: string): Promise<string | null> {
+  const stat = await fs.stat(path, { bigint: true }).catch(() => null);
+  if (stat === null || !(stat.isDirectory() || path.endsWith("/.git"))) return null;
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 }
 
-/** Whether `dir` has a `.git` entry (a directory for a normal clone, or a
- *  gitlink file for a submodule) — one stat, no spawn. It does not prove a
- *  repository (git may not recognise the entry), and unlike `isGitRepository`
- *  it is false for a subfolder of a repository. */
-async function hasGitEntry(dir: string): Promise<boolean> {
-  return fs
-    .stat(dir + "/.git")
-    .then(() => true)
-    .catch(() => false);
-}
+/** The `.git` entry of `dir` (a directory for a normal clone, or a gitlink
+ *  file for a submodule), or null when it has none — one stat, no spawn. It
+ *  does not prove a repository (git may not recognise the entry), and unlike
+ *  `isGitRepository` it says none for a subfolder of a repository. */
+const gitEntry = (dir: string): Promise<string | null> => folderIdentity(dir + "/.git");
 
 /**
  * Resolve the git submodules declared in `repo`'s `.gitmodules` to their repo
@@ -32,13 +30,14 @@ async function submoduleRepos(repo: string): Promise<string[]> {
   if (content === null) return [];
   const dirs = submodulePathsFromGitmodules(content).map((p) => repo + "/" + p);
   const checks = await evalPromises(dirs, 2, async (dir) =>
-    (await hasGitEntry(dir)) ? dir : null
+    (await gitEntry(dir)) === null ? null : dir
   );
   return checks.filter((d): d is string => d !== null);
 }
 
-/** Told a folder a search walked, and the names of the folders in it. */
-type OnRead = (folder: string, names: string[]) => void;
+/** Told a folder a search walked, and the folders in it by name, each with
+ *  its `folderIdentity`. */
+type OnRead = (folder: string, inside: ReadonlyMap<string, string>) => void;
 
 /**
  * The repositories in `directory` and up to `maxDepth` folders below it, each
@@ -56,8 +55,8 @@ type OnRead = (folder: string, names: string[]) => void;
  * repository is not among those found (#765). With `untrusted`, what is found
  * may be nobody's the user knows: git is asked by `isUntrustedRepository`.
  * `onRead` is told each folder walked, one before those below it, with the
- * names of the folders seen in it, and `.git` where it has one git takes for
- * no repository (#766).
+ * folders seen in it, and `.git` where it has one git takes for no repository
+ * (#766).
  */
 export function searchDirectoryForRepos(
   directory: string,
@@ -89,8 +88,8 @@ async function search(
 
   // A `.git` entry git does not take for a repository (an empty folder, say)
   // is not one, and the walk goes on below it.
-  const hasEntry = await hasGitEntry(directory);
-  const isRepo = (askGit || hasEntry) && (await isRepository(directory));
+  const entry = await gitEntry(directory);
+  const isRepo = (askGit || entry !== null) && (await isRepository(directory));
   if (isRepo) {
     // Also surface any git submodules declared in the repo's .gitmodules.
     return [directory, ...(await submoduleRepos(directory))];
@@ -105,21 +104,18 @@ async function search(
     return [];
   }
 
-  const dirs: string[] = [];
-  for (let i = 0; i < dirContents.length; i++) {
-    if (dirContents[i] !== ".git" && (await isDirectory(directory + "/" + dirContents[i]))) {
-      dirs.push(directory + "/" + dirContents[i]);
-    }
+  const dirs = new Map<string, string>();
+  for (const name of dirContents) {
+    if (name === ".git") continue;
+    const identity = await folderIdentity(directory + "/" + name);
+    if (identity !== null) dirs.set(name, identity);
   }
 
-  // One that came since it was looked for has not been asked about.
-  onRead?.(directory, [
-    ...(hasEntry ? [".git"] : []),
-    ...dirs.map((dir) => dir.slice(directory.length + 1))
-  ]);
+  // Not a `.git` that came since it was looked for: git was not asked.
+  onRead?.(directory, entry === null ? dirs : new Map([[".git", entry], ...dirs]));
 
-  const results = await evalPromises(dirs, 2, (dir) =>
-    search(dir, maxDepth - 1, isRepository, knownRepoPaths, false, onRead)
+  const results = await evalPromises([...dirs.keys()], 2, (name) =>
+    search(directory + "/" + name, maxDepth - 1, isRepository, knownRepoPaths, false, onRead)
   );
   return results.flat();
 }

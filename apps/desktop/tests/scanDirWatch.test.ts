@@ -8,6 +8,7 @@ import { identifyRepository } from "@ging/core/extension/repoWorktrees";
 import { createRecentChanges } from "@ging/desktop/recentChanges";
 import {
   createScanDirectories,
+  type FoldersIn,
   isReadableDirectory,
   type ScanDirectories,
   searchScanDirectory
@@ -53,14 +54,16 @@ const repoIn = (...parts: string[]) => path.posix.dirname(mkdir(...parts, ".git"
 /** What a scan of `dir` finds and reads where the repositories are `repos`,
  *  without asking git, whose client leaves timers of its own. */
 function scanOf(dir: string, repos: string[] = []): Scan {
-  const read = new Map<string, string[]>();
+  const read = new Map<string, FoldersIn>();
   const walk = (folder: string, levels: number) => {
     if (levels === 0 || repos.includes(folder)) return;
-    const names = fs
-      .readdirSync(folder, { withFileTypes: true })
-      .flatMap((entry) => (entry.isDirectory() ? [entry.name] : []));
-    read.set(folder, names);
-    for (const name of names) if (name !== ".git") walk(`${folder}/${name}`, levels - 1);
+    const inside = new Map<string, string>();
+    for (const name of fs.readdirSync(folder)) {
+      const stat = fs.statSync(`${folder}/${name}`, { bigint: true });
+      if (stat.isDirectory()) inside.set(name, `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`);
+    }
+    read.set(folder, inside);
+    for (const name of inside.keys()) if (name !== ".git") walk(`${folder}/${name}`, levels - 1);
   };
   walk(dir, 2);
   return { repos, read };
@@ -68,8 +71,8 @@ function scanOf(dir: string, repos: string[] = []): Scan {
 
 /** What the scan of `dir` the app does finds and reads. */
 async function realScan(dir: string): Promise<Scan> {
-  const read = new Map<string, readonly string[]>();
-  const repos = await searchScanDirectory(dir, "git", (folder, names) => read.set(folder, names));
+  const read = new Map<string, FoldersIn>();
+  const repos = await searchScanDirectory(dir, "git", (folder, inside) => read.set(folder, inside));
   return { repos, read };
 }
 
@@ -167,6 +170,32 @@ function deadDisk(folders: string[]) {
     syncBuiltinESMExports();
   });
   return { held: () => waiting.length, back };
+}
+
+/** Have what is under `share`, a network share as Windows spells one, be what
+ *  is under `folder`. No other spelling of it is there. */
+function mount(share: string, folder: string): void {
+  const { stat, readdir } = fs.promises;
+  const at = (asked: unknown) => {
+    const spelled = String(asked);
+    return spelled.startsWith(`${share}/`) ? folder + spelled.slice(share.length) : spelled;
+  };
+  const spies = [
+    vi
+      .spyOn(fs.promises, "stat")
+      .mockImplementation(((asked: unknown, ...rest: [never]) =>
+        stat(at(asked), ...rest)) as typeof stat),
+    vi
+      .spyOn(fs.promises, "readdir")
+      .mockImplementation(((asked: unknown, ...rest: [never]) =>
+        readdir(at(asked), ...rest)) as typeof readdir)
+  ];
+  // For the search, which has them by name.
+  syncBuiltinESMExports();
+  onTestFinished(() => {
+    for (const spy of spies) spy.mockRestore();
+    syncBuiltinESMExports();
+  });
 }
 
 /** Real time enough for the looks at the disk under way to end. */
@@ -493,6 +522,36 @@ describe("createScanDirWatch", () => {
       await calledTimes(rescan, 2);
     });
 
+    it.each([
+      { what: "a folder", name: "app", before: ["app"], make: ["app", ".git"] },
+      { what: "the .git of one", name: ".git", before: [".git"], make: [".git", "refs"] }
+    ])(
+      "finds out that $what there gave way to another of its name between two looks",
+      async ({ name, before, make }) => {
+        const root = scanDir();
+        const group = mkdir(root, "group");
+        const was = mkdir(group, ...before);
+        const { watch, rescan } = setUpRoot();
+        watch.watch([root]);
+        await calledTimes(rescan, 1);
+        await settled();
+        await passLooking(LOOK_EVERY_MS * 2);
+
+        // Moved away, not deleted: a file system may give a new folder the
+        // number of one just deleted.
+        fs.renameSync(was, `${scanDir()}/${name}`);
+        mkdir(group, ...make);
+        pass(LOOK_EVERY_MS);
+        await settled();
+        pass(RESCAN_AFTER_MS);
+        await calledTimes(rescan, 2);
+        await settled();
+        // Once: that one is known from then on.
+        await passLooking(LOOK_EVERY_MS + RESCAN_AFTER_MS);
+        expect(rescan).toHaveBeenCalledTimes(2);
+      }
+    );
+
     it("rescans for no file there, nor for anything in a repository", async () => {
       const root = scanDir();
       const group = mkdir(root, "group");
@@ -777,7 +836,14 @@ describe("createScanDirWatch", () => {
   it.each([
     { what: "came to", change: (group: string) => mkdir(group, "late") },
     { what: "went from", change: (group: string) => fs.rmdirSync(`${group}/old`) },
-    { what: "made a repository of", change: (group: string) => mkdir(group, ".git") }
+    { what: "made a repository of", change: (group: string) => mkdir(group, ".git") },
+    {
+      what: "took another's place in",
+      change: (group: string) => {
+        fs.renameSync(`${group}/old`, `${scanDir()}/old`);
+        mkdir(group, "old");
+      }
+    }
   ])("rescans for what $what a folder between the scan and the watch", async ({ change }) => {
     const root = scanDir();
     const group = mkdir(root, "group");
@@ -870,6 +936,33 @@ describe("createScanDirWatch", () => {
     await settled();
     expect(rescan).toHaveBeenCalledTimes(1);
   });
+
+  // As a network share is spelled on Windows, where `/srv/share` is another
+  // place.
+  it.each([
+    { how: "with every folder watched", rootOnly: false },
+    { how: "with one watch open", rootOnly: true }
+  ])(
+    "rescans a directory on a network share only once a folder came, $how",
+    async ({ rootOnly }) => {
+      const disk = scanDir();
+      mount("//srv/share", disk);
+      mkdir(disk, "code", "group", "a");
+      const root = "//srv/share/code";
+      const { watch, heard, watched, rescan, scanned } = setUp({ rootOnly });
+      watch.watch([root]);
+      await scanned(1);
+      expect(watched()).toEqual(rootOnly ? [root] : [root, `${root}/group`]);
+      await passLooking(LOOK_EVERY_MS + RESCAN_AFTER_MS);
+      expect(rescan).toHaveBeenCalledTimes(1);
+
+      mkdir(disk, "code", "came");
+      heard(root, "came");
+      await settled();
+      pass(RESCAN_AFTER_MS);
+      await scanned(2);
+    }
+  );
 
   it("polls a directory with a folder that does not answer, and scans it no more until it does", async () => {
     const root = scanDir();

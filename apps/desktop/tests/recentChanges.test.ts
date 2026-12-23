@@ -99,6 +99,18 @@ const hoursAgo = (hours: number) => Date.now() - hours * 3_600_000;
 /** Let whatever can go on without anything more do so. */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 10));
 
+/** Move the timers by hand till the test ends; `turns` is `settled` then. */
+function fakeTimers(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+}
+const { setImmediate: soon } = globalThis;
+const turns = async (left = 20): Promise<void> => {
+  if (left === 0) return;
+  await new Promise((resolve) => soon(resolve));
+  await turns(left - 1);
+};
+
 const paths = (list: RecentChangeEntry[] | null) => list?.map((entry) => entry.path);
 
 const named = (list: RecentChangeEntry[] | null) =>
@@ -1175,25 +1187,21 @@ describe("findNew (#766)", () => {
     expect(rows()).toEqual([]);
   });
 
-  it("sends every row again once a slow scan directory has answered, as the app wires them", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    onTestFinished(() => void vi.useRealTimers());
-    const { setImmediate: soon } = globalThis;
-    const turns = async (left = 20): Promise<void> => {
-      if (left === 0) return;
-      await new Promise((resolve) => soon(resolve));
-      await turns(left - 1);
-    };
+  /** The scans of `/r`, which find `found`, and the recent changes, wired as
+   *  the app has them, a new tab's page `shown` or none: with what it is sent. */
+  const asWired = async (found: string[], shown: boolean) => {
+    fakeTimers();
     const isReadable = vi.fn<(directory: string) => Promise<boolean>>(async () => true);
-    let sent: string[] | undefined;
-    const send = () => (sent = paths(changes.list()));
+    const deleted = new Set<string>();
+    const page: { sent?: string[] } = {};
+    const send = () => (page.sent = paths(changes.list()));
     const scans = createScanDirectories({
       store: { get: (_key, initial) => initial, update: async () => {} },
       isReadable,
-      search: async () => ["/r/app", "/r/li"],
+      search: async () => found,
       onChange: () => {
         send();
-        changes.check();
+        if (shown) changes.check();
         changes.findNew();
       }
     });
@@ -1202,22 +1210,106 @@ describe("findNew (#766)", () => {
       [listed("/r/app")],
       { "/r/app": [worktree("/r/app")], "/r/li": [worktree("/r/li")] },
       {},
-      { scanned: scans, onChange: () => void send() }
+      {
+        scanned: scans,
+        onChange: () => void send(),
+        isUsable: async (folder) => !deleted.has(folder)
+      }
     );
     scans.add(["/r"]);
     await turns();
-    expect(sent).toEqual(["/r/app", "/r/li"]);
+    /** Scan `/r` again, which does not answer for 5 seconds: what has it do
+     *  so. */
+    const slowly = async () => {
+      let answer!: (there: boolean) => void;
+      isReadable.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      void scans.rescan();
+      vi.advanceTimersByTime(5000);
+      await turns();
+      return async (there: boolean) => {
+        answer(there);
+        await turns();
+      };
+    };
+    return { page, deleted, slowly };
+  };
 
+  it("sends every row again once a slow scan directory has answered, as the app wires them", async () => {
+    const { page, slowly } = await asWired(["/r/app", "/r/li"], true);
+    expect(page.sent).toEqual(["/r/app", "/r/li"]);
+
+    const answer = await slowly();
+    // What was opened is not the scan directory's to hide.
+    expect(page.sent).toEqual(["/r/app"]);
+    await answer(true);
+    expect(page.sent).toEqual(["/r/app", "/r/li"]);
+  });
+
+  it("drops what was in a deleted scan directory that is slow to say it is gone, no page showing, as the app wires them", async () => {
+    const { page, deleted, slowly } = await asWired(["/r/app"], false);
+    expect(page.sent).toEqual(["/r/app"]);
+
+    deleted.add("/r/app");
+    const answer = await slowly();
+    expect(page.sent).toEqual(["/r/app"]);
+    await answer(false);
+    expect(page.sent).toEqual([]);
+  });
+
+  it("drops a deleted worktree that a page's look at was slow to find gone", async () => {
+    const worktrees = { "/r/app": app, "/r/app-fix": app };
+    const isUsable = vi.fn<NonNullable<Deps["isUsable"]>>(async () => true);
+    const { changes, checked, clock, finds, scan, rows } = setUpScans(worktrees, { isUsable });
+    await finds("/r/app");
+    await checked();
+    await finds("/r/app", "/r/app-fix");
+
+    // Only the one found since is worked out: `/r/app` still lists it too.
+    clock.now += 1000;
     let answer!: (there: boolean) => void;
-    isReadable.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
-    void scans.rescan();
+    isUsable.mockImplementation((folder) =>
+      folder === "/r/app-fix" ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(true)
+    );
+    changes.check();
+    await settled();
+    scan.repos = ["/r/app"];
+    changes.findNew();
+    await settled();
+    expect(rows()?.map(([folder]) => folder)).toContain("/r/app-fix");
+
+    answer(false);
+    await settled();
+    expect(rows()?.map(([folder]) => folder)).toEqual(["/r/app"]);
+    expect(isUsable.mock.calls.filter(([folder]) => folder === "/r/app-fix")).toHaveLength(2);
+  });
+
+  it("lists a repository found through a link once the OS says where it leads, however late, and asks it once", async () => {
+    fakeTimers();
+    let answer!: (real: string) => void;
+    const realpath = vi.fn<NonNullable<Deps["realpath"]>>(
+      () => new Promise((resolve) => (answer = resolve))
+    );
+    const { changes, scan, rows } = setUpScans(
+      { "/s/link": [worktree("/r/app")], "/s/li": [worktree("/s/li")] },
+      { realpath }
+    );
+    scan.repos = ["/s/link"];
+    changes.findNew();
+    await turns();
     vi.advanceTimersByTime(5000);
     await turns();
-    // What was opened is not the scan directory's to hide.
-    expect(sent).toEqual(["/r/app"]);
-    answer(true);
+    // Not known to be none.
+    expect(changes.list()).toBeNull();
+    // Not asked again beside the look that holds a thread.
+    scan.repos = ["/s/link", "/s/li"];
+    changes.findNew();
     await turns();
-    expect(sent).toEqual(["/r/app", "/r/li"]);
+    expect(rows()).toEqual([["/s/li", null, null]]);
+
+    answer("/r/app");
+    await turns();
+    expect(rows()?.map(([folder]) => folder)).toEqual(["/r/app", "/s/li"]);
+    expect(realpath).toHaveBeenCalledTimes(1);
   });
 
   it("goes on listing an opened repository when the scan directory it is in is taken off the list", async () => {

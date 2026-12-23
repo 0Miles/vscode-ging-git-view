@@ -10,9 +10,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { answerBy, evalPromises } from "@ging/core/backend/utils/promise";
+import { folderIdentity } from "@ging/core/backend/utils/repoSearch";
 import type { HostLogger } from "@ging/core/host/ports";
 
-import type { FoldersRead } from "./scanDirectories";
+import type { FoldersIn, FoldersRead } from "./scanDirectories";
 
 /** How long after the first folder came or went in a scan directory it is
  *  rescanned: whatever else does by then is found by the same scan. */
@@ -49,7 +50,7 @@ export type WatchFolder = (
 ) => { close(): void };
 
 /** What a scan found: the repositories, and the folders it read for them, by
- *  path as it spells them, each with the names of the folders it saw in it. */
+ *  path as it spells them, each with the folders it saw in it. */
 export type Scan = { repos: readonly string[]; read: FoldersRead };
 
 export type ScanDirWatchDeps = {
@@ -69,19 +70,15 @@ export type ScanDirWatchDeps = {
   rootOnly?: boolean;
 };
 
-/** Which folder a path names — one deleted and made anew is another, though
- *  at the same path — or null when it names none. */
-type FolderIdentity = string | null;
-
 /** A folder a watch is open on. */
 type WatchedFolder = {
   watcher: { close(): void };
   /** The folder it was when that began. */
-  was: FolderIdentity;
+  was: string;
   /** The folders in it, as read once the watch was open and as heard of
    *  since: never read anew, or one that came meanwhile would be taken for
    *  known before its event is. */
-  inside: Promise<Map<string, FolderIdentity>>;
+  inside: Promise<Map<string, string>>;
   /** Whether it is still there is being looked at. */
   looking: boolean;
   /** Why the watch failed, once it did. */
@@ -117,31 +114,28 @@ const watchFolderOnDisk: WatchFolder = (folder, onEvent, onError) => {
   return watcher;
 };
 
-/** The folder at `at`, through a link as the scan reads it, or the `.git`
- *  there, which may be a file. */
-async function identityOf(at: string): Promise<FolderIdentity> {
-  const stat = await fs.promises.stat(at, { bigint: true }).catch(() => null);
-  if (stat === null || !(stat.isDirectory() || path.posix.basename(at) === ".git")) return null;
-  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
-}
+/** `name` in `folder`, spelled as the scan does: `path.posix.join` would make
+ *  another place of `//server/share`, a network share on Windows. */
+const inFolder = (folder: string, name: string): string => `${folder}/${name}`;
 
 /** The folders directly in `folder`, by name, and its `.git`; none when it
  *  cannot be read. One look at a time: one on a disk that does not answer
  *  holds one of the few threads every read of the disk shares, for good. */
-async function foldersIn(folder: string): Promise<Map<string, FolderIdentity>> {
+async function foldersIn(folder: string): Promise<Map<string, string>> {
   const entries = await fs.promises.readdir(folder, { withFileTypes: true }).catch(() => []);
   const found = await evalPromises(
     entries.filter((entry) => !entry.isFile() || entry.name === ".git"),
     1,
-    async ({ name }) => [name, await identityOf(path.posix.join(folder, name))] as const
+    async ({ name }) => [name, await folderIdentity(inFolder(folder, name))] as const
   );
-  return new Map(found.filter(([, identity]) => identity !== null));
+  return new Map(found.flatMap(([name, was]) => (was === null ? [] : [[name, was] as const])));
 }
 
-/** Whether the folders `inside` one are those a scan `saw` in it. No clock is
- *  asked: a disk's own may not be the app's. */
-const asSeen = (inside: Map<string, FolderIdentity>, saw: readonly string[]): boolean =>
-  inside.size === saw.length && saw.every((name) => inside.has(name));
+/** Whether the folders `inside` one are those a scan `saw` in it, and none
+ *  another of the same name. No clock is asked: a disk's own may not be the
+ *  app's. */
+const asSeen = (inside: FoldersIn, saw: FoldersIn): boolean =>
+  inside.size === saw.size && [...saw].every(([name, was]) => inside.get(name) === was);
 
 /** Watch `folder` no more. */
 function close(at: ScanDir, folder: string): void {
@@ -241,7 +235,7 @@ export function createScanDirWatch({
     watched.error ??= error;
     if (watched.looking) return;
     watched.looking = true;
-    const now = await identityOf(folder);
+    const now = await folderIdentity(folder);
     watched.looking = false;
     if (at.folders.get(folder) !== watched) return;
     if (now === watched.was) {
@@ -272,7 +266,7 @@ export function createScanDirWatch({
       return;
     }
     const inside = await watched.inside;
-    const now = await identityOf(path.posix.join(folder, name));
+    const now = await folderIdentity(inFolder(folder, name));
     if (at.folders.get(folder) !== watched) return;
     // A file, or a folder that is still the one it was.
     if (now === (inside.get(name) ?? null)) {
@@ -286,9 +280,9 @@ export function createScanDirWatch({
 
   /** Watch `folder`, which a scan read and `saw` those folders in, if no watch
    *  is open on it: what came or went before one was is rescanned for. */
-  const watchOne = async (at: ScanDir, folder: string, saw: readonly string[]): Promise<void> => {
+  const watchOne = async (at: ScanDir, folder: string, saw: FoldersIn): Promise<void> => {
     if (at.gone || at.unwatchable) return;
-    const was = await identityOf(folder);
+    const was = await folderIdentity(folder);
     if (at.gone || at.unwatchable) return;
     // Deleted and made anew: the watch open is on the one deleted.
     if (at.folders.get(folder)?.was !== was) close(at, folder);
@@ -306,7 +300,7 @@ export function createScanDirWatch({
         (error) => void lookAgain(at, folder, error)
       );
     } catch (e) {
-      if ((await identityOf(folder)) === was) giveUp(at, `${folder}: ${String(e)}`);
+      if ((await folderIdentity(folder)) === was) giveUp(at, `${folder}: ${String(e)}`);
       else rescanLater(at);
       return;
     }
