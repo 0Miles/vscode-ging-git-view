@@ -26,6 +26,18 @@ export type RecentRepoEntry = {
   missing: boolean;
 };
 
+/** One scan directory (#765): a folder whose repositories are among the
+ *  recent changes, though the app never opened them. */
+export type ScanDirectoryEntry = {
+  /** What the page hands back to remove it. */
+  path: string;
+  /** Its folder's name. */
+  name: string;
+  /** It could not be read when last looked at: deleted, on a disk not mounted
+   *  now, or not the user's to read. */
+  unreadable: boolean;
+};
+
 /** One worktree of the recent changes (#763): of the repositories on the
  *  recently opened list, each worktree they have, opened in the app or not. */
 export type RecentChangeEntry = {

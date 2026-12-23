@@ -115,7 +115,7 @@ type RecentReposDeps = {
 };
 
 /** The paths `value` lists, each once; null when it is no list. */
-function pathList(value: unknown): string[] | null {
+export function pathList(value: unknown): string[] | null {
   return Array.isArray(value)
     ? [...new Set(value.filter((p): p is string => typeof p === "string"))]
     : null;

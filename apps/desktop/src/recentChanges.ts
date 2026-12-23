@@ -21,9 +21,10 @@ import type { RecentRepos } from "./recentRepos";
 const ASKED_AT_ONCE = 4;
 
 /** How long what was worked out of a repository stands before it is worked
- *  out again (#764): going back and forth between Tabs must not ask git each
- *  time. */
-const STANDS_FOR_MS = 30_000;
+ *  out again (#764), and what a scan directory was found to hold before it is
+ *  scanned again (#765): going back and forth between Tabs must not ask git
+ *  each time. */
+export const STANDS_FOR_MS = 30_000;
 
 /** How long a worktree's folder may take to say that it is there: one on a
  *  network share gone away must not hold the list back for ever. */
