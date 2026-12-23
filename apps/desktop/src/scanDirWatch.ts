@@ -132,6 +132,18 @@ const watchFolderOnDisk: WatchFolder = (folder, onEvent, onError) => {
  *  another place of `//server/share`, a network share on Windows. */
 const inFolder = (folder: string, name: string): string => `${folder}/${name}`;
 
+/** Whether `one` and `other` may be two spellings of one name: they are alike
+ *  but for letter case and how an accent is composed. An event has the
+ *  spelling whoever made or deleted the folder used; a scan, the disk's own.
+ *  Only a disk can say whether they are one, for on another both may be there. */
+const alike = (one: string, other: string): boolean => {
+  const [a, b] = [one, other].map((name) => name.normalize("NFC").toUpperCase());
+  return a === b;
+};
+
+/** The names in `folder`, as the disk spells them. */
+const namesIn = (folder: string): Promise<string[]> => fs.promises.readdir(folder).catch(() => []);
+
 /** The folders directly in `folder`, by name, and its `.git`; none when it
  *  cannot be read. One look at a time: one on a disk that does not answer
  *  holds one of the few threads every read of the disk shares, for good. */
@@ -285,22 +297,32 @@ export function createScanDirWatch({
       return;
     }
     if (changed) {
-      if (name === path.posix.basename(folder)) await lookAgain(at, folder);
+      if (alike(name, path.posix.basename(folder))) await lookAgain(at, folder);
       return;
     }
     const inside = await watched.inside;
-    const now = await folderIdentity(inFolder(folder, name));
-    if (at.folders.get(folder) !== watched) return;
-    const known = inside.get(name) ?? null;
-    const listed = at.read.get(folder)?.inside.get(name) ?? null;
-    // A file, or a folder that is still the one it was.
-    if (now === known && now === listed) {
-      if (now === null) await lookAgain(at, folder);
-      return;
+    const saw = at.read.get(folder)?.inside ?? new Map<string, string>();
+    const known = [...inside.keys(), ...saw.keys()].filter((one) => alike(one, name));
+    let spelled = [name];
+    if (!known.includes(name) && (await folderIdentity(inFolder(folder, name))) !== null) {
+      spelled = (await namesIn(folder)).filter((one) => alike(one, name));
+      // By no name the disk gives: a short one of Windows', say.
+      if (spelled.length === 0) rescanLater(at);
     }
-    if (now === null) inside.delete(name);
-    else inside.set(name, now);
-    rescanLater(at);
+    // Each folder that may be meant, by its own name.
+    await evalPromises([...new Set([...known, ...spelled])], 1, async (one) => {
+      const now = await folderIdentity(inFolder(folder, one));
+      if (at.folders.get(folder) !== watched) return;
+      const listed = at.read.get(folder)?.inside.get(one) ?? null;
+      // A file, or a folder that is still the one it was.
+      if (now === (inside.get(one) ?? null) && now === listed) {
+        if (now === null) await lookAgain(at, folder);
+        return;
+      }
+      if (now === null) inside.delete(one);
+      else inside.set(one, now);
+      rescanLater(at);
+    });
   };
 
   /** Hold what is known to be in `folder`, which is `watched`, against what a
@@ -315,10 +337,13 @@ export function createScanDirWatch({
     // One at a time, as `foldersIn`.
     await evalPromises(differ, 1, async (name) => {
       const known = inside.get(name);
-      const now = await folderIdentity(inFolder(folder, name));
+      const seen = saw.get(name);
+      let now = await folderIdentity(inFolder(folder, name));
+      // One renamed by letter case alone is still there by its old name, on a
+      // disk that takes the one for the other.
+      if (now !== null && seen === undefined && !(await namesIn(folder)).includes(name)) now = null;
       // Closed, or told of it meanwhile.
       if (at.folders.get(folder) !== watched || inside.get(name) !== known) return;
-      const seen = saw.get(name);
       const asSaw = now === (seen ?? null);
       // There, as the scan saw it: its event may be yet to come.
       if (asSaw && now !== null) return;

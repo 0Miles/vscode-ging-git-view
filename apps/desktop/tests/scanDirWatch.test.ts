@@ -233,6 +233,12 @@ async function passLooking(ms: number, until = () => false): Promise<void> {
   await passLooking(ms - step, until);
 }
 
+/** What a disk makes of a name: the same of one in another case or with its
+ *  accents composed another way; each its own; or a short one of Windows'. */
+const alike = (name: string) => name.normalize("NFC").toLowerCase();
+const exact = (name: string) => name;
+const short = (name: string) => (name === "PROGRA~1" ? "Program Files" : name);
+
 describe("createScanDirWatch", () => {
   it("watches each directory and the folders right below it, no repository", async () => {
     const root = scanDir();
@@ -1487,6 +1493,273 @@ describe("createScanDirWatch", () => {
     });
   });
 
+  // An event has the spelling whoever made or deleted the folder used, and a
+  // scan the one the disk gives. As measured on macOS: exFAT gives `cafe\u0301`
+  // and tells `caf\u00e9`; HFS+ tells the one as it comes, the other as it
+  // goes; APFS tells `app` when that is what was deleted of its `App`.
+  describe("a folder told in another spelling than the disk's", () => {
+    const composed = "caf\u00e9";
+    const decomposed = "cafe\u0301";
+
+    /** A scan directory on a disk of its own ways, whatever the one the tests
+     *  run on: it gives names as they are put there, and takes one for another
+     *  where `reads` makes the same of them. */
+    const onDiskThat = async (reads: (name: string) => string, names: string[] = []) => {
+      const root = scanDir();
+      /** Where each really is. */
+      const real = new Map<string, string>();
+      let made = 0;
+      const put = (name: string) => void real.set(name, repoIn(root, `real${++made}`));
+      const take = (name: string) => {
+        rmrf(real.get(name)!);
+        real.delete(name);
+      };
+      const rename = (from: string, to: string) => {
+        real.set(to, real.get(from)!);
+        real.delete(from);
+      };
+      for (const name of names) put(name);
+      const { stat, readdir } = fs.promises;
+      const at = (asked: unknown) => {
+        const [name, ...below] = String(asked)
+          .slice(root.length + 1)
+          .split("/");
+        if (!String(asked).startsWith(`${root}/`)) return String(asked);
+        const found = [...real.keys()].find((one) => reads(one) === reads(name));
+        return [found === undefined ? `${root}/none` : real.get(found)!, ...below].join("/");
+      };
+      const listing = vi.spyOn(fs.promises, "readdir").mockImplementation((async (
+        asked: string,
+        options?: { withFileTypes: boolean }
+      ) => {
+        if (asked !== root) return readdir(at(asked), options as never);
+        return options?.withFileTypes
+          ? [...real.keys()].map((name) => ({ name, isFile: () => false }))
+          : [...real.keys()];
+      }) as never);
+      const looking = vi
+        .spyOn(fs.promises, "stat")
+        .mockImplementation(((asked: unknown, ...rest: [never]) =>
+          stat(at(asked), ...rest)) as typeof stat);
+      // For the search, which has them by name.
+      syncBuiltinESMExports();
+      onTestFinished(() => {
+        listing.mockRestore();
+        looking.mockRestore();
+        syncBuiltinESMExports();
+      });
+
+      const identity = (folder: string) => {
+        const { dev, ino, birthtimeNs } = fs.statSync(folder, { bigint: true });
+        return `${dev}:${ino}:${birthtimeNs}`;
+      };
+      /** What is on it now, all repositories. */
+      const scan = (): Scan => ({
+        repos: [...real.keys()].map((name) => `${root}/${name}`),
+        read: new Map([
+          [
+            root,
+            {
+              was: identity(root),
+              inside: new Map([...real].map(([name, folder]) => [name, identity(folder)]))
+            }
+          ]
+        ])
+      });
+      let listed: readonly string[] = [];
+      const rescan = vi.fn<ScanDirWatchDeps["rescan"]>(async () => {
+        const found = scan();
+        listed = found.repos;
+        return found;
+      });
+      const { watch, heard } = setUp({ rescan });
+      watch.watch([root]);
+      await calledTimes(rescan, 1);
+      await settled();
+      listing.mockClear();
+      const tells = async (...told: string[]) => {
+        for (const name of told) heard(root, name);
+        await settled();
+      };
+      /** One rescan is due, finds `found`, and has no other follow. */
+      const rescansOnceFor = async (...found: string[]) => {
+        const asked = rescan.mock.calls.length;
+        expect(vi.getTimerCount()).toBe(1);
+        pass(RESCAN_AFTER_MS);
+        await calledTimes(rescan, asked + 1);
+        await settled();
+        expect(listed).toEqual(found.map((name) => `${root}/${name}`));
+        expect(vi.getTimerCount()).toBe(0);
+      };
+      return {
+        root,
+        watch,
+        rescan,
+        listing,
+        looking,
+        scan,
+        put,
+        take,
+        rename,
+        tells,
+        rescansOnceFor
+      };
+    };
+
+    const spellings = [
+      { disk: decomposed, comes: composed, goes: composed, as: "composed both times" },
+      { disk: decomposed, comes: decomposed, goes: composed, as: "composed as it goes" },
+      { disk: "App", comes: "App", goes: "app", as: "in another case as it goes" }
+    ];
+
+    it.each(spellings)(
+      "rescans once as it comes, and once as it goes, told $as",
+      async ({ disk, comes, goes }) => {
+        const { put, take, tells, rescansOnceFor } = await onDiskThat(alike);
+        put(disk);
+        await tells(comes);
+        await rescansOnceFor(disk);
+        take(disk);
+        await tells(goes);
+        await rescansOnceFor();
+      }
+    );
+
+    it.each(spellings)("rescans when only a scan has told of it, told $as", async (one) => {
+      const { root, watch, scan, put, take, tells, rescansOnceFor } = await onDiskThat(alike);
+      put(one.disk);
+      watch.saw(root, scan());
+      await settled();
+      expect(vi.getTimerCount()).toBe(0);
+      take(one.disk);
+      await tells(one.goes);
+      await rescansOnceFor();
+    });
+
+    it("rescans again when it goes while the rescan that has read it goes on", async () => {
+      const { rescan, scan, put, take, tells, rescansOnceFor } = await onDiskThat(alike);
+      put(decomposed);
+      await tells(composed);
+      let ends!: () => void;
+      rescan.mockImplementationOnce(async () => {
+        const found = scan();
+        await new Promise<void>((resolve) => (ends = resolve));
+        return found;
+      });
+      pass(RESCAN_AFTER_MS);
+      await calledTimes(rescan, 2);
+      take(decomposed);
+      await tells(composed);
+      ends();
+      await settled();
+      await rescansOnceFor();
+    });
+
+    it("rescans once for one renamed by case alone, and once as it goes after", async () => {
+      const { take, rename, tells, rescansOnceFor } = await onDiskThat(alike, ["App"]);
+      rename("App", "app");
+      await tells("App", "app");
+      await rescansOnceFor("app");
+      take("app");
+      await tells("APP");
+      await rescansOnceFor();
+    });
+
+    it("rescans for none renamed by case alone that a page's scan has seen since", async () => {
+      const { root, watch, rescan, scan, rename, take, tells, rescansOnceFor } = await onDiskThat(
+        alike,
+        ["App"]
+      );
+      rename("App", "app");
+      watch.saw(root, scan());
+      await settled();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(rescan).toHaveBeenCalledTimes(1);
+      take("app");
+      await tells("app");
+      await rescansOnceFor();
+    });
+
+    it.each([
+      { what: "composition", one: composed, other: decomposed },
+      { what: "case", one: "App", other: "app" }
+    ])(
+      "takes two whose names differ by $what alone for two, where the disk does",
+      async ({ one, other }) => {
+        const { put, take, tells, rescansOnceFor } = await onDiskThat(exact, [one]);
+        put(other);
+        await tells(other);
+        await rescansOnceFor(one, other);
+        // Neither came or went.
+        await tells(one, other);
+        expect(vi.getTimerCount()).toBe(0);
+        take(one);
+        await tells(one);
+        await rescansOnceFor(other);
+        put(one);
+        await tells(one);
+        await rescansOnceFor(other, one);
+        take(other);
+        await tells(other);
+        await rescansOnceFor(one);
+      }
+    );
+
+    it("rescans once for one told by a name the disk does not give, as Windows' short ones", async () => {
+      const { put, tells, rescansOnceFor } = await onDiskThat(short);
+      put("Program Files");
+      await tells("PROGRA~1");
+      await rescansOnceFor("Program Files");
+    });
+
+    it("reads the directory anew for no folder it knows, nor for a file, nor for what a scan alone has told of", async () => {
+      const { root, watch, scan, put, take, tells, listing } = await onDiskThat(alike, ["App"]);
+      await tells("App", "notes.txt");
+      put("untold");
+      watch.saw(root, scan());
+      await settled();
+      take("App");
+      watch.saw(root, scan());
+      await settled();
+      expect(listing).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("looks at no folder but the one told of", async () => {
+      const { root, put, tells, looking } = await onDiskThat(alike, ["other"]);
+      put(decomposed);
+      looking.mockClear();
+      await tells(composed);
+      expect(looking).toHaveBeenCalled();
+      expect(looking.mock.calls.map(([asked]) => asked)).not.toContain(`${root}/other`);
+    });
+
+    it("rescans once for one that came to a directory it cannot read just then", async () => {
+      const { put, listing, tells, rescansOnceFor } = await onDiskThat(alike);
+      put(decomposed);
+      listing.mockRejectedValueOnce(new Error("EACCES"));
+      await tells(composed);
+      await rescansOnceFor(decomposed);
+    });
+
+    it.each([
+      { disk: decomposed, told: composed },
+      { disk: "Code", told: "code" }
+    ])("hears of the directory itself, $disk, told as $told", async ({ disk, told }) => {
+      const above = scanDir();
+      const root = mkdir(above, disk);
+      const { watch, heard, scanned } = setUp();
+      watch.watch([root]);
+      await scanned(1);
+      fs.renameSync(root, `${above}/aside`);
+      mkdir(root);
+      heard(root, told, true);
+      await settled();
+      pass(RESCAN_AFTER_MS);
+      await scanned(2);
+    });
+  });
+
   it("applies a scan that ended while the watches were being opened once they are", async () => {
     const root = scanDir();
     const group = mkdir(root, "group");
@@ -1507,6 +1780,25 @@ describe("createScanDirWatch", () => {
     await settled();
     pass(RESCAN_AFTER_MS);
     await calledTimes(rescan, 2);
+  });
+
+  it("rescans for nothing a folder no longer watched told of last", async () => {
+    const root = scanDir();
+    const group = mkdir(root, "group");
+    const { watch, watched, heard } = setUp({ rescan: async (dir) => scanOf(dir) });
+    watch.watch([root]);
+    await settled();
+    const x = mkdir(group, "x");
+    const disk = deadDisk([x]);
+    heard(group, "x");
+    await reaches(disk.held, 1);
+    // A repository by now.
+    watch.saw(root, scanOf(root, [group]));
+    await settled();
+    expect(watched()).toEqual([root]);
+    disk.back();
+    await settled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   // A clone just begun is a plain folder to the scan, and on the last level
