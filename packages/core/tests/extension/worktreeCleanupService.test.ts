@@ -200,6 +200,22 @@ describe("the worktree cleanup payload", () => {
     }
   });
 
+  it("measures a detached HEAD against a local default branch named like a remote one", async () => {
+    const r = makeRepo();
+    const place = makeTempDir("ngg-wtc-");
+    try {
+      git(["branch", "-m", "main", "remotes/foo/main"], r);
+      git(["worktree", "add", "-q", "--detach", path.join(place, "merged")], r);
+      const { payload } = await cleanupFor().build(r);
+      expect(payload.defaultBranch).toBe("remotes/foo/main");
+      expect(payload.defaultBranchDate).toBeGreaterThan(0);
+      expect(byName(payload.candidates, (c) => c.facts.merged)).toEqual({ merged: true });
+    } finally {
+      rmrf(r);
+      rmrf(place);
+    }
+  });
+
   it("says it cannot tell a worktree's changes when git status fails, never clean", async () => {
     const failing = (r: string): SimpleGit => {
       const real = simpleGit(r);

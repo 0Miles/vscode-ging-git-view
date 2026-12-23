@@ -267,15 +267,20 @@ describe("checkBranchRedundancy, when a tag shares a branch's name", () => {
     }
   );
 
-  it("measures against the default branch, and dates that branch", async () => {
-    git(["tag", "main", "work"], tagged);
-    const r = await check("work", tagged);
-    expect(r).toMatchObject({
-      kind: "unmerged",
-      defaultBranch: "main",
-      defaultBranchDate: NOW
-    });
-    if (r.kind !== "unmerged") return;
-    expect(r.commits.map((c) => c.subject)).toEqual(["work-file"]);
-  });
+  // The second is a local branch too, for all its name.
+  it.each(["main", "remotes/foo/main"])(
+    "measures against %s, and dates that branch",
+    async (name) => {
+      if (name !== "main") git(["branch", "-m", "main", name], tagged);
+      git(["tag", name, "work"], tagged);
+      const r = await check("work", tagged);
+      expect(r).toMatchObject({
+        kind: "unmerged",
+        defaultBranch: name,
+        defaultBranchDate: NOW
+      });
+      if (r.kind !== "unmerged") return;
+      expect(r.commits.map((c) => c.subject)).toEqual(["work-file"]);
+    }
+  );
 });

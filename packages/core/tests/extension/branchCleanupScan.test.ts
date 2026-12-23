@@ -33,6 +33,29 @@ beforeAll(() => {
 
 afterAll(() => rmrf(repo));
 
+/** The payload of a deep check of `r`, showing its remote branches or not. */
+async function scanned(r: string, showRemote: boolean) {
+  const gitClientFor = (at: string) => simpleGit(at);
+  const cleanup = createBranchCleanup({
+    branchFacts: createBranchFacts({
+      readSnapshot: createGitSnapshotReader({ gitClientFor, gitPath: () => "git" }),
+      filterStore: { has: () => false, get: () => [], set: () => true },
+      resolveShowRemote: () => showRemote,
+      resolveExemptPatterns: () => [],
+      resolveInactiveThresholdDays: () => 0,
+      resolveShowSpecificBranches: () => [],
+      resolveShowCurrentBranchByDefault: () => false,
+      nowMs: () => Date.now()
+    }),
+    gitClientFor,
+    resolveShowRemote: () => showRemote,
+    resolveExemptPatterns: () => [],
+    dateType: () => "Author Date"
+  });
+  const { payload } = await cleanup.scan(r, { isCancelled: () => false, onProgress: () => {} });
+  return payload;
+}
+
 describe("the branch cleanup scan", () => {
   it("reads the branch facts once, however long the scan takes", async () => {
     const reader = createGitSnapshotReader({
@@ -82,34 +105,26 @@ describe("the branch cleanup scan", () => {
   ])("does not propose unmerged work when a tag is named like %s", async (_which, tag, at) => {
     git(["tag", tag, at], repo);
     try {
-      const gitClientFor = (r: string) => simpleGit(r);
-      const cleanup = createBranchCleanup({
-        branchFacts: createBranchFacts({
-          readSnapshot: createGitSnapshotReader({ gitClientFor, gitPath: () => "git" }),
-          filterStore: { has: () => false, get: () => [], set: () => true },
-          resolveShowRemote: () => false,
-          resolveExemptPatterns: () => [],
-          resolveInactiveThresholdDays: () => 0,
-          resolveShowSpecificBranches: () => [],
-          resolveShowCurrentBranchByDefault: () => false,
-          nowMs: () => Date.now()
-        }),
-        gitClientFor,
-        resolveShowRemote: () => false,
-        resolveExemptPatterns: () => [],
-        dateType: () => "Author Date"
-      });
-
-      const { payload } = await cleanup.scan(repo, {
-        isCancelled: () => false,
-        onProgress: () => {}
-      });
+      const payload = await scanned(repo, false);
 
       expect(payload.defaultBranch).toBe("main");
       expect(payload.candidates).toEqual([]);
       expect(payload.scannable).toBe(2);
     } finally {
       git(["tag", "-d", tag], repo);
+    }
+  });
+
+  it("does not propose the remote's default branch when its HEAD names a local one", async () => {
+    const r = makeRepo();
+    try {
+      git(["update-ref", "refs/remotes/origin/main", "refs/heads/main"], r);
+      git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main"], r);
+      const payload = await scanned(r, true);
+      expect(payload.defaultBranch).toBe("remotes/origin/main");
+      expect(payload.candidates).toEqual([]);
+    } finally {
+      rmrf(r);
     }
   });
 });

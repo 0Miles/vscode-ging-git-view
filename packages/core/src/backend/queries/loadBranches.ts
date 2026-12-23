@@ -1,11 +1,7 @@
 import type { SimpleGit } from "simple-git";
 
 import { isGitRepository } from "@ging/core/backend/utils/git";
-import {
-  branchKeyFromRefname,
-  parseRefnames,
-  refnameFromBranchKey
-} from "@ging/shared/backend/utils/branchRef";
+import { branchKeyFromRefname, parseRefnames } from "@ging/shared/backend/utils/branchRef";
 
 import { detectDefaultBranch } from "./defaultBranch";
 import { listWorktrees } from "./listWorktrees";
@@ -166,11 +162,11 @@ export async function loadBranches(
   const [, defaultBranch] = await Promise.all([readDates(), readDefaultBranch(), readWorktrees()]);
 
   if (defaultBranch !== null) {
-    result.defaultBranch = defaultBranch;
+    result.defaultBranch = defaultBranch.branch;
     try {
       const raw = await git.raw([
         "for-each-ref",
-        "--merged=" + refnameFromBranchKey(defaultBranch),
+        "--merged=" + defaultBranch.refname,
         "--format=%(refname)",
         ...refNamespaces(showRemoteBranches)
       ]);

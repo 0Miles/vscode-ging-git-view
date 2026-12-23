@@ -53,11 +53,15 @@ export function branchKeyFromRefname(refname: string): string | null {
   return null;
 }
 
-/** The full refname behind a branch-list-format ref — the inverse of
- *  {@link branchKeyFromRefname}, and the spelling to hand git as a revision:
- *  given a bare name, git prefers a tag over a branch of that name (#781). */
-export function refnameFromBranchKey(ref: string): string {
-  return (ref.startsWith(REMOTE_PREFIX) ? "refs/" : "refs/heads/") + ref;
+/** The full refname of the branch `ref` names, the inverse of
+ *  {@link branchKeyFromRefname}: the spelling to hand git as a revision, since
+ *  given a bare name git prefers a tag over a branch of that name (#781).
+ *
+ *  `refnames` are the repo's, to tell what `remotes/x` stands for: a local
+ *  branch may be called that too, and is meant when no remote one is. */
+export function refnameFromBranchKey(ref: string, refnames: ReadonlySet<string>): string {
+  const remote = "refs/" + ref;
+  return ref.startsWith(REMOTE_PREFIX) && refnames.has(remote) ? remote : "refs/heads/" + ref;
 }
 
 /** `git for-each-ref --format=%(refname)` output — full refnames, one per line —

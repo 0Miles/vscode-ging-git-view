@@ -183,6 +183,45 @@ describe("scanBranchRedundancy, when a tag shares a branch's name", () => {
     });
   });
 
+  // A local branch may itself be called `remotes/x`, the spelling a remote one
+  // is named by; git finds it by that name when no remote branch has it.
+  it.each([["without a tag"], ["with a tag of that name"]])(
+    "judges a local branch named like a remote one, %s",
+    async (tag) => {
+      git(["branch", "-m", "squashed", "remotes/x"], tagged);
+      if (tag !== "without a tag") git(["tag", "remotes/x", "refs/heads/work"], tagged);
+      git(["branch", "plain", "main"], tagged);
+
+      expect((await scan("remotes/x", "plain")).redundant).toEqual(["remotes/x", "plain"]);
+    }
+  );
+
+  it("does not take a tag for a local branch named like a remote one", async () => {
+    git(["branch", "-m", "work", "remotes/x"], tagged);
+    git(["tag", "remotes/x", "refs/heads/main"], tagged);
+
+    expect((await scan("remotes/x")).redundant).toEqual([]);
+  });
+
+  it("judges the remote branch when a local one is named like it", async () => {
+    git(["update-ref", "refs/remotes/origin/main", "refs/heads/main"], tagged);
+    git(["update-ref", "refs/remotes/origin/work", "refs/heads/work"], tagged);
+    git(["branch", "remotes/origin/work", "refs/heads/main"], tagged);
+
+    expect((await scan("remotes/origin/work")).redundant).toEqual([]);
+  });
+
+  it("measures against a local default branch named like a remote one", async () => {
+    git(["branch", "-m", "main", "remotes/foo/main"], tagged);
+    git(["tag", "remotes/foo/main", "refs/heads/work"], tagged);
+
+    expect(await scan("work", "squashed")).toEqual({
+      defaultBranch: "remotes/foo/main",
+      redundant: ["squashed"],
+      cancelled: false
+    });
+  });
+
   it("judges a detached HEAD, given as its full hash, by that commit", async () => {
     const work = out(tagged, "rev-parse", "refs/heads/work");
     const squashed = out(tagged, "rev-parse", "refs/heads/squashed");

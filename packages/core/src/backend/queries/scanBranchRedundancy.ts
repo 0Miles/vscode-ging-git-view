@@ -28,8 +28,8 @@ import { detectDefaultBranch } from "./defaultBranch";
 const eolRegex = /\r\n|\r|\n/g;
 
 export type ScanBranchRedundancyInput = {
-  /** The branches to judge, in the order progress should advance: each in
-   *  branch-list format, or a detached HEAD's full commit hash. */
+  /** The branches to judge, in the order progress should advance: each a
+   *  canonical ref, or a detached HEAD's full commit hash. */
   branches: readonly string[];
   /** Polled between branches so the user can stop a long scan. Nothing is
    *  undone — the verdicts already reached are returned. */
@@ -63,11 +63,11 @@ export async function scanBranchRedundancy(
   input: ScanBranchRedundancyInput
 ): Promise<ScanBranchRedundancyResult> {
   const none = { redundant: [], cancelled: false };
-  const defaultBranch = await detectDefaultBranch(git);
-  if (defaultBranch === null) return { defaultBranch: null, ...none };
+  const detected = await detectDefaultBranch(git);
+  if (detected === null) return { defaultBranch: null, ...none };
+  const { branch: defaultBranch, refname: basis, refnames } = detected;
 
   // Read once for the whole scan: every branch is compared against this.
-  const basis = refnameFromBranchKey(defaultBranch);
   const target = await tryRaw(git, ["rev-parse", basis + "^{tree}"]);
   if (target === null) return { defaultBranch: null, ...none };
   const targetTree = target.trim();
@@ -78,7 +78,7 @@ export async function scanBranchRedundancy(
     if (input.isCancelled?.() === true) {
       return { defaultBranch, redundant, cancelled: true };
     }
-    const rev = isCommitHash(branch) ? branch : refnameFromBranchKey(branch);
+    const rev = isCommitHash(branch) ? branch : refnameFromBranchKey(branch, refnames);
     // A failure here is "we could not judge this one", never "it is redundant":
     // unrelated histories, a ref that has since gone, and a git older than 2.38
     // all land on this branch of the code, and the safe reading of all three is
