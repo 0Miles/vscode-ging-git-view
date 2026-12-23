@@ -73,4 +73,43 @@ describe("the branch cleanup scan", () => {
     expect(payload.scannable).toBeGreaterThan(0);
     expect(reads).toBe(1);
   });
+
+  // #781: git prefers a tag over a branch of the same name, and both of these
+  // put a branch with unmerged work on the list, pre-ticked.
+  it.each([
+    ["the branch", "wip", "refs/heads/main"],
+    ["the default branch", "main", "refs/heads/wip"]
+  ])("does not propose unmerged work when a tag is named like %s", async (_which, tag, at) => {
+    git(["tag", tag, at], repo);
+    try {
+      const gitClientFor = (r: string) => simpleGit(r);
+      const cleanup = createBranchCleanup({
+        branchFacts: createBranchFacts({
+          readSnapshot: createGitSnapshotReader({ gitClientFor, gitPath: () => "git" }),
+          filterStore: { has: () => false, get: () => [], set: () => true },
+          resolveShowRemote: () => false,
+          resolveExemptPatterns: () => [],
+          resolveInactiveThresholdDays: () => 0,
+          resolveShowSpecificBranches: () => [],
+          resolveShowCurrentBranchByDefault: () => false,
+          nowMs: () => Date.now()
+        }),
+        gitClientFor,
+        resolveShowRemote: () => false,
+        resolveExemptPatterns: () => [],
+        dateType: () => "Author Date"
+      });
+
+      const { payload } = await cleanup.scan(repo, {
+        isCancelled: () => false,
+        onProgress: () => {}
+      });
+
+      expect(payload.defaultBranch).toBe("main");
+      expect(payload.candidates).toEqual([]);
+      expect(payload.scannable).toBe(2);
+    } finally {
+      git(["tag", "-d", tag], repo);
+    }
+  });
 });

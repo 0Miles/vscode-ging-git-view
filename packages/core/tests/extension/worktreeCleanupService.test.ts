@@ -167,6 +167,39 @@ describe("the worktree cleanup payload", () => {
     });
   });
 
+  // #781: git prefers a tag over a branch of the same name.
+  it("does not take a tag named like the branch for it", async () => {
+    git(["tag", "wip", "refs/heads/main"], repo);
+    try {
+      const { payload } = await cleanupFor().scan(repo, noHooks);
+      const names = payload.candidates.map((c) => path.basename(c.path));
+      expect(names).toContain("squashed");
+      expect(names).not.toContain("wip");
+    } finally {
+      git(["tag", "-d", "wip"], repo);
+    }
+  });
+
+  it("does not take a tag named like the default branch for the basis", async () => {
+    // The tag has `wip` and the squashed branch's own commit in it.
+    const tree = out(repo, "rev-parse", "refs/heads/main^{tree}");
+    const parents = ["-p", "refs/heads/wip", "-p", squashedHead];
+    git(["tag", "main", out(repo, "commit-tree", tree, ...parents, "-m", "tagged")], repo);
+    try {
+      const { payload } = await cleanupFor().scan(repo, noHooks);
+      expect(payload.defaultBranch).toBe("main");
+      expect(byName(payload.candidates, (c) => [c.facts.merged, c.facts.redundant])).toEqual({
+        done: [true, false],
+        squashed: [false, true],
+        "detached-merged": [true, false],
+        "detached-squashed": [false, true],
+        "done-dirty": [true, false]
+      });
+    } finally {
+      git(["tag", "-d", "main"], repo);
+    }
+  });
+
   it("says it cannot tell a worktree's changes when git status fails, never clean", async () => {
     const failing = (r: string): SimpleGit => {
       const real = simpleGit(r);

@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { simpleGit } from "simple-git";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { checkBranchRedundancy } from "@ging/core/backend/queries/branchRedundancy";
 
@@ -226,5 +226,56 @@ describe("checkBranchRedundancy (real git)", () => {
     } finally {
       rmrf(lone);
     }
+  });
+});
+
+// #781: git prefers a tag over a branch of the same name.
+describe("checkBranchRedundancy, when a tag shares a branch's name", () => {
+  const DAY = 86_400;
+  const NOW = 1_700_000_000;
+  let tagged: string;
+
+  // `main`, and `work` with a commit main lacks, dated a day later. No
+  // reflogs, so a basis is dated by its tip.
+  beforeEach(() => {
+    tagged = makeRepo();
+    git(["config", "core.logAllRefUpdates", "false"], tagged);
+    const commitAt = (name: string, date: number) => {
+      fs.writeFileSync(path.join(tagged, name), name);
+      git(["add", name], tagged);
+      git(["commit", "-qm", name, "--date", `@${date} +0000`], tagged);
+    };
+    commitAt("base", NOW);
+    git(["checkout", "-q", "-b", "work"], tagged);
+    commitAt("work-file", NOW + DAY);
+    git(["checkout", "-q", "main"], tagged);
+    fs.rmSync(path.join(tagged, ".git", "logs"), { recursive: true, force: true });
+  });
+
+  afterEach(() => rmrf(tagged));
+
+  // A remote branch comes from the page by its display ref.
+  it.each(["work", "origin/work"])(
+    "judges %s and lists its commits, not the tag's",
+    async (ref) => {
+      git(["update-ref", "refs/remotes/origin/work", "refs/heads/work"], tagged);
+      git(["tag", ref, "main"], tagged);
+      const r = await check(ref, tagged);
+      expect(r).toMatchObject({ kind: "unmerged", defaultBranch: "main" });
+      if (r.kind !== "unmerged") return;
+      expect(r.commits.map((c) => c.subject)).toEqual(["work-file"]);
+    }
+  );
+
+  it("measures against the default branch, and dates that branch", async () => {
+    git(["tag", "main", "work"], tagged);
+    const r = await check("work", tagged);
+    expect(r).toMatchObject({
+      kind: "unmerged",
+      defaultBranch: "main",
+      defaultBranchDate: NOW
+    });
+    if (r.kind !== "unmerged") return;
+    expect(r.commits.map((c) => c.subject)).toEqual(["work-file"]);
   });
 });

@@ -1,6 +1,7 @@
 import type { SimpleGit } from "simple-git";
 
 import {
+  branchKeyFromRefname,
   parseRefnames,
   PRIMARY_BRANCHES,
   REMOTE_PREFIX,
@@ -65,17 +66,17 @@ export async function resolveDefaultBranch(
   const heads = await Promise.all(
     remotes.map(async (remote) => {
       try {
-        const raw = await git.raw(["symbolic-ref", "--short", "refs/remotes/" + remote + "/HEAD"]);
-        return raw.split("\n")[0].trim();
+        // Not `--short`: how far git shortens depends on what else has the
+        // name, so a tag `origin/main` turns it into `remotes/origin/main`.
+        const raw = await git.raw(["symbolic-ref", "refs/remotes/" + remote + "/HEAD"]);
+        return branchKeyFromRefname(raw.split("\n")[0].trim());
       } catch {
-        return ""; // this remote has no HEAD configured
+        return null; // this remote has no HEAD configured
       }
     })
   );
-  for (const target of heads) {
-    if (target === "") continue;
-    const ref = REMOTE_PREFIX + target;
-    if (available.has(ref)) return ref;
+  for (const ref of heads) {
+    if (ref !== null && available.has(ref)) return ref;
   }
 
   for (const remote of remotes) {

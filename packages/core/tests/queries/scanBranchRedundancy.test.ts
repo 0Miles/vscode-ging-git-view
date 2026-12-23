@@ -2,11 +2,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { simpleGit } from "simple-git";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { scanBranchRedundancy } from "@ging/core/backend/queries/scanBranchRedundancy";
 
-import { git, makeRepo, rmrf } from "@ging/core/tests/helpers";
+import { git, makeRepo, out, rmrf } from "@ging/core/tests/helpers";
 
 let repo: string;
 
@@ -99,5 +99,100 @@ describe("scanBranchRedundancy", () => {
       calls.filter((args) => args[0] === "rev-parse" && args[1].endsWith("^{tree}"))
     ).toHaveLength(1);
     expect(of("merge-tree")).toBe(3);
+  });
+});
+
+// #781: git prefers a tag over a branch of the same name, so a branch handed
+// to it by its short name was judged by the tag's content.
+describe("scanBranchRedundancy, when a tag shares a branch's name", () => {
+  let tagged: string;
+
+  /** A branch off main with one commit of its own, back on main afterwards. */
+  function branchWith(name: string) {
+    git(["checkout", "-q", "-b", name, "refs/heads/main"], tagged);
+    fs.writeFileSync(path.join(tagged, name + ".txt"), name);
+    git(["add", "."], tagged);
+    git(["commit", "-qm", name], tagged);
+    git(["checkout", "-q", "main"], tagged);
+  }
+
+  const scan = (...branches: string[]) => scanBranchRedundancy(simpleGit(tagged), { branches });
+
+  beforeEach(() => {
+    tagged = makeRepo();
+    branchWith("work");
+    branchWith("squashed");
+    git(["merge", "-q", "--squash", "squashed"], tagged);
+    git(["commit", "-qm", "squash merge"], tagged);
+  });
+
+  afterEach(() => rmrf(tagged));
+
+  it("judges a local branch by its own content, whichever way the tag would answer", async () => {
+    git(["tag", "work", "main"], tagged);
+    git(["tag", "squashed", "refs/heads/work"], tagged);
+
+    expect(await scan("work", "squashed")).toEqual({
+      defaultBranch: "main",
+      redundant: ["squashed"],
+      cancelled: false
+    });
+  });
+
+  it("judges a remote branch by its own content too", async () => {
+    git(["update-ref", "refs/remotes/origin/main", "refs/heads/main"], tagged);
+    for (const name of ["work", "squashed"]) {
+      git(["update-ref", "refs/remotes/origin/" + name, "refs/heads/" + name], tagged);
+    }
+    for (const prefix of ["origin/", "remotes/origin/"]) {
+      git(["tag", prefix + "work", "refs/heads/main"], tagged);
+      git(["tag", prefix + "squashed", "refs/heads/work"], tagged);
+    }
+
+    expect(await scan("remotes/origin/work", "remotes/origin/squashed")).toEqual({
+      defaultBranch: "remotes/origin/main",
+      redundant: ["remotes/origin/squashed"],
+      cancelled: false
+    });
+  });
+
+  it("measures against the default branch, not a tag named like it", async () => {
+    // The tag has `work` in it, the branch does not.
+    git(["tag", "main", "refs/heads/work"], tagged);
+
+    expect(await scan("work", "squashed")).toEqual({
+      defaultBranch: "main",
+      redundant: ["squashed"],
+      cancelled: false
+    });
+  });
+
+  it("measures against the remote's own default branch when a tag is named like it", async () => {
+    // origin's default is `develop`, which has `work` merged; its `main` lacks
+    // it. Losing track of `develop` would fall back to `main`.
+    git(["update-ref", "refs/remotes/origin/main", "refs/heads/main"], tagged);
+    git(["update-ref", "refs/remotes/origin/develop", "refs/heads/work"], tagged);
+    git(["update-ref", "refs/remotes/origin/work", "refs/heads/work"], tagged);
+    git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"], tagged);
+    git(["tag", "origin/develop", "refs/heads/main"], tagged);
+
+    expect(await scan("remotes/origin/work", "remotes/origin/main")).toEqual({
+      defaultBranch: "remotes/origin/develop",
+      redundant: ["remotes/origin/work"],
+      cancelled: false
+    });
+  });
+
+  it("judges a detached HEAD, given as its full hash, by that commit", async () => {
+    const work = out(tagged, "rev-parse", "refs/heads/work");
+    const squashed = out(tagged, "rev-parse", "refs/heads/squashed");
+    git(["tag", work, "refs/heads/main"], tagged);
+    git(["tag", squashed, "refs/heads/work"], tagged);
+
+    expect(await scan(work, squashed)).toEqual({
+      defaultBranch: "main",
+      redundant: [squashed],
+      cancelled: false
+    });
   });
 });

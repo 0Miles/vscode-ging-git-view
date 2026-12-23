@@ -17,6 +17,7 @@ import type { SimpleGit } from "simple-git";
 import { basisDate } from "@ging/core/backend/queries/branchRedundancy";
 import { scanBranchRedundancy } from "@ging/core/backend/queries/scanBranchRedundancy";
 import type { DateType, WorktreeEntry } from "@ging/shared/backend/types";
+import { refnameFromBranchKey } from "@ging/shared/backend/utils/branchRef";
 import type { WorktreeChanges, WorktreeCleanupPayload } from "@ging/shared/types";
 
 import type { BranchFacts, BranchFactsResult } from "./branchFacts";
@@ -81,12 +82,13 @@ async function readDetached(
   heads: readonly string[],
   defaultBranch: string | null
 ): Promise<WorktreeCleanupInput["detached"]> {
+  const basis = defaultBranch === null ? null : refnameFromBranchKey(defaultBranch);
   const merged = new Set<string>();
   const dates: Record<string, number> = {};
   await Promise.all(
     heads.map(async (head) => {
       const [ancestor, date] = await Promise.all([
-        defaultBranch === null ? false : isAncestor(git, head, defaultBranch),
+        basis === null ? false : isAncestor(git, head, basis),
         tryRaw(git, ["log", "-1", "--format=%ct", head])
       ]);
       if (ancestor) merged.add(head);

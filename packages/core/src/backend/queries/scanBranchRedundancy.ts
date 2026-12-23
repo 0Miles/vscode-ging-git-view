@@ -20,12 +20,16 @@
 
 import type { SimpleGit } from "simple-git";
 
+import { isCommitHash } from "@ging/core/backend/utils/string";
+import { refnameFromBranchKey } from "@ging/shared/backend/utils/branchRef";
+
 import { detectDefaultBranch } from "./defaultBranch";
 
 const eolRegex = /\r\n|\r|\n/g;
 
 export type ScanBranchRedundancyInput = {
-  /** The branches to judge, in the order progress should advance. */
+  /** The branches to judge, in the order progress should advance: each in
+   *  branch-list format, or a detached HEAD's full commit hash. */
   branches: readonly string[];
   /** Polled between branches so the user can stop a long scan. Nothing is
    *  undone — the verdicts already reached are returned. */
@@ -39,7 +43,7 @@ export type ScanBranchRedundancyResult = {
    *  resolved, which leaves `redundant` empty — with nothing to merge into,
    *  there is no question to answer. */
   defaultBranch: string | null;
-  /** The branches that would contribute nothing, in input order. */
+  /** The branches that would contribute nothing, as given and in input order. */
   redundant: string[];
   /** True when the scan stopped early; the verdicts so far still stand. */
   cancelled: boolean;
@@ -63,7 +67,8 @@ export async function scanBranchRedundancy(
   if (defaultBranch === null) return { defaultBranch: null, ...none };
 
   // Read once for the whole scan: every branch is compared against this.
-  const target = await tryRaw(git, ["rev-parse", defaultBranch + "^{tree}"]);
+  const basis = refnameFromBranchKey(defaultBranch);
+  const target = await tryRaw(git, ["rev-parse", basis + "^{tree}"]);
   if (target === null) return { defaultBranch: null, ...none };
   const targetTree = target.trim();
 
@@ -73,6 +78,7 @@ export async function scanBranchRedundancy(
     if (input.isCancelled?.() === true) {
       return { defaultBranch, redundant, cancelled: true };
     }
+    const rev = isCommitHash(branch) ? branch : refnameFromBranchKey(branch);
     // A failure here is "we could not judge this one", never "it is redundant":
     // unrelated histories, a ref that has since gone, and a git older than 2.38
     // all land on this branch of the code, and the safe reading of all three is
@@ -81,7 +87,7 @@ export async function scanBranchRedundancy(
     // them all at once would spawn a git process per branch while making both
     // the progress count and the cancellation check meaningless.
     // eslint-disable-next-line no-await-in-loop -- see above
-    const merged = await tryRaw(git, ["merge-tree", "--write-tree", defaultBranch, branch]);
+    const merged = await tryRaw(git, ["merge-tree", "--write-tree", basis, rev]);
     if (merged !== null && merged.split(eolRegex)[0].trim() === targetTree) {
       redundant.push(branch);
     }
