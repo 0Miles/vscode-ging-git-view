@@ -7,7 +7,7 @@ import { type ElectronApplication, expect, test } from "@playwright/test";
 
 import { type FixtureRepo, isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
-import { firstGraphDrawn, focusedTabPage } from "./tabPages";
+import { firstGraphDrawn, focusedTabPage, GIT_PROMPT_BUDGET_MS } from "./tabPages";
 import { startUnauthorizedRemote, type UnauthorizedRemote } from "./unauthorizedRemote";
 
 // askpass through Electron, end to end (#392): git, spawned by the main
@@ -92,7 +92,7 @@ test("a 401 asks the page for a username, then a masked password, and git tries 
   // over git's whole prompt (`Username for '<url>': `) as the placeholder and
   // the URL inside its quotes as the title (#445). The trailing space is
   // git's, not this test's.
-  await expect(overlay).toBeVisible();
+  await expect(overlay).toBeVisible({ timeout: GIT_PROMPT_BUDGET_MS });
   await expect(title).toHaveText(`GING: http://${host}`);
   await expect(input).toHaveAttribute(
     "placeholder",
@@ -106,10 +106,11 @@ test("a 401 asks the page for a username, then a masked password, and git tries 
   await page.keyboard.press("Enter");
 
   // Then the password, of the URL now carrying that username; this one alone
-  // is masked.
+  // is masked. A question of its own: git starts the helper anew for it.
   await expect(input).toHaveAttribute(
     "placeholder",
-    new RegExp(`^${escapeRegExp(`Password for 'http://alice@${host}':`)}\\s*$`)
+    new RegExp(`^${escapeRegExp(`Password for 'http://alice@${host}':`)}\\s*$`),
+    { timeout: GIT_PROMPT_BUDGET_MS }
   );
   await expect(title).toHaveText(`GING: http://alice@${host}`);
   await expect(input).toHaveAttribute("type", "password");

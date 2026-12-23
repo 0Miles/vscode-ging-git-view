@@ -440,7 +440,8 @@ function credentialPrompt(page: Page) {
 }
 
 /** Answer the prompt in `page` asking for `what` of the server `asking`
- *  names, with `text`. */
+ *  names, with `text`, once git has asked it: the password's prompt comes
+ *  only after the username's answer, from a helper of its own. */
 async function answer(
   page: Page,
   asking: RegExp,
@@ -448,8 +449,9 @@ async function answer(
   text: string
 ): Promise<void> {
   const { message, field } = credentialPrompt(page);
-  await expect(message).toHaveText(asking);
-  await expect(field).toHaveAttribute("placeholder", new RegExp(what));
+  const prompt = { timeout: GIT_PROMPT_BUDGET_MS };
+  await expect(message).toHaveText(asking, prompt);
+  await expect(field).toHaveAttribute("placeholder", new RegExp(what), prompt);
   await field.fill(text);
   await field.press("Enter");
 }

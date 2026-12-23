@@ -103,7 +103,10 @@ export const FIRST_GRAPH_BUDGET_MS = 30_000;
  * CPU, other E2E runs beside it, an askpass question took 2 s to be asked, a
  * clone with its two questions 6–11 s, and the default 5 s ran out in 4 of 10
  * runs; on CI's ubuntu runner the clone took 0.9 s (phaseC.spec.ts's
- * `GIT_WORK`, measured for #473). The same budget as `GIT_WORK`.
+ * `GIT_WORK`, measured for #473). On CI's macOS runner, with the installed
+ * app, askpass.spec.ts took 2.7-10.2 s from its first graph to its end in 37
+ * passing runs, and its first question once was not there after 5 s (#766).
+ * The same budget as `GIT_WORK`.
  */
 export const GIT_PROMPT_BUDGET_MS = 30_000;
 
