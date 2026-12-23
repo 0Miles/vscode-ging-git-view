@@ -1608,6 +1608,44 @@ describe("a worktree inside the one to remove (#778)", () => {
     });
   });
 
+  it("removes nothing when the real path of the one inside comes late and its folder is not seen, alone or in a batch", async () => {
+    const { main, linked } = repoWithWorktree();
+    const inner = addInside(main, linked);
+    const unseen = (): Partial<WorktreeRemovalDisk> => ({
+      ...slowFor(inner, null),
+      exists: async (folder) => folder !== inner && nodeWorktreeDisk.exists(folder)
+    });
+
+    const alone = harness(main, unseen());
+    alone.answer("worktree.remove.action");
+    expect(await alone.removal.remove(alone.request(linked))).toBe("failed");
+    expect(alone.errors()).toEqual([[kept(linked, inner)]]);
+    expect(await run(harness(main, unseen()), [row(main, linked, { force: true })])).toEqual([
+      { kind: "skipped", reason: kept(linked, inner) }
+    ]);
+
+    expect(workIn(inner)).toBe(true);
+  });
+
+  // On Windows `\` separates folders: no folder has it in its name.
+  it.skipIf(process.platform === "win32")(
+    "removes one beside another whose name goes on from its own with a backslash, alone or in a batch",
+    async () => {
+      const { main, linked } = repoWithWorktree();
+      const beside = `${linked}\\bar`;
+      git(["worktree", "add", beside, "-b", "beside"], main);
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+      git(["worktree", "add", linked, "linked"], main);
+      expect(await run(h, [row(main, linked)])).toEqual([{ kind: "removed" }]);
+
+      expect(worktreePaths(main)).toEqual([main, beside]);
+      expect(h.errors()).toEqual([]);
+    }
+  );
+
   describe("beside one whose real path is never read, on a mount that answers nothing", () => {
     // Git lists a locked worktree without looking at its folder, so the list
     // itself comes (#778, review 1).
@@ -1847,6 +1885,38 @@ describe("a worktree inside the one to remove (#778)", () => {
         { kind: "skipped", reason: kept(linked, inner) }
       ]);
       expect(workIn(inner)).toBe(true);
+    });
+
+    it("skips two that are each inside the other by one of their paths, and removes the row after them", async () => {
+      const { main, linked } = repoWithWorktree();
+      const inner = addInside(main, linked);
+      const beside = `${linked}-beside`;
+      git(["worktree", "add", beside, "-b", "beside"], main);
+      // Each moved, a link left where it was: the inner one out of the outer
+      // one, then the outer one into it.
+      const innerNow = path.join(place(), "inner");
+      fs.renameSync(inner, innerNow);
+      linkFolder(innerNow, inner);
+      const linkedNow = path.join(innerNow, "ign", "linked");
+      fs.mkdirSync(path.dirname(linkedNow));
+      fs.renameSync(linked, linkedNow);
+      linkFolder(linkedNow, linked);
+      const h = harness(main);
+
+      const outcomes = await run(h, [
+        row(main, linked, { force: true }),
+        row(main, inner, { force: true }),
+        row(main, beside)
+      ]);
+
+      expect(outcomes).toEqual([
+        { kind: "skipped", reason: kept(linked, inner) },
+        { kind: "skipped", reason: kept(inner, linked) },
+        { kind: "removed" }
+      ]);
+      expect(fs.existsSync(path.join(innerNow, "work.txt"))).toBe(true);
+      expect(fs.existsSync(path.join(linkedNow, "f"))).toBe(true);
+      expect(fs.existsSync(beside)).toBe(false);
     });
 
     it("removes the ones inside first, in whatever order the rows come, then it; what came of each in the rows' order", async () => {

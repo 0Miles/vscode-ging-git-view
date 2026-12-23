@@ -36,7 +36,6 @@ import type { SimpleGit } from "simple-git";
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
 import { inProgressIn, linkedGitDirs } from "@ging/core/backend/queries/worktreeInProgress";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
-import { getPathFromStr } from "@ging/core/backend/utils/path";
 import {
   type RealpathInBackground,
   realpathInBackground,
@@ -406,6 +405,10 @@ export async function onlyLinksToFolders(
   return Promise.race([all, late]).finally(() => clearTimeout(timer));
 }
 
+/** `folder` with "/" between folders. Elsewhere than on Windows `\` is a
+ *  letter of a name like any other: `foo\bar` is beside `foo`, not in it. */
+const slashed = (folder: string) => (path.sep === "\\" ? folder.replace(/\\/g, "/") : folder);
+
 /** Each way a folder is spelled, with "/": as given, and as the disk has it. */
 type Spellings = readonly string[];
 
@@ -442,7 +445,7 @@ function placeReader(realpath: RealpathInBackground): ReadPlace {
     if (late) silent.add(folder);
     else silent.delete(folder);
     return {
-      spelled: [folder, ...(typeof real === "string" ? [real] : [])].map(getPathFromStr),
+      spelled: [folder, ...(typeof real === "string" ? [real] : [])].map(slashed),
       late
     };
   };
@@ -472,19 +475,22 @@ function placeBy(inner: Place, outer: Place): "same" | "inside" | "outside" | "u
 }
 
 /** The indexes of `folders`, in order but for one known to be inside another,
- *  which comes before it. */
+ *  which comes before it. Two may each be inside the other, by one of their
+ *  spellings each: those come in either order, each keeping the other. */
 async function innerFirst(folders: readonly string[], placeOf: ReadPlace): Promise<number[]> {
   const places = await Promise.all(folders.map(placeOf));
-  const order = new Set<number>();
+  const order: number[] = [];
+  const visited = new Set<number>();
   const visit = (at: number) => {
-    if (order.has(at)) return;
+    if (visited.has(at)) return;
+    visited.add(at);
     places.forEach((inner, index) => {
       if (placeBy(inner, places[at]) === "inside") visit(index);
     });
-    order.add(at);
+    order.push(at);
   };
   folders.forEach((_, index) => visit(index));
-  return [...order];
+  return order;
 }
 
 /** `link` as a list line: its place in `root`, and what it points to. */
