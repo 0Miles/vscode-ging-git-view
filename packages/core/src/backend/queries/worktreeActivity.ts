@@ -106,7 +106,11 @@ export async function worktreeActivity(
   const headMoved = await headMovedAt(git, deadline);
   // Every untracked file, not only its folder, whose mtime does not move with
   // a file already in it; and whatever `status.showUntrackedFiles` says.
+  // Without `core.fsmonitor`, a program git would run: the repository may be
+  // one the user never opened, found by a scan, its config not theirs (#765).
   const listed = await ask(git, deadline, [
+    "-c",
+    "core.fsmonitor=false",
     "--no-optional-locks",
     "status",
     "--porcelain=v2",

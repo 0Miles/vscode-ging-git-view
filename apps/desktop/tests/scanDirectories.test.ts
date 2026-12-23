@@ -367,4 +367,23 @@ describe("a scan of the disk (real git)", () => {
     await scans.rescan();
     expect(scans.repos().toSorted()).toEqual([`${dir}/a`, `${dir}/group/b`, `${dir}/new`]);
   });
+
+  it("finds the repositories below a folder inside another repository's working tree, not that one, and the folder itself when it is one (#765)", async () => {
+    const home = toRepoPath(makeTempDir("ggv-home-"));
+    onTestFinished(() => rmrf(home));
+    // Dotfiles kept in a repository at the home folder.
+    git(["init", "--quiet"], home);
+    const code = `${home}/code`;
+    const repos = ["a", "b", "group/c"].map((name) => `${code}/${name}`);
+    for (const repo of repos) {
+      fs.mkdirSync(repo, { recursive: true });
+      git(["init", "--quiet"], repo);
+    }
+
+    expect((await searchScanDirectory(code, "git")).toSorted()).toEqual(repos);
+    // With none below, there is none to list: not the one around it.
+    fs.mkdirSync(`${home}/notes`);
+    expect(await searchScanDirectory(`${home}/notes`, "git")).toEqual([]);
+    expect(await searchScanDirectory(`${code}/a`, "git")).toEqual([`${code}/a`]);
+  });
 });
