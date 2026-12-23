@@ -81,7 +81,8 @@ type WatchedFolder = {
   was: string;
   /** The folders in it, as read once the watch was open and as heard of
    *  since: never read anew, or one that came meanwhile would be taken for
-   *  known before its event is. */
+   *  known before its event is. One only a scan has told of is not put here
+   *  either (`compare`), for the same reason. */
   inside: Promise<Map<string, string>>;
   /** Whether it is still there is being looked at. */
   looking: boolean;
@@ -96,6 +97,8 @@ type ScanDir = {
   folders: Map<string, WatchedFolder>;
   /** Those of them no watch is open on, as the last scan saw them. */
   unwatched: ReadonlyMap<string, FoldersIn>;
+  /** What the scan applied last read: what it found is on the list. */
+  read: FoldersRead;
   /** The rescan waiting for `RESCAN_AFTER_MS` to pass. */
   waiting: NodeJS.Timeout | null;
   /** Rescans it every `POLL_EVERY_MS`, while it is not watched. */
@@ -266,7 +269,8 @@ export function createScanDirWatch({
     rescanLater(at);
   };
 
-  /** What the watch on `folder` told. */
+  /** What the watch on `folder` told: to be rescanned for when it is news to
+   *  the watch, or not what the list has, as the last scan saw it. */
   const told = async (at: ScanDir, folder: string, name: string | null, changed: boolean) => {
     const watched = at.folders.get(folder);
     if (watched === undefined) return;
@@ -287,8 +291,10 @@ export function createScanDirWatch({
     const inside = await watched.inside;
     const now = await folderIdentity(inFolder(folder, name));
     if (at.folders.get(folder) !== watched) return;
+    const known = inside.get(name) ?? null;
+    const listed = at.read.get(folder)?.inside.get(name) ?? null;
     // A file, or a folder that is still the one it was.
-    if (now === (inside.get(name) ?? null)) {
+    if (now === known && now === listed) {
       if (now === null) await lookAgain(at, folder);
       return;
     }
@@ -297,10 +303,42 @@ export function createScanDirWatch({
     rescanLater(at);
   };
 
+  /** Hold what is known to be in `folder`, which is `watched`, against what a
+   *  scan `saw` in it: either may be the older one, for an event may have been
+   *  heard while the scan went on, or never. What they differ in is looked at,
+   *  nothing else, and rescanned for when it is not as the scan saw it. */
+  const compare = async (at: ScanDir, folder: string, watched: WatchedFolder, saw: FoldersIn) => {
+    const inside = await watched.inside;
+    const differ = [...new Set([...inside.keys(), ...saw.keys()])].filter(
+      (name) => inside.get(name) !== saw.get(name)
+    );
+    // One at a time, as `foldersIn`.
+    await evalPromises(differ, 1, async (name) => {
+      const known = inside.get(name);
+      const now = await folderIdentity(inFolder(folder, name));
+      // Closed, or told of it meanwhile.
+      if (at.folders.get(folder) !== watched || inside.get(name) !== known) return;
+      const seen = saw.get(name);
+      const asSaw = now === (seen ?? null);
+      // There, as the scan saw it: its event may be yet to come.
+      if (asSaw && now !== null) return;
+      // As the scan has it from now on, so that one the scans never see is
+      // rescanned for once.
+      if (seen === undefined) inside.delete(name);
+      else inside.set(name, seen);
+      if (!asSaw) rescanLater(at);
+    });
+  };
+
   /** Watch `folder`, as a scan `read` it, if no watch is open on that one:
    *  what came or went in it before one was is rescanned for. */
   const watchOne = async (at: ScanDir, folder: string, read: FolderRead): Promise<void> => {
-    if (at.gone || at.unwatchable || at.folders.get(folder)?.was === read.was) return;
+    if (at.gone || at.unwatchable) return;
+    const open = at.folders.get(folder);
+    if (open?.was === read.was) {
+      await compare(at, folder, open, read.inside);
+      return;
+    }
     const was = await folderIdentity(folder);
     if (at.gone || at.unwatchable) return;
     // Deleted and made anew: the watch open is on the one deleted.
@@ -329,7 +367,7 @@ export function createScanDirWatch({
   };
 
   /** Watch the folders in `at` that the scan read, and no longer others: one
-   *  watched already is not looked at. Nothing in a repository is: a scan
+   *  watched already is not read anew. Nothing in a repository is: a scan
    *  directory that is one itself is polled, till it is one no more. */
   const sync = async (at: ScanDir, { repos, read }: Scan): Promise<void> => {
     if (at.gone || at.unwatchable || at.late) return;
@@ -368,6 +406,7 @@ export function createScanDirWatch({
       const found = await answerBy(Date.now() + SCAN_WITHIN_MS, scan(at.dir));
       if (found === null) poll(at, "it did not answer in time");
       else {
+        at.read = found.read;
         const synced = sync(at, found).then(() => true);
         if ((await answerBy(Date.now() + WATCH_WITHIN_MS, synced)) === null) {
           at.stuck = true;
@@ -403,6 +442,7 @@ export function createScanDirWatch({
         dir,
         folders: new Map(),
         unwatched: new Map(),
+        read: new Map(),
         waiting: null,
         polling: null,
         logged: false,
