@@ -2,8 +2,8 @@
  * Assembles the worktree cleanup dialog's payload (#757): the candidate rules
  * of `worktreeCleanup.ts` applied to the shared branch facts and the
  * repository's worktrees, plus what the rules cannot know by themselves — the
- * detached HEADs' ancestry and dates, each listed worktree's changes, and how
- * current the basis is.
+ * detached HEADs' ancestry and dates, each listed worktree's changes and the
+ * operation in progress there, and how current the basis is.
  *
  * The counterpart of `branchCleanupService.ts`, and built in the host for the
  * same reason (ADR-0017): the caller can learn there is nothing to clean
@@ -16,6 +16,11 @@ import type { SimpleGit } from "simple-git";
 
 import { basisDate } from "@ging/core/backend/queries/branchRedundancy";
 import { scanBranchRedundancy } from "@ging/core/backend/queries/scanBranchRedundancy";
+import {
+  detachedFromIn,
+  inProgressIn,
+  linkedGitDirs
+} from "@ging/core/backend/queries/worktreeInProgress";
 import type { DateType, WorktreeEntry } from "@ging/shared/backend/types";
 import type { WorktreeChanges, WorktreeCleanupPayload } from "@ging/shared/types";
 
@@ -98,6 +103,25 @@ async function readDetached(
   return { merged, dates };
 }
 
+type GitDirOf = Awaited<ReturnType<typeof linkedGitDirs>>;
+
+/** The branch a rebase or bisect in progress took HEAD off, for each of
+ *  `worktrees` git lists as detached for one. */
+async function readDetachedFrom(
+  gitDirOf: GitDirOf,
+  worktrees: readonly WorktreeEntry[]
+): Promise<WorktreeCleanupInput["detachedFrom"]> {
+  const from = new Map<string, string>();
+  await Promise.all(
+    worktrees.map(async (entry) => {
+      const gitDir = entry.detached ? await gitDirOf(entry.path) : null;
+      const branch = gitDir === null ? null : await detachedFromIn(gitDir);
+      if (branch !== null) from.set(entry.path, branch);
+    })
+  );
+  return from;
+}
+
 /** The worktree's changes as `git status --porcelain` lists them, untracked
  *  files included whatever `status.showUntrackedFiles` says: a forced removal
  *  loses those as well. A failed read is `unknown`, never clean.
@@ -127,16 +151,22 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
     facts: BranchFactsResult;
     worktrees: WorktreeEntry[];
     detached: WorktreeCleanupInput["detached"];
+    detachedFrom: WorktreeCleanupInput["detachedFrom"];
+    gitDirOf: GitDirOf;
   };
 
   async function gather(repo: string, hard?: boolean): Promise<Gathered> {
     const git = deps.gitClientFor(repo);
-    const [facts, worktrees] = await Promise.all([
+    const [facts, worktrees, gitDirOf] = await Promise.all([
       deps.branchFacts.facts(repo, { hard }),
-      loadWorktrees(git)
+      loadWorktrees(git),
+      linkedGitDirs(git)
     ]);
-    const detached = await readDetached(git, detachedHeadsToJudge(worktrees), facts.defaultBranch);
-    return { facts, worktrees, detached };
+    const [detached, detachedFrom] = await Promise.all([
+      readDetached(git, detachedHeadsToJudge(worktrees), facts.defaultBranch),
+      readDetachedFrom(gitDirOf, worktrees)
+    ]);
+    return { facts, worktrees, detached, detachedFrom, gitDirOf };
   }
 
   /** The candidate rules over `gathered`. `basis` overrides the facts'
@@ -154,6 +184,7 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
       inactive: facts.inactive,
       dates: facts.dates,
       detached: gathered.detached,
+      detachedFrom: gathered.detachedFrom,
       nowSec: Math.floor(deps.nowMs() / 1000),
       inactiveThresholdDays: deps.resolveInactiveThresholdDays(),
       redundant: opts?.redundant,
@@ -161,18 +192,23 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
     });
   }
 
-  /** The payload of `resolved`, each listed worktree's changes read. */
+  /** The payload of `resolved`, each listed worktree's changes, and what it
+   *  has in progress, read now. */
   async function finish(
     repo: string,
+    gitDirOf: GitDirOf,
     resolved: WorktreeCleanupCandidates
   ): Promise<WorktreeCleanupPayloadWithScannable> {
     const git = deps.gitClientFor(repo);
     const [candidates, defaultBranchDate] = await Promise.all([
       Promise.all(
-        resolved.candidates.map(async (row) => ({
-          ...row,
-          changes: await readChanges(git, row.path)
-        }))
+        resolved.candidates.map(async (row) => {
+          const [changes, gitDir] = await Promise.all([
+            readChanges(git, row.path),
+            gitDirOf(row.path)
+          ]);
+          return { ...row, changes, inProgress: gitDir === null ? null : inProgressIn(gitDir) };
+        })
       ),
       resolved.defaultBranch === null ? 0 : basisDate(git, resolved.defaultBranch, deps.dateType())
     ]);
@@ -195,7 +231,7 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
       opts?: { hard?: boolean; redundant?: ReadonlySet<string> }
     ): Promise<WorktreeCleanupPayloadWithScannable> {
       const gathered = await gather(repo, opts?.hard);
-      return finish(repo, resolve(gathered, { redundant: opts?.redundant }));
+      return finish(repo, gathered.gitDirOf, resolve(gathered, { redundant: opts?.redundant }));
     },
 
     /**
@@ -222,6 +258,7 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
       // row stays merged or redundant against a basis that is not there.
       const after = await finish(
         repo,
+        gathered.gitDirOf,
         scanned.defaultBranch === null
           ? resolve(gathered, { basis: null })
           : resolve(gathered, { redundant: new Set(scanned.redundant) })

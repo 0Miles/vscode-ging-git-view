@@ -8,7 +8,8 @@ import {
   GitFileChangeType,
   GitResetMode,
   QueryRequest,
-  QueryResponse
+  QueryResponse,
+  WorktreeInProgress
 } from "@ging/shared/backend/types";
 
 /** A configurable keyboard shortcut, normalised to a lowercase key char, or
@@ -561,6 +562,9 @@ export type WorktreeCleanupCandidate = {
   /** Does not decide whether the worktree is listed, only whether it opens
    *  pre-checked. */
   changes: WorktreeChanges;
+  /** The operation a removal would abandon, null with none: as `changes`, it
+   *  decides only whether the row opens pre-checked. */
+  inProgress: WorktreeInProgress | null;
   /** Last commit time (unix seconds) when known, for the row's age label. */
   lastActivitySec?: number;
 };

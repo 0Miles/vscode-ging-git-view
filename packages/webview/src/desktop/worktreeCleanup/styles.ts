@@ -129,6 +129,7 @@ export const WORKTREE_CLEANUP_STYLES = `
   border-color: var(--vscode-descriptionForeground);
 }
 #worktreeCleanup .worktreeCleanupLoss {
+  white-space: pre-line;
   color: var(--vscode-errorForeground);
 }
 #worktreeCleanup .worktreeCleanupOutcome {

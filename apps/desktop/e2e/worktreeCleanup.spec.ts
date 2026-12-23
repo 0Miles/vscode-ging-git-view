@@ -216,6 +216,36 @@ test("removing the current worktree and one open in its own Tab takes the Tab ba
   await closeWithoutErrors();
 });
 
+test("a worktree paused in a rebase is not ticked, says what goes with it, and is removed once ticked", async () => {
+  const merged = addWorktree("merged", "main~1");
+  const rebasing = addWorktree("rebasing", "main~1");
+  writeFileSync(path.join(rebasing, "file.txt"), "not committed\n");
+  // Paused before its first commit: HEAD is main's, the change in the
+  // autostash, so the worktree is merged and clean.
+  datedGit(rebasing, env, 1_700_002_000)(
+    "-c",
+    "sequence.editor=echo break >",
+    "rebase",
+    "--interactive",
+    "--autostash",
+    "main"
+  );
+  const page = await launch();
+  await cleanUp(page).click();
+  await expect(tick(page, merged)).toBeChecked();
+  await expect(tick(page, rebasing)).not.toBeChecked();
+  await expect(dialog(page)).toContainText("Rebase in progress");
+  await expect(dialog(page)).toContainText("Removing it abandons the operation in progress.");
+  await expect(dialog(page)).toContainText("they are not in the stash list");
+
+  await tick(page, rebasing).check();
+  await dialog(page).locator('[data-action="remove"]').click();
+  await expect(dialog(page)).toHaveAttribute("data-phase", "done");
+  await expect(result(page, rebasing)).toHaveAttribute("data-outcome", "removed");
+  expect(existsSync(rebasing)).toBe(false);
+  await closeWithoutErrors();
+});
+
 test("Clean Up is off with no linked worktree, and says so natively when none can go", async () => {
   const page = await launch();
   await expect(cleanUp(page)).toBeDisabled();

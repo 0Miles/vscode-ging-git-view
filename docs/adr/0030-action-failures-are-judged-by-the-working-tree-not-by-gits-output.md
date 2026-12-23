@@ -60,4 +60,5 @@ status: accepted
 - **還在 × 不在:** 表格之外的情況,照失敗回報 git 的那一行,不重建連結(沒有資料夾可放),也不重開分頁(沒有東西可顯示)。
 - **讀不到列表時,沿用指令本身的結果**,和本文一致。
 - **什麼時候提議 `--force` 也看狀態,不看措辭。** 沒有連結時先不加 force;失敗之後,仍有登記、資料夾還在,而且 `git status --porcelain --ignore-submodules=none`(git 自己判斷能不能移除時讀的同一件事)不是空的,才問要不要 force。有連結時在拆連結之前就讀這一次,好讓使用者取消時連結和 worktree 都原封不動。這次讀取和 `git worktree remove` 都帶 `-c status.showUntrackedFiles=normal`(#782):使用者設成 `no` 時,git 不列出也不保護未追蹤的檔案,會不問就刪掉。
+- **autostash 另外看，另外問(#779)。** rebase 或 merge 的 `--autostash` 把未提交的變更收在 worktree 自己的 git dir 裡(`rebase-merge/autostash`、`rebase-apply/autostash`、`MERGE_AUTOSTASH`),`git status` 看不到，git 也不會拒絕，移除後沒有任何 ref 指向它。所以跑 git 之前先看有沒有，有就要使用者明確同意才移除;`--force` 的同意不算。git dir 從存放庫的 `worktrees/*/gitdir` 找，不在 worktree 裡跑 git:資料夾不在時，git 照樣會刪掉它的 git dir。
 - **git 跑之前,連結先拆掉,watcher 先停。** 指向資料夾的 junction / symlink 不跟著走、不限深度、不跳過 ignored 地掃出來,逐一拆掉連結本身;開著這個 worktree 的分頁先切回主 worktree 或關掉,graph instance 的 dispose 先停 watcher,其他部分丟出錯誤也不影響。

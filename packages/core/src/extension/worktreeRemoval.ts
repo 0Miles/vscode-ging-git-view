@@ -12,8 +12,12 @@
  * (ADR-0030), not off git's output: whether git still lists the worktree,
  * and whether its folder is still there.
  *
+ * Changes an operation in progress set aside (`--autostash`) go with the
+ * worktree too, and git neither lists nor refuses over them: they are looked
+ * for here, and lost only once the user said so (#779).
+ *
  * A batch (`removeMany`, #758) takes the rows the user asked for at once,
- * each told whether what it would lose goes too: one at a time, each
+ * each told what of what it would lose goes too: one at a time, each
  * scanned, let go of and judged as above, nothing asked or said — what came
  * of each row is returned, for the caller to say at once.
  */
@@ -24,6 +28,7 @@ import * as path from "node:path";
 import type { SimpleGit } from "simple-git";
 
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
+import { inProgressIn, linkedGitDirs } from "@ging/core/backend/queries/worktreeInProgress";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
 import type { HostLogger, L10n, Prompts } from "@ging/core/host/ports";
 
@@ -244,6 +249,10 @@ export type WorktreeBatchItem = Pick<
    *  goes too (`--force`): the user ticked it so. Not: the row fails if git
    *  refuses it for them, nothing asked. */
   force: boolean;
+  /** The changes its rebase or merge set aside (`--autostash`) go too: the
+   *  user ticked it told so, which `force` does not say (#779). Not: the row
+   *  fails if there are any, nothing asked. */
+  loseAutostash: boolean;
   /** Let go of the worktree, right before it is removed (as
    *  `WorktreeRemovalRequest.release`): null once it is; else why it cannot
    *  be now, which skips the row, nothing removed. */
@@ -262,6 +271,20 @@ export type WorktreeBatchOutcome =
 
 /** The worktree being removed, as git runs and its result is judged. */
 type RemovalTarget = Pick<WorktreeRemovalRequest, "repo" | "worktree" | "reopen" | "refresh">;
+
+/** What a removal loses, each asked for by itself: changes not committed and
+ *  files git does not track, or what an operation in progress set aside. */
+type Loss = "changes" | "autostash";
+
+/** The question each loss is asked in, which also says why a batch's row not
+ *  told to lose it stays. */
+const LOSS_PROMPT: Record<Loss, { prompt: string; detail: string }> = {
+  changes: { prompt: "worktree.remove.forcePrompt", detail: "worktree.remove.forceDetail" },
+  autostash: {
+    prompt: "worktree.remove.autostashPrompt",
+    detail: "worktree.remove.autostashDetail"
+  }
+};
 
 /** What git's run came to, read off the repository and the disk, and what to
  *  say of it. */
@@ -324,6 +347,14 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     return changed === null ? null : changed.length > 0;
   };
 
+  /** Whether an operation in progress in `worktree` set changes aside. Not,
+   *  when its git dir is not found: git, run in the same repository to remove
+   *  it, does not find it either, and says so. */
+  const hasAutostash = async (repo: string, worktree: string): Promise<boolean> => {
+    const gitDir = await (await linkedGitDirs(deps.gitClientFor(repo)))(worktree);
+    return gitDir !== null && inProgressIn(gitDir)?.autostash === true;
+  };
+
   /** Whether git lists `worktree` among `repo`'s; null when it cannot say. */
   const registered = async (repo: string, worktree: string): Promise<boolean | null> => {
     try {
@@ -346,10 +377,14 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     }
   };
 
-  /** Asked whether to remove `worktree` with what it would lose. */
-  const askForce = async (prompts: WorktreeRemovalRequest["prompts"], worktree: string) =>
-    (await prompts.choose(l10n.t("worktree.remove.forcePrompt", worktree), {
-      detail: l10n.t("worktree.remove.forceDetail"),
+  /** Asked whether to remove `worktree` with the `loss` it would take. */
+  const askLoss = async (
+    prompts: WorktreeRemovalRequest["prompts"],
+    worktree: string,
+    loss: Loss
+  ) =>
+    (await prompts.choose(l10n.t(LOSS_PROMPT[loss].prompt, worktree), {
+      detail: l10n.t(LOSS_PROMPT[loss].detail),
       actions: [{ label: l10n.t("worktree.remove.forceAction"), value: true }]
     })) === true;
 
@@ -431,15 +466,19 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     return { kind: "failed", reason: why };
   };
 
-  /** From `release` on: the worktree let go of, git run. `mayForce` says
-   *  whether what `worktree` would lose may go — asked, or told up front; not
-   *  let go, nothing is removed and the worktree is let go of no more. */
+  /** From `release` on: the worktree let go of, git run. `mayLose` says
+   *  whether a loss `worktree` would take may be taken — asked, or told up
+   *  front; not, nothing is removed and the worktree is let go of no more. */
   const removeReleased = async (
     target: RemovalTarget,
     links: readonly WorktreeLink[],
-    mayForce: () => Promise<boolean>
-  ): Promise<Judged | { kind: "declined" }> => {
+    mayLose: (loss: Loss) => Promise<boolean>
+  ): Promise<Judged | { kind: "declined"; loss: Loss }> => {
     const { repo, worktree } = target;
+    if ((await hasAutostash(repo, worktree)) && !(await mayLose("autostash"))) {
+      target.reopen();
+      return { kind: "declined", loss: "autostash" };
+    }
     if (links.length === 0) {
       let failure = await runRemove(repo, worktree, false);
       // Refused: with something to lose, asked whether to lose it.
@@ -449,9 +488,9 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         (await disk.exists(worktree)) &&
         (await dirty(worktree)) === true
       ) {
-        if (!(await mayForce())) {
+        if (!(await mayLose("changes"))) {
           target.reopen();
-          return { kind: "declined" };
+          return { kind: "declined", loss: "changes" };
         }
         failure = await runRemove(repo, worktree, true);
       }
@@ -468,9 +507,9 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     // Asked before any link is taken out: dismissed, the worktree is as it was.
     let force = false;
     if (before !== null && !onlyLinks(before)) {
-      if (!(await mayForce())) {
+      if (!(await mayLose("changes"))) {
         target.reopen();
-        return { kind: "declined" };
+        return { kind: "declined", loss: "changes" };
       }
       force = true;
     }
@@ -520,15 +559,17 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     if (signal.aborted) return { kind: "notRun" };
     const kept = await item.release();
     if (kept !== null) return { kind: "skipped", reason: kept };
-    const judged = await removeReleased(item, links, async () => item.force);
+    const judged = await removeReleased(item, links, async (loss) =>
+      loss === "changes" ? item.force : item.loseAutostash
+    );
     if (judged.kind !== "declined") return judged;
-    // Not ticked to lose what it has: refused as git refuses it.
+    // Not ticked to lose what it has: refused as git refuses its changes.
     return {
       kind: "failed",
       reason:
         l10n.t("worktree.remove.failed", item.worktree) +
         ": " +
-        l10n.t("worktree.remove.forcePrompt", item.worktree)
+        l10n.t(LOSS_PROMPT[judged.loss].prompt, item.worktree)
     };
   };
 
@@ -562,8 +603,8 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         }
         if (request.signal.aborted || !(await askRemove(request, links))) return "cancelled";
         if (request.signal.aborted || !(await request.release())) return "cancelled";
-        const judged = await removeReleased(request, links, () =>
-          askForce(request.prompts, request.worktree)
+        const judged = await removeReleased(request, links, (loss) =>
+          askLoss(request.prompts, request.worktree, loss)
         );
         switch (judged.kind) {
           case "declined":

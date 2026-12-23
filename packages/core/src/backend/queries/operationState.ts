@@ -16,7 +16,7 @@ export async function absoluteGitDir(git: SimpleGit): Promise<string | null> {
 }
 
 /** The operation whose markers are in `gitDir`, or null with none. */
-function operationIn(gitDir: string): GitOperation | null {
+export function operationIn(gitDir: string): GitOperation | null {
   const has = (marker: string): boolean => fs.existsSync(path.join(gitDir, marker));
   if (has("MERGE_HEAD")) return "merge";
   // rebase-merge (interactive/merge backend) or rebase-apply (am backend).
@@ -51,7 +51,7 @@ function stepsOf(text: string): TodoStep[] {
 }
 
 /** A ref as a branch name: `refs/heads/` dropped, any other ref in full. */
-const branchOf = (ref: string): string =>
+export const branchOf = (ref: string): string =>
   ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
 
 const isUpdateRef = (step: TodoStep) => step.command === "update-ref";

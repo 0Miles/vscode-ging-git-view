@@ -219,7 +219,7 @@ function setUp() {
 }
 
 const rows = (...worktrees: string[]): WorktreeBatchRow[] =>
-  worktrees.map((worktree) => ({ worktree, force: false }));
+  worktrees.map((worktree) => ({ worktree, force: false, loseAutostash: false }));
 
 /** A folder outside every worktree holding one file: what a link points at,
  *  and what must outlive the removal. */
@@ -256,8 +256,8 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     const tab = await window.openRepo(inner);
 
     const outcomes = await removeMany(tab.id, [
-      { worktree: inner, force: false },
-      { worktree: a, force: true }
+      { worktree: inner, force: false, loseAutostash: false },
+      { worktree: a, force: true, loseAutostash: false }
     ]);
 
     expect(outcomes).toEqual([{ kind: "removed" }, { kind: "removed" }]);
@@ -683,9 +683,9 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     await dialog.receive({
       command: "sideViewWorktreeCleanupRun",
       rows: [
-        { path: a, force: false },
-        { path: b, force: true },
-        { path: c, force: false }
+        { path: a, force: false, loseAutostash: false },
+        { path: b, force: true, loseAutostash: false },
+        { path: c, force: false, loseAutostash: false }
       ],
       deleteBranches: true
     });

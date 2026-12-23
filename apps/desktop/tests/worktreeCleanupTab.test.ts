@@ -47,6 +47,7 @@ function candidate(
     head: "0123456789abcdef0123456789abcdef01234567",
     facts: { merged: false, redundant: false, inactive: false, ...facts },
     changes: "clean",
+    inProgress: null,
     ...extra
   };
 }
@@ -75,7 +76,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 type Scan = Awaited<ReturnType<WorktreeCleanupTabDeps["cleanup"]["scan"]>>;
 type Batch = {
-  rows: { worktree: string; force: boolean }[];
+  rows: { worktree: string; force: boolean; loseAutostash: boolean }[];
   list: () => Promise<WorktreeEntry[]>;
   signal: AbortSignal;
   onProgress: (index: number, outcome: WorktreeBatchOutcome | { kind: "running" }) => void;
@@ -169,7 +170,7 @@ function setUp(
     run: (names: string[], deleteBranches = false, force = false) =>
       tab.receive({
         command: "sideViewWorktreeCleanupRun",
-        rows: names.map((name) => ({ path: wt(name), force })),
+        rows: names.map((name) => ({ path: wt(name), force, loseAutostash: false })),
         deleteBranches
       })
   };
@@ -255,6 +256,44 @@ describe("opening the worktree cleanup dialog", () => {
         marks: ["desktop.worktreeCleanup.dirty"],
         loss: "desktop.worktreeCleanup.dirtyLoss",
         refused: null
+      }
+    ]);
+  });
+
+  it("marks an operation in progress, and says removing abandons it and loses its autostash (#779)", async () => {
+    const { open, views } = setUp([
+      candidate(
+        "rebasing",
+        { merged: true },
+        { branch: null, inProgress: { operation: "rebase", autostash: true } }
+      ),
+      candidate(
+        "bisecting",
+        { merged: true },
+        { branch: null, inProgress: { operation: "bisect", autostash: false } }
+      ),
+      candidate(
+        "merging",
+        { inactive: true },
+        { changes: "dirty", inProgress: { operation: "merge", autostash: false } }
+      )
+    ]);
+    await open();
+    expect(choosingRows(views.at(-1)).map(({ marks, loss }) => ({ marks, loss }))).toEqual([
+      {
+        marks: ["desktop.worktreeCleanup.inProgress|conflict.op.rebase"],
+        loss: "desktop.worktreeCleanup.abandonLoss\ndesktop.worktreeCleanup.autostashLoss"
+      },
+      {
+        marks: ["desktop.worktreeCleanup.inProgress|desktop.worktreeCleanup.bisect"],
+        loss: "desktop.worktreeCleanup.abandonLoss"
+      },
+      {
+        marks: [
+          "desktop.worktreeCleanup.inProgress|conflict.op.merge",
+          "desktop.worktreeCleanup.dirty"
+        ],
+        loss: "desktop.worktreeCleanup.abandonLoss\ndesktop.worktreeCleanup.dirtyLoss"
       }
     ]);
   });
@@ -364,16 +403,16 @@ describe("removing the worktrees ticked", () => {
     const ran = tab.receive({
       command: "sideViewWorktreeCleanupRun",
       rows: [
-        { path: wt("c"), force: true },
-        { path: wt("b"), force: false },
-        { path: "/etc", force: true },
-        { path: wt("a"), force: false }
+        { path: wt("c"), force: true, loseAutostash: true },
+        { path: wt("b"), force: false, loseAutostash: false },
+        { path: "/etc", force: true, loseAutostash: false },
+        { path: wt("a"), force: false, loseAutostash: false }
       ],
       deleteBranches: false
     });
     expect(batches[0].rows).toEqual([
-      { worktree: wt("a"), force: false },
-      { worktree: wt("c"), force: true }
+      { worktree: wt("a"), force: false, loseAutostash: false },
+      { worktree: wt("c"), force: true, loseAutostash: true }
     ]);
     await batches[0].list();
     expect(listedAt).toEqual([MAIN]);

@@ -56,7 +56,8 @@ function row(name: string, facts: Facts, extra: Partial<WorktreeCleanupRow> = {}
       branch: name,
       head: "a".repeat(40),
       facts: { merged: false, redundant: false, inactive: false, ...facts },
-      changes: "clean"
+      changes: "clean",
+      inProgress: null
     },
     facts: Object.keys(facts),
     marks: [],
@@ -70,6 +71,13 @@ function row(name: string, facts: Facts, extra: Partial<WorktreeCleanupRow> = {}
 const dirtyRow = (name: string) => {
   const made = row(name, { merged: true }, { marks: ["dirty"], loss: "changes will be lost" });
   return { ...made, candidate: { ...made.candidate, changes: "dirty" as const } };
+};
+
+/** `name`, merged and clean, its rebase paused with changes set aside. */
+const rebasingRow = (name: string) => {
+  const made = row(name, { merged: true }, { marks: ["rebasing"], loss: "abandons\nautostash" });
+  const inProgress = { operation: "rebase", autostash: true } as const;
+  return { ...made, candidate: { ...made.candidate, inProgress } };
 };
 
 const post = vi.fn<(request: WorktreeCleanupRequest) => void>();
@@ -186,13 +194,34 @@ describe("choosing the worktrees to clean up", () => {
         {
           command: "sideViewWorktreeCleanupRun",
           rows: [
-            { path: "/wt/merged", force: false },
-            { path: "/wt/dirty", force: true }
+            { path: "/wt/merged", force: false, loseAutostash: false },
+            { path: "/wt/dirty", force: true, loseAutostash: false }
           ],
           deleteBranches: false
         }
       ]
     ]);
+  });
+
+  it("opens a merged row with a rebase in progress unticked; ticked, it says its autostash may go, and no more (#779)", () => {
+    choose([row("merged", { merged: true }), rebasingRow("rebasing")]);
+    expect(ticks()).toEqual(["/wt/merged"]);
+    expect(dialog().textContent).toContain("autostash");
+    box("/wt/rebasing").click();
+    act("remove").click();
+    expect(post.mock.calls[0][0]).toMatchObject({
+      rows: [
+        { path: "/wt/merged", force: false, loseAutostash: false },
+        { path: "/wt/rebasing", force: false, loseAutostash: true }
+      ]
+    });
+  });
+
+  it("unticks a row ticked for one loss once it says another (#779)", () => {
+    choose([dirtyRow("feature")]);
+    box("/wt/feature").click();
+    choose([rebasingRow("feature")]);
+    expect(ticks()).toEqual([]);
   });
 
   it("selects all by a tri-state box, leaving out the rows that cannot be removed", () => {
@@ -321,7 +350,7 @@ describe("choosing the worktrees to clean up", () => {
       [
         {
           command: "sideViewWorktreeCleanupRun",
-          rows: [{ path: "/wt/b", force: false }],
+          rows: [{ path: "/wt/b", force: false, loseAutostash: false }],
           deleteBranches: false
         }
       ]
