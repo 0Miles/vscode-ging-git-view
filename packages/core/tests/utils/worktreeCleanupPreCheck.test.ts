@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import type { WorktreeInProgress } from "@ging/shared/backend/types";
 import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup";
 import type { WorktreeChanges, WorktreeCleanupCandidate } from "@ging/shared/types";
 
@@ -9,14 +10,16 @@ import type { WorktreeChanges, WorktreeCleanupCandidate } from "@ging/shared/typ
 
 function row(
   facts: Partial<WorktreeCleanupCandidate["facts"]>,
-  changes: WorktreeChanges
+  changes: WorktreeChanges,
+  inProgress: WorktreeInProgress | null = null
 ): WorktreeCleanupCandidate {
   return {
     path: "/wt/x",
     branch: "x",
     head: "a".repeat(40),
     facts: { merged: false, redundant: false, inactive: false, ...facts },
-    changes
+    changes,
+    inProgress
   };
 }
 
@@ -40,5 +43,12 @@ describe("isWorktreePreChecked", () => {
 
   it("never checks a worktree whose changes could not be read", () => {
     expect(isWorktreePreChecked(row({ merged: true, redundant: true }, "unknown"))).toBe(false);
+  });
+
+  it("never checks a worktree with an operation in progress, merged or redundant (#779)", () => {
+    const rebase = { operation: "rebase", autostash: false } as const;
+    const bisect = { operation: "bisect", autostash: false } as const;
+    expect(isWorktreePreChecked(row({ merged: true }, "clean", rebase))).toBe(false);
+    expect(isWorktreePreChecked(row({ redundant: true }, "clean", bisect))).toBe(false);
   });
 });

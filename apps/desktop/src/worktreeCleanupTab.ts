@@ -19,7 +19,7 @@ import type { WorktreeCleanup } from "@ging/core/extension/worktreeCleanupServic
 import { nothingToClean } from "@ging/core/extension/worktreeCleanupService";
 import type { WorktreeBatchOutcome } from "@ging/core/extension/worktreeRemoval";
 import type { HostLogger, L10n } from "@ging/core/host/ports";
-import type { WorktreeEntry } from "@ging/shared/backend/types";
+import type { WorktreeEntry, WorktreeInProgress } from "@ging/shared/backend/types";
 import type { WorktreeCleanupCandidate, WorktreeCleanupPayload } from "@ging/shared/types";
 import type {
   WorktreeCleanupMessage,
@@ -89,6 +89,15 @@ export type WorktreeCleanupTab = {
 /** A commit's SHA, as short as a row shows it. */
 const SHORT_SHA = 7;
 const SECONDS_PER_DAY = 86_400;
+
+/** Each operation's name, as the graph's conflict banner words it. */
+const OPERATION_KEY: Record<WorktreeInProgress["operation"], string> = {
+  merge: "conflict.op.merge",
+  rebase: "conflict.op.rebase",
+  cherrypick: "conflict.op.cherryPick",
+  revert: "conflict.op.revert",
+  bisect: "desktop.worktreeCleanup.bisect"
+};
 
 /** Git no longer has the worktree: a folder left behind holds no branch. */
 const removed = ({ outcome }: WorktreeCleanupResult) =>
@@ -185,6 +194,17 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
     return words;
   };
 
+  /** What removing the worktree loses, a line each: the operation in progress,
+   *  the changes it set aside, the changes in the worktree. */
+  const lossOf = ({ changes, inProgress }: WorktreeCleanupCandidate): string | null => {
+    const lines = [
+      ...(inProgress === null ? [] : [l10n.t("desktop.worktreeCleanup.abandonLoss")]),
+      ...(inProgress?.autostash ? [l10n.t("desktop.worktreeCleanup.autostashLoss")] : []),
+      ...(changes === "dirty" ? [l10n.t("desktop.worktreeCleanup.dirtyLoss")] : [])
+    ];
+    return lines.length === 0 ? null : lines.join("\n");
+  };
+
   /** The rows to tick: the candidates git still lists, each with why the Tabs
    *  as they are now keep it, by the rule the batch refuses it by. */
   const rowsOf = ({ payload, listed }: Choosing, repo: string): WorktreeCleanupRow[] => {
@@ -200,6 +220,14 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
           candidate,
           facts: factsOf(candidate),
           marks: [
+            ...(candidate.inProgress === null
+              ? []
+              : [
+                  l10n.t(
+                    "desktop.worktreeCleanup.inProgress",
+                    l10n.t(OPERATION_KEY[candidate.inProgress.operation])
+                  )
+                ]),
             ...(candidate.changes === "dirty" ? [l10n.t("desktop.worktreeCleanup.dirty")] : []),
             ...(candidate.changes === "unknown"
               ? [l10n.t("desktop.worktreeCleanup.unknownChanges")]
@@ -209,7 +237,7 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
               ? [l10n.t("desktop.worktreeCleanup.openElsewhere")]
               : [])
           ],
-          loss: candidate.changes === "dirty" ? l10n.t("desktop.worktreeCleanup.dirtyLoss") : null,
+          loss: lossOf(candidate),
           refused: why === null ? null : cannotRemoveMessage(l10n, why)
         }
       ];
@@ -345,7 +373,7 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
     const { listed } = state;
     const ticked = rowsOf(state, page.repo).flatMap((row) => {
       const found = asked.rows.find(({ path }) => path === row.path);
-      return found === undefined || row.refused !== null ? [] : [{ row, force: found.force }];
+      return found === undefined || row.refused !== null ? [] : [{ row, asked: found }];
     });
     if (ticked.length === 0) {
       show();
@@ -374,7 +402,14 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
     let notice: string | null = null;
     try {
       const outcomes = await deps.removeMany(
-        ticked.map(({ row, force }) => ({ worktree: row.path, force })),
+        ticked.map(({ row, asked: { force, loseAutostash } }) => ({
+          worktree: row.path,
+          force,
+          loseAutostash,
+          // As the facts were measured, not as `listed`: that is read after
+          // the deep check, which a commit may be made during (#780).
+          shown: { branch: row.candidate.branch, head: row.candidate.head }
+        })),
         // From the main worktree: the Tab's own may be gone by then.
         () => deps.list(main),
         {

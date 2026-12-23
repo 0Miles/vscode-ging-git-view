@@ -25,9 +25,9 @@ import type { CleanupCandidateFacts, WorktreeCleanupCandidate } from "@ging/shar
 import { classifyInactive } from "./branchActivity";
 import { type BranchClassification, defaultBranchAliases, isAlwaysShown } from "./branchExempt";
 
-/** A row before its worktree's changes are read: that read costs a git run
+/** A row before its worktree's own state is read: that read costs a git run
  *  per worktree, so it is made for the rows that are listed only. */
-export type WorktreeCleanupRow = Omit<WorktreeCleanupCandidate, "changes">;
+export type WorktreeCleanupRow = Omit<WorktreeCleanupCandidate, "changes" | "inProgress">;
 
 export type WorktreeCleanupInput = {
   /** Every worktree, the main one first, as `loadWorktrees` lists them — the
@@ -47,6 +47,9 @@ export type WorktreeCleanupInput = {
     /** HEAD → its commit time (unix seconds), the date a branch is measured by. */
     dates: Readonly<Record<string, number>>;
   };
+  /** Worktree path → the branch a rebase or bisect in progress there took
+   *  HEAD off, which git lists as detached (#779). */
+  detachedFrom: ReadonlyMap<string, string>;
   nowSec: number;
   /** The inactivity cutoff in days the branches were classified by (`<= 0`
    *  disables the rule). */
@@ -74,9 +77,10 @@ function isWorktreeExempt(entry: WorktreeEntry, index: number): boolean {
   return index === 0 || entry.bare || entry.locked || entry.prunable;
 }
 
-/** Whether a branch checked out in a worktree keeps it off the list: the
- *  default branch every verdict is measured against (or its local twin), or
- *  one the user always wants to see. */
+/** Whether a branch checked out in a worktree — or that a rebase or bisect
+ *  there took HEAD off — keeps it off the list: the default branch every
+ *  verdict is measured against (or its local twin), or one the user always
+ *  wants to see. */
 function isBranchExempt(branch: string, input: WorktreeCleanupInput): boolean {
   if (input.defaultBranch !== null && defaultBranchAliases(input.defaultBranch).has(branch)) {
     return true;
@@ -90,7 +94,9 @@ function judgeable(input: WorktreeCleanupInput) {
   const judged: { entry: WorktreeEntry; head: string; key: string }[] = [];
   input.worktrees.forEach((entry, index) => {
     if (isWorktreeExempt(entry, index) || entry.head === null) return;
-    if (entry.branch !== null && isBranchExempt(entry.branch, input)) return;
+    // Mid-rebase, the branch is as much that worktree's as when checked out.
+    const branch = entry.branch ?? input.detachedFrom.get(entry.path);
+    if (branch !== undefined && isBranchExempt(branch, input)) return;
     judged.push({ entry, head: entry.head, key: entry.branch ?? entry.head });
   });
   return judged;

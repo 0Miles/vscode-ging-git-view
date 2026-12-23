@@ -27,9 +27,11 @@ export type WorktreeCleanupRow = WorktreeCleanupName & {
   candidate: WorktreeCleanupCandidate;
   /** The facts that put it on the list: merged, squash merged, idle N days. */
   facts: string[];
-  /** Its state: uncommitted changes, this Tab's, open in another Tab. */
+  /** Its state: an operation in progress, uncommitted changes, this Tab's,
+   *  open in another Tab. */
   marks: string[];
-  /** What ticking it loses, said beside it; null when nothing is known to be. */
+  /** What ticking it loses, said beside it, a line each; null when nothing is
+   *  known to be. */
   loss: string | null;
   /** Why it cannot be removed now, which greys its checkbox out; else null. */
   refused: string | null;
@@ -128,10 +130,11 @@ export type WorktreeCleanupRequest =
   /** Stop the deep check: what it found so far is listed. */
   | { command: "sideViewWorktreeCleanupStopScan" }
   /** Remove the worktrees at these paths, each listed last: the dialog is the
-   *  one confirmation (ADR-0017). `force` when its row said what is lost. */
+   *  one confirmation (ADR-0017). `force` when its row said its uncommitted
+   *  changes are lost, `loseAutostash` when it said those set aside are. */
   | {
       command: "sideViewWorktreeCleanupRun";
-      rows: { path: string; force: boolean }[];
+      rows: { path: string; force: boolean; loseAutostash: boolean }[];
       deleteBranches: boolean;
     }
   /** Stop the batch after the worktree being removed. */
@@ -168,7 +171,10 @@ export function isWorktreeCleanupRequest(data: unknown): data is WorktreeCleanup
         Array.isArray(data.rows) &&
         data.rows.every(
           (row: unknown) =>
-            isRecord(row) && typeof row.path === "string" && typeof row.force === "boolean"
+            isRecord(row) &&
+            typeof row.path === "string" &&
+            typeof row.force === "boolean" &&
+            typeof row.loseAutostash === "boolean"
         )
       );
     case "sideViewWorktreeCleanupReveal":

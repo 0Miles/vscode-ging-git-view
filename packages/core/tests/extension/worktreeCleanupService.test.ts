@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { type SimpleGit, simpleGit } from "simple-git";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
 import { createBranchFacts, createGitSnapshotReader } from "@ging/core/extension/branchFacts";
 import { loadWorktrees } from "@ging/core/extension/repoWorktrees";
@@ -12,9 +12,18 @@ import {
   nothingToClean,
   type WorktreeCleanupDeps
 } from "@ging/core/extension/worktreeCleanupService";
+import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup";
 import type { WorktreeCleanupCandidate } from "@ging/shared/types";
 
-import { git, makeRepo, makeTempDir, out, rmrf } from "@ging/core/tests/helpers";
+import {
+  git,
+  makeMergeAutostash,
+  makeRepo,
+  makeTempDir,
+  out,
+  rebaseWithTodo,
+  rmrf
+} from "@ging/core/tests/helpers";
 
 // #757: the worktree cleanup payload, read from real repositories.
 
@@ -221,7 +230,8 @@ describe("nothingToClean", () => {
     branch: "x",
     head: "a".repeat(40),
     facts: { merged: false, redundant: false, inactive: true },
-    changes: "clean"
+    changes: "clean",
+    inProgress: null
   };
 
   it("is false while a deep check could still add a candidate", () => {
@@ -426,5 +436,98 @@ describe("what a worktree is measured by", () => {
     const row = payload.candidates.find((c) => path.basename(c.path) === "untracked-only");
     expect(row?.facts.merged).toBe(true);
     expect(row?.changes).toBe("dirty");
+  });
+});
+
+describe("a worktree with an operation in progress (#779)", () => {
+  let repo: string;
+  let trees: string;
+  const at = (name: string) => path.join(trees, name);
+  /** What each row says is in progress, and whether it opens ticked. */
+  const said = (candidates: readonly WorktreeCleanupCandidate[]) =>
+    byName(candidates, (c) => [c.inProgress, isWorktreePreChecked(c)]);
+
+  beforeAll(() => {
+    repo = makeRepo();
+    trees = makeTempDir("ngg-wtc-");
+    commit(repo, "one");
+    commit(repo, "two");
+    git(["worktree", "add", "-q", "-b", "done", at("done"), "main"], repo);
+    // Paused before its first commit: HEAD is main's, nothing uncommitted is
+    // left, and what was is in the autostash alone.
+    git(["worktree", "add", "-q", "-b", "keep/rebased", at("rebasing"), "main~1"], repo);
+    commit(at("rebasing"), "own");
+    fs.writeFileSync(path.join(at("rebasing"), "f"), "not committed");
+    rebaseWithTodo(at("rebasing"), "break\n", ["--autostash", "main"]);
+    git(["worktree", "add", "-q", "-b", "keep/bisected", at("bisecting"), "main"], repo);
+    git(["bisect", "start", "main", "main~2"], at("bisecting"));
+    // Its commit is on main by content only: the deep check's to find.
+    git(["worktree", "add", "-q", "-b", "picked", at("picked"), "main"], repo);
+    commit(at("picked"), "three");
+    git(["bisect", "start"], at("picked"));
+    git(["merge", "-q", "--squash", "picked"], repo);
+    git(["commit", "-qm", "squash"], repo);
+  });
+
+  afterAll(() => {
+    rmrf(repo);
+    rmrf(trees);
+  });
+
+  it("is listed as such, and not ticked for being merged and clean", async () => {
+    const { payload } = await cleanupFor().build(repo);
+    expect(byName(payload.candidates, (c) => [c.facts.merged, c.changes])).toEqual({
+      done: [true, "clean"],
+      rebasing: [true, "clean"],
+      bisecting: [true, "clean"]
+    });
+    expect(said(payload.candidates)).toEqual({
+      done: [null, true],
+      rebasing: [{ operation: "rebase", autostash: true }, false],
+      bisecting: [{ operation: "bisect", autostash: false }, false]
+    });
+  });
+
+  it("is not ticked once the deep check has run either", async () => {
+    const { payload } = await cleanupFor().scan(repo, noHooks);
+    expect(byName(payload.candidates, (c) => c.facts.redundant)).toMatchObject({ picked: true });
+    expect(said(payload.candidates)).toEqual({
+      done: [null, true],
+      rebasing: [{ operation: "rebase", autostash: true }, false],
+      bisecting: [{ operation: "bisect", autostash: false }, false],
+      picked: [{ operation: "bisect", autostash: false }, false]
+    });
+  });
+
+  it("is not listed, nor scanned, when the branch it took HEAD off is always shown", async () => {
+    const cleanup = cleanupFor({ resolveExemptPatterns: () => ["keep/*"] });
+    const built = await cleanup.build(repo);
+    expect(built.payload.candidates.map((c) => path.basename(c.path))).toEqual(["done"]);
+    expect(built.scannable).toEqual(["picked"]);
+    const { payload } = await cleanup.scan(repo, noHooks);
+    expect(payload.candidates.map((c) => path.basename(c.path)).toSorted()).toEqual([
+      "done",
+      "picked"
+    ]);
+  });
+
+  it("reads the same from a linked worktree of the repository", async () => {
+    const { payload } = await cleanupFor().build(at("done"));
+    expect(said(payload.candidates)).toMatchObject({
+      rebasing: [{ operation: "rebase", autostash: true }, false]
+    });
+  });
+
+  it("is not ticked for a squash merge that set changes aside, though git marks none", async () => {
+    const { main, trees: folder } = makeMergeAutostash({ squash: true });
+    onTestFinished(() => {
+      rmrf(main);
+      rmrf(folder);
+    });
+    const { payload } = await cleanupFor().build(main);
+    expect(payload.candidates.map((c) => [c.facts.merged, c.changes])).toEqual([[true, "clean"]]);
+    expect(said(payload.candidates)).toEqual({
+      linked: [{ operation: "merge", autostash: true }, false]
+    });
   });
 });

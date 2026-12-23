@@ -52,6 +52,7 @@ function input(over: Partial<WorktreeCleanupInput>): WorktreeCleanupInput {
     inactive: nothing,
     dates: {},
     detached: { merged: new Set(), dates: {} },
+    detachedFrom: new Map(),
     nowSec: NOW,
     inactiveThresholdDays: 30,
     patterns: [],
@@ -281,6 +282,42 @@ describe("resolveWorktreeCleanupCandidates: the exemptions", () => {
       })
     );
     expect(result.candidates.map((c) => c.path)).toEqual(["/wt/done"]);
+  });
+
+  it("never proposes a worktree whose HEAD a rebase or bisect took off such a branch (#779)", () => {
+    const worktrees = [
+      main,
+      linked("/wt/keep", null),
+      linked("/wt/main", null),
+      linked("/wt/other", null)
+    ];
+    const detachedFrom = new Map([
+      ["/wt/keep", "keep/x"],
+      ["/wt/main", "main"],
+      ["/wt/other", "other"]
+    ]);
+    const result = resolveWorktreeCleanupCandidates(
+      input({
+        worktrees,
+        detachedFrom,
+        detached: { merged: new Set([SHA_A]), dates: {} },
+        patterns: ["keep/*"]
+      })
+    );
+    expect(result.candidates.map((c) => [c.path, c.branch])).toEqual([["/wt/other", null]]);
+    const unmerged = resolveWorktreeCleanupCandidates(
+      input({
+        worktrees: [
+          main,
+          linked("/wt/keep", null, { head: SHA_B }),
+          linked("/wt/main", null, { head: SHA_C }),
+          linked("/wt/other", null, { head: SHA_D })
+        ],
+        detachedFrom,
+        patterns: ["keep/*"]
+      })
+    );
+    expect(unmerged.scannable).toEqual([SHA_D]);
   });
 
   it("leaves exempt worktrees out of the deep check too", () => {

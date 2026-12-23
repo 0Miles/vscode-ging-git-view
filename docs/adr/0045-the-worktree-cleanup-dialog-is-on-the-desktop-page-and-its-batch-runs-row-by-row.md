@@ -10,6 +10,8 @@ status: accepted
 - **對話框的內容屬於 Tab,由 main process 保存。** 移除目前的 worktree 時，Tab 先切回主 worktree,頁面與 graph instance 整個換掉(ADR-0034)。[worktreeCleanupTab.ts](../../apps/desktop/src/worktreeCleanupTab.ts) 每個 Tab 一份，每次把整個畫面送給 Tab 當下的頁面;頁面只保存勾選。還在勾選時頁面換掉，對話框就作廢;批次開始之後才會跟著 Tab 走。
 - **批次一次移除一個，每一列各自判斷。** 每一列移除前重新列一次 worktree,移除後依 ADR-0030 看 worktree 的狀態，不看 git 的輸出。一列失敗不影響下一列;取消是「目前這一列做完就停」。結果有五種：已移除、資料夾殘留、失敗、略過、未執行。
 - **這個對話框就是唯一的確認**(ADR-0017)。會遺失未提交變更的列在列上寫明，勾選它就是同意 force。深度檢查途中才變成 dirty 的列會取消勾選：先前的勾選不是對「會遺失」的同意。使用者沒動過的列，勾選跟著目前的事實走：先以閒置列出、深度檢查才判定 squash merged 的列會自動勾上;動過的列維持使用者的選擇，曾經不能移除的列則維持不勾。讀不到狀態的列不 force,由 git 決定。
+- **有操作進行中的 worktree 照樣列出，但不預先勾選**([#779](https://github.com/0Miles/vscode-ging-git-view/issues/779))。rebase 停在開頭時，HEAD 就在 default branch 上，變更收在 autostash 裡，看起來是「已合併、乾淨」。列上標示是哪一種操作，說明移除會放棄它;有 autostash 就再說明那些變更會遺失。autostash 的同意和 force 是兩個旗標：勾選時說過哪一種遺失，就只同意哪一種，所以說明變了的列會取消勾選。rebase 或 bisect 把 HEAD 從哪條分支拿走，那條分支就決定豁免;三個事實仍然量 HEAD。
+- **detached 的 worktree 只移除列出時的那個 commit**([#780](https://github.com/0Miles/vscode-ging-git-view/issues/780))。detached HEAD 上的新 commit 不在任何分支上，移除後就沒有 ref 指向它。所以批次的每一列都帶著事實所依據的 HEAD:移除前重新列一次時，以及放開它的 Tab 之後(關 Tab 可能要等使用者回答)，HEAD 不同就略過並說明原因。列出時和移除前都在分支上的 worktree 不比對：commit 還在分支上。
 - **分支在批次結束後才刪，由圖形的批次刪除執行**(ADR-0033)。`GraphInPage.deleteConfirmedBranches` 走的就是 `runRefBatchAction('delete')` 的那一套(`BatchRun`、`-d`、force 回合),只少了前面的詢問，結果交回這個對話框的摘要。對象是 Tab 當下顯示的存放庫。
 
 ## 為什麼未來的讀者會困惑
