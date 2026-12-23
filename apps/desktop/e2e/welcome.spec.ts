@@ -1,5 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -10,9 +18,11 @@ import { APP_DIR, ELECTRON, launchApp } from "./launch";
 import {
   answerFolderDialog,
   answerMessageBoxes,
+  changesSent,
   clickMenu,
   folderDialogs,
   messageBoxes,
+  noteChangesSent,
   shortenWaits
 } from "./mainProcess";
 import {
@@ -386,7 +396,10 @@ test("the repositories in a scan directory are among the recent changes, not in 
   expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
 
-test("a repository cloned into or deleted from a scan directory is heard of with no one asking, a new tab showing or not (#766)", async () => {
+/** A scan directory of this test's, with a clone of one repository at each of
+ *  `names` in it, added in the new tab in front (#766). The minute between a
+ *  folder's coming or going there and the rescan is two seconds. */
+async function withScanDirectory(...names: string[]) {
   const origin = fixtureRepo();
   const code = path.join(scratch, "code");
   mkdirSync(code);
@@ -395,29 +408,74 @@ test("a repository cloned into or deleted from a scan directory is heard of with
     execFileSync("git", ["clone", "--quiet", origin.path, folder], { env });
     return spelled(folder);
   };
-  const a = cloneTo("a");
+  const clones = names.map(cloneTo);
   const electronApp = await launch();
-  let welcome = await focusedNewTabPage(electronApp);
-  const listed = async () => (await recentChanges(welcome)).map((row) => row.path).toSorted();
-  // The minute between a folder's coming or going and the rescan.
   await shortenWaits(electronApp, 60_000, 2000);
+  const welcome = await focusedNewTabPage(electronApp);
   await answerFolderDialog(electronApp, code);
   await welcome.getByRole("button", { name: "Add Scan Directory..." }).click();
-  await expect.poll(listed).toEqual([a]);
+  await expect.poll(() => changedPaths(welcome)).toEqual(clones.toSorted());
+  return { code, cloneTo, clones, electronApp, welcome };
+}
 
-  const b = cloneTo("b");
-  await expect.poll(listed, { timeout: 15_000 }).toEqual([a, b]);
-  rmSync(path.join(code, "b"), { recursive: true, force: true, maxRetries: 5 });
-  await expect.poll(listed, { timeout: 15_000 }).toEqual([a]);
+/** The worktrees the recent changes list, by path. */
+const changedPaths = async (welcome: Page) =>
+  (await recentChanges(welcome)).map((row) => row.path).toSorted();
 
-  // No new tab: a repository's Tab in its place. The next new tab does not
-  // scan, the last scan being less than 30 seconds ago.
-  await welcome.locator(`.changedOpen[data-path="${a}"]`).click();
-  await firstGraphDrawn(await focusedTabPage(electronApp));
+test("a repository cloned into, deleted from or moved in a scan directory is heard of with no one asking, and the watch keeps no one from renaming it (#766)", async () => {
+  const { code, cloneTo, clones, welcome } = await withScanDirectory("a", "group/b");
+  const [a, b] = clones;
+  const listed = () => changedPaths(welcome);
+  const RESCANNED = { timeout: 15_000 };
+
   const c = cloneTo("c");
+  await expect.poll(listed, RESCANNED).toEqual([a, b, c].toSorted());
+  // In a folder of the scan directory's.
+  const d = cloneTo("group/d");
+  await expect.poll(listed, RESCANNED).toEqual([a, b, c, d].toSorted());
+  rmSync(path.join(code, "c"), { recursive: true });
+  await expect.poll(listed, RESCANNED).toEqual([a, b, d].toSorted());
+
+  // Renamed at the first try, on Windows too: the folder in it, then the
+  // scan directory itself.
+  renameSync(path.join(code, "group"), path.join(code, "moved"));
+  const moved = [b, d].map((folder) => folder.replace("/group/", "/moved/"));
+  await expect.poll(listed, RESCANNED).toEqual([a, ...moved].toSorted());
+  renameSync(code, path.join(scratch, "elsewhere"));
+  await welcome.getByRole("button", { name: "Rescan" }).click();
+  await expect.poll(listed).toEqual([]);
+  await expect(welcome.locator(".scanUnreadable")).toHaveCount(1);
+  expect(await closeAndReadLog()).not.toContain("ERROR:");
+});
+
+test("what came to and went from a scan directory while no new tab showed is on, and off, the first list the next one is sent (#766)", async () => {
+  const { code, cloneTo, clones, electronApp, welcome } = await withScanDirectory("a", "b");
+  const [a, b] = clones;
+  const window = await windowPage(electronApp);
+  // `b` opened once, so on the recent list; then only `a`'s Tab is there.
+  await welcome.locator(`.changedOpen[data-path="${b}"]`).click();
+  await firstGraphDrawn(await focusedTabPage(electronApp));
+  const between = await closeAllTabs(electronApp, window);
+  await expect.poll(() => changedPaths(between)).toEqual([a, b].toSorted());
+  await between.locator(`.changedOpen[data-path="${a}"]`).click();
+  await firstGraphDrawn(await focusedTabPage(electronApp));
+
+  await noteChangesSent(electronApp);
+  const log = () => readFileSync(path.join(scratch, "userData", "logs", "main.log"), "utf8");
+  const c = cloneTo("c");
+  await expect.poll(log, { timeout: 15_000 }).toMatch(/recent changes: found: \S*\/code\/c$/m);
+  rmSync(path.join(code, "b"), { recursive: true });
+  await expect
+    .poll(log, { timeout: 15_000 })
+    .toMatch(/recent changes: no longer found: \S*\/code\/b$/m);
+  expect(await changesSent(electronApp)).toEqual([]);
+
+  // Two Tabs now. Not what the list comes to: what it is at once.
   expect(await clickMenu(electronApp, NEW_TAB)).toBe(true);
-  welcome = await focusedNewTabPage(electronApp);
-  await expect.poll(listed, { timeout: 15_000 }).toEqual([a, c]);
+  const next = await focusedNewTabPage(electronApp, 2);
+  await expect(next.locator("#welcome .changedOpen").first()).toBeVisible();
+  const [first] = await changesSent(electronApp);
+  expect(first?.toSorted()).toEqual([a, c].toSorted());
   expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
 

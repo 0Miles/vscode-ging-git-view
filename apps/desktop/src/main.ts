@@ -1846,10 +1846,15 @@ if (cliArgs !== null) {
       identify: (folder) => identifyRepository(folder, desktopGitPath()),
       activity: (worktree) => loadWorktreeActivity(worktree, desktopGitPath()),
       nameOf: (repo) => host.repoSource.getRepos()[repo]?.customName || path.posix.basename(repo),
+      logger,
       onChange: refreshWelcomePages
     });
     scanDirWatch = createScanDirWatch({
       depth: SCAN_DEPTH,
+      scanned: async (directory) => {
+        await scans.scanOnce(directory);
+        return scans.repos(directory);
+      },
       rescan: async (directory) => {
         await scans.rescan(directory);
         return scans.repos(directory);

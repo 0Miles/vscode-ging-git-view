@@ -258,6 +258,30 @@ describe("createScanDirectories", () => {
     expect(search).toHaveBeenCalledTimes(2);
   });
 
+  it("has a folder scanned once, by the scan under way or done already (#766)", async () => {
+    const first = held<string[]>();
+    const search = vi.fn<(directory: string) => Promise<string[]>>(() => first.promise);
+    const { scans } = setUp({ "/code": [] }, { search });
+    scans.add(["/code"]);
+    const once = scans.scanOnce("/code");
+    first.end(["/code/a"]);
+    await once;
+    expect(scans.repos("/code")).toEqual(["/code/a"]);
+    await scans.scanOnce("/code");
+    await scans.scanOnce("/other");
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+
+  it("has a folder kept from an earlier session scanned now when it has not been (#766)", async () => {
+    const { scans, search } = setUp(
+      { "/code": ["/code/a"] },
+      { store: memoryStore({ [SCAN_DIRECTORIES_KEY]: ["/code"] }) }
+    );
+    await scans.scanOnce("/code");
+    expect(scans.repos()).toEqual(["/code/a"]);
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+
   it("does not scan again for having been shown while it was scanned", async () => {
     const first = held<string[]>();
     const search = vi.fn<(directory: string) => Promise<string[]>>(() => first.promise);

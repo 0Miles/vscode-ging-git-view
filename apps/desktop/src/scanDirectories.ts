@@ -50,6 +50,9 @@ export type ScanDirectories = {
    *  after the scan under way, which may be past what is new. Resolves once
    *  `repos` has what was found — while a disk does not answer, not at all. */
   rescan(directory?: string): Promise<void>;
+  /** Have `directory` scanned once: by the scan under way or done already, or
+   *  by one now (#766). Resolves as `rescan` does. */
+  scanOnce(directory: string): Promise<void>;
   dispose(): void;
 };
 
@@ -193,6 +196,11 @@ export function createScanDirectories({
     rescan: async (directory) => {
       const asked = directories.filter((one) => directory === undefined || one === directory);
       if (!disposed) await Promise.all(asked.map(scan));
+    },
+    scanOnce: async (directory) => {
+      if (disposed || !directories.includes(directory)) return;
+      const going = underWay.get(directory);
+      if (going !== undefined || !scanned.has(directory)) await (going ?? scan(directory));
     },
     dispose: () => {
       disposed = true;

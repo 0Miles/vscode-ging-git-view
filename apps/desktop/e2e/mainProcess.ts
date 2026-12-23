@@ -69,6 +69,32 @@ export async function shortenWaits(
   );
 }
 
+/** Note, from now on, each list of recent changes the app sends a new tab's
+ *  page: its worktrees' paths, or null while it has none to send. */
+export async function noteChangesSent(electronApp: ElectronApplication): Promise<void> {
+  await electronApp.evaluate(({ webContents }) => {
+    type Welcome = { command?: string; welcome: { changed: { path: string }[] | null } };
+    const proto = Object.getPrototypeOf(webContents.getAllWebContents()[0]) as {
+      send(channel: string, message: Welcome): void;
+    };
+    const { send } = proto;
+    const sent: (string[] | null)[] = [];
+    (globalThis as Record<string, unknown>).gingChangesSent = sent;
+    proto.send = function (channel, message) {
+      if (message?.command === "welcomeState") {
+        sent.push(message.welcome.changed?.map((entry) => entry.path) ?? null);
+      }
+      send.call(this, channel, message);
+    };
+  });
+}
+
+/** What was sent since `noteChangesSent`, the first first. */
+export const changesSent = (electronApp: ElectronApplication) =>
+  electronApp.evaluate(
+    () => (globalThis as Record<string, unknown>).gingChangesSent as (string[] | null)[]
+  );
+
 /** The folder dialog answered with `folder` from now on, each time it is
  *  asked; what it was asked with is kept, for `folderDialogs` to read. */
 export async function answerFolderDialog(

@@ -9,11 +9,17 @@
 import path from "node:path";
 
 import type { WorktreeActivity } from "@ging/core/backend/queries/worktreeActivity";
+import { getPathFromStr } from "@ging/core/backend/utils/path";
 import { answerBy, evalPromises } from "@ging/core/backend/utils/promise";
+import {
+  type RealpathInBackground,
+  realpathInBackground
+} from "@ging/core/backend/utils/repoMatch";
 import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
 import { abbrevCommit } from "@ging/core/backend/utils/string";
 import { listedWorktreeUnusable, type RepoIdentity } from "@ging/core/extension/repoWorktrees";
 import type { HostLogger } from "@ging/core/host/ports";
+import type { WorktreeEntry } from "@ging/shared/backend/types";
 import type { RecentChangeEntry } from "@ging/webview/desktop/welcome/protocol";
 
 import type { RecentRepos } from "./recentRepos";
@@ -47,16 +53,18 @@ export type RecentChanges = {
    *  repository come on the list meanwhile, or every one, is worked out
    *  after. */
   check(anew?: boolean): void;
-  /** Have the worktrees of each repository never worked out on the list, by
-   *  what git lists alone (#766): when they last changed is only looked at as
-   *  a new tab's page shows them (`check`). Told as `check` tells. */
+  /** The scans found otherwise than before (#766). What they found and was
+   *  never worked out is listed, by what git lists alone: when it last changed
+   *  is only looked at as a new tab's page shows it (`check`). What they find
+   *  no more is listed no more, whichever repository listed it. Told as
+   *  `check` tells. */
   findNew(): void;
   dispose(): void;
 };
 
 type RecentChangesDeps = {
   recent: Pick<RecentRepos, "list">;
-  scanned: Pick<ScanDirectories, "repos" | "pending">;
+  scanned: Pick<ScanDirectories, "list" | "repos" | "pending">;
   /** The repository at `folder`, and the worktrees git lists for it; null
    *  when git cannot say. */
   identify: (folder: string) => Promise<RepoIdentity | null>;
@@ -70,18 +78,25 @@ type RecentChangesDeps = {
   isUsable?: (folder: string) => Promise<boolean>;
   /** The time it is, in epoch ms. */
   now?: () => number;
+  /** Told what `findNew` made of the scans. */
+  logger?: Pick<HostLogger, "log">;
+  /** The path the OS gives a folder; null when it cannot say. Asked of what a
+   *  scan has just found, where git spells it otherwise. */
+  realpath?: RealpathInBackground;
   /** The worktrees were worked out: `list` has them. */
   onChange: () => void;
 };
 
 /** What was worked out of one repository: which it is and its main worktree
- *  (`RepoIdentity`; both null when git could not say), its worktrees, as git
- *  lists them, and when (epoch ms), null while only `findNew` has seen it.
+ *  (`RepoIdentity`; both null when git could not say), the folder it is known
+ *  by as git lists it (`own`), its worktrees, as git lists them, and when
+ *  (epoch ms), null while only `findNew` has seen it.
  *  Its name is the recent list's to say. */
 type WorkedOut = {
   at: number | null;
   key: string | null;
   main: string | null;
+  own: string;
   entries: Omit<RecentChangeEntry, "repo" | "name">[];
 };
 
@@ -103,6 +118,10 @@ function byLastChange(a: RecentChangeEntry, b: RecentChangeEntry): number {
   return b.changedAt - a.changedAt;
 }
 
+/** Whether `folder` is `directory`, or somewhere in it. */
+const isIn = (directory: string, folder: string): boolean =>
+  folder === directory || folder.startsWith(directory.endsWith("/") ? directory : `${directory}/`);
+
 export function createRecentChanges({
   recent,
   scanned,
@@ -111,6 +130,8 @@ export function createRecentChanges({
   isUsable = isUsableRepoPathAsync,
   nameOf = (repo) => path.posix.basename(repo),
   now = Date.now,
+  logger,
+  realpath = realpathInBackground,
   onChange
 }: RecentChangesDeps): RecentChanges {
   /** By the repository's path on the recent list, or as a scan found it. */
@@ -123,6 +144,12 @@ export function createRecentChanges({
   /** What was asked for while checking, to do after. */
   let again: Asked | null = null;
   let disposed = false;
+  /** What the scans had found when `findNew` was asked last. */
+  let foundLast = new Set<string>();
+  /** Folders they found and do no more, as git lists them: not listed, though
+   *  another worktree of the repository still lists them, till worked out
+   *  anew or found again. */
+  const gone = new Set<string>();
 
   /** The repositories there are, each path once: the recent list's, less
    *  those found gone, with the name it has for each; then the scanned ones,
@@ -137,15 +164,18 @@ export function createRecentChanges({
   };
 
   /** The repositories to work out now. */
-  const due = (asked: Asked): string[] =>
-    sources().flatMap(({ folder }) => {
+  const due = (asked: Asked): string[] => {
+    // Only what a scan has just read: no other folder is looked at while no
+    // page shows, for on a disk that does not answer each look holds a thread.
+    if (asked === "new") return scanned.repos().filter((folder) => !workedOut.has(folder));
+    return sources().flatMap(({ folder }) => {
       const known = workedOut.get(folder);
       if (known === undefined || asked === "all") return [folder];
-      if (asked === "new") return [];
       const passed = known.at === null ? Infinity : now() - known.at;
       // Less than none: the clock was set back, and says nothing.
       return passed >= 0 && passed < STANDS_FOR_MS ? [] : [folder];
     });
+  };
 
   /** Whether `folder` is there; null when it does not say in time, or a look
    *  at it from an earlier run has still not ended. Such a look holds one of
@@ -158,42 +188,57 @@ export function createRecentChanges({
     return answerBy(Date.now() + FOLDER_TIMEOUT_MS, look);
   };
 
-  /** What `worktree` did last — nothing told of it unless `timed` — null when
-   *  its folder is not there, or does not say so in time. */
-  const activityOf = async (worktree: string, timed: boolean): Promise<WorktreeActivity | null> => {
-    if ((await usable(worktree)) !== true) return null;
-    return timed ? activity(worktree) : { changedAt: null, dirty: null };
+  /** What `worktree` did last; null when its folder is not there, or does not
+   *  say so in time. */
+  const activityOf = async (worktree: string): Promise<WorktreeActivity | null> =>
+    (await usable(worktree)) === true ? activity(worktree) : null;
+
+  /** `repo` as git lists it among `worktrees`: a scan may have come to it
+   *  through a link. */
+  const spelledByGit = async (repo: string, worktrees: WorktreeEntry[]): Promise<string> => {
+    const isListed = (folder: string) => worktrees.some((one) => one.path === folder);
+    if (isListed(repo) || !scanned.repos().includes(repo)) return repo;
+    const real = await answerBy(Date.now() + FOLDER_TIMEOUT_MS, realpath(repo));
+    const spelled = real === null ? repo : getPathFromStr(real);
+    return isListed(spelled) ? spelled : repo;
   };
 
   /** Work out every worktree of `repos`, each worktree once though two of
-   *  them have it; `timed`, with when each last changed. */
+   *  them have it, with when each last changed; or, not `timed`, of each only
+   *  the one it is, which a scan has just found there. */
   const workOut = async (repos: string[], timed: boolean): Promise<void> => {
+    const goneBefore = new Set(gone);
     const listed = await evalPromises(repos, ASKED_AT_ONCE, async (repo) => {
       const identity = await identify(repo).catch(() => null);
-      const worktrees = identity?.worktrees ?? [];
+      const all = identity?.worktrees ?? [];
+      const own = await spelledByGit(repo, all);
+      const worktrees = all.filter((one) => listedWorktreeUnusable(one) === null);
       return {
         repo,
         key: identity?.key ?? null,
         main: identity?.main ?? null,
-        worktrees: worktrees.filter((one) => listedWorktreeUnusable(one) === null)
+        own,
+        worktrees: timed ? worktrees : worktrees.filter((one) => one.path === own)
       };
     });
     const folders = new Set(listed.flatMap(({ worktrees }) => worktrees.map((one) => one.path)));
     const activities = new Map(
       await evalPromises(
-        [...folders],
+        timed ? [...folders] : [],
         ASKED_AT_ONCE,
-        async (folder) => [folder, await activityOf(folder, timed).catch(() => null)] as const
+        async (folder) => [folder, await activityOf(folder).catch(() => null)] as const
       )
     );
     const at = timed ? now() : null;
-    for (const { repo, key, main, worktrees } of listed) {
+    for (const { repo, key, main, own, worktrees } of listed) {
       const entries = worktrees.flatMap((one) => {
-        const did = activities.get(one.path) ?? null;
+        const did = timed ? (activities.get(one.path) ?? null) : { changedAt: null, dirty: null };
         const branch = one.branch ?? abbrevCommit(one.head ?? "");
         return did === null ? [] : [{ path: one.path, branch, ...did }];
       });
-      workedOut.set(repo, { at, key, main, entries });
+      workedOut.set(repo, { at, key, main, own, entries });
+      // There after all; one gone since this began may not be.
+      for (const { path: folder } of entries) if (goneBefore.has(folder)) gone.delete(folder);
     }
     const kept = new Set([...recent.list().map((repo) => repo.path), ...scanned.repos()]);
     for (const repo of workedOut.keys()) if (!kept.has(repo)) workedOut.delete(repo);
@@ -211,6 +256,7 @@ export function createRecentChanges({
     void workOut(repos, asked !== "new").then(() => {
       checking = false;
       if (disposed) return;
+      if (asked === "new") logger?.log(`recent changes: found: ${repos.join(", ")}`);
       once = true;
       onChange();
       if (again === null) return;
@@ -218,6 +264,25 @@ export function createRecentChanges({
       again = null;
       run(next);
     });
+  };
+
+  const findNew = () => {
+    if (disposed) return;
+    const own = (folder: string) => workedOut.get(folder)?.own ?? folder;
+    const before = foundLast;
+    const found = new Set(scanned.repos());
+    foundLast = found;
+    // Not what a scan directory taken off the list held: it is still there.
+    const left = [...before].filter(
+      (folder) => !found.has(folder) && scanned.list().some((one) => isIn(one.path, folder))
+    );
+    for (const folder of left) gone.add(own(folder));
+    for (const folder of found) gone.delete(own(folder));
+    if (left.length > 0) {
+      logger?.log(`recent changes: no longer found: ${left.join(", ")}`);
+      onChange();
+    }
+    run("new");
   };
 
   return {
@@ -229,24 +294,30 @@ export function createRecentChanges({
       /** How each repository is listed, by its key: as the first of the paths
        *  it is there by. */
       const listedAs = new Map<string, { repo: string; name: string }>();
-      const seen = new Set<string>();
-      const entries = repos
-        .flatMap(({ folder, name }) => {
-          const known = workedOut.get(folder);
-          if (known === undefined) return [];
-          const repo = name === null ? (known.main ?? folder) : folder;
-          const as = listedAs.get(known.key ?? folder) ?? { repo, name: name ?? nameOf(repo) };
-          listedAs.set(known.key ?? folder, as);
-          return known.entries.map((entry) => Object.assign({}, as, entry));
-        })
-        .filter((entry) => !seen.has(entry.path) && seen.add(entry.path))
-        .toSorted(byLastChange);
+      /** Each worktree as it was worked out last, where two of the paths have
+       *  it: what `findNew` found has no time yet. */
+      const worktrees = new Map<string, { at: number; entry: RecentChangeEntry }>();
+      for (const { folder, name } of repos) {
+        const known = workedOut.get(folder);
+        if (known === undefined) continue;
+        const repo = name === null ? (known.main ?? folder) : folder;
+        const as = listedAs.get(known.key ?? folder) ?? { repo, name: name ?? nameOf(repo) };
+        listedAs.set(known.key ?? folder, as);
+        const at = known.at ?? -Infinity;
+        for (const entry of known.entries) {
+          if (gone.has(entry.path)) continue;
+          const other = worktrees.get(entry.path);
+          if (other !== undefined && other.at >= at) continue;
+          worktrees.set(entry.path, { at, entry: Object.assign({}, as, entry) });
+        }
+      }
+      const entries = [...worktrees.values()].map(({ entry }) => entry).toSorted(byLastChange);
       // None yet, as far as is known: not to be said to be none.
       const more = scanned.pending() || repos.some(({ folder }) => !workedOut.has(folder));
       return entries.length === 0 && more ? null : entries;
     },
     check: (anew = false) => run(anew ? "all" : "due"),
-    findNew: () => run("new"),
+    findNew,
     dispose: () => {
       disposed = true;
     }
