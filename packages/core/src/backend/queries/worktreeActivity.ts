@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { type GitRunOptions, runWithin } from "@ging/core/backend/gitRun";
 import { findGitDirs } from "@ging/core/backend/queries/gitDirs";
 import { parseWorkingTreeStatus } from "@ging/core/backend/queries/workingTreeStatus";
+import { untrusted } from "@ging/core/backend/untrustedGit";
 import { answerBy } from "@ging/core/backend/utils/promise";
 
 /** How long the reads may take when the caller sets no deadline: as long as
@@ -32,6 +33,44 @@ export type WorktreeActivity = {
 async function ask(git: GitRunOptions, deadline: number, args: string[]): Promise<string | null> {
   const result = await runWithin(git, deadline, args);
   return result?.kind === "ok" && result.exitCode === 0 ? result.stdout.toString() : null;
+}
+
+/** The scopes of settings that are the user's own, not a repository's: what
+ *  `git config --show-scope` calls them. */
+const USERS_SCOPES = new Set(["system", "global", "command"]);
+
+/** What the filter setting `key` is for no filter to run: one that is required
+ *  and does nothing would fail the status. */
+const noFilter = (key: string): string => (key.endsWith(".required") ? "false" : "");
+
+/**
+ * The `-c` options that keep git from running a filter (`clean`, `process`)
+ * the repository's own config sets, for it or one worktree, or in a file that
+ * includes: each setting is the user's own of that name instead, a git-lfs's
+ * say, or none. Null when they cannot be told, or not all be overruled: `-c`
+ * takes a name up to its first `=`. (#765)
+ */
+async function withoutRepoFilters(git: GitRunOptions, deadline: number): Promise<string[] | null> {
+  const args = ["config", "--show-scope", "-z", "--get-regexp", "^filter\\."];
+  const result = await runWithin(git, deadline, args);
+  if (result?.kind !== "ok") return null;
+  // What git exits with when there is no such setting.
+  if (result.exitCode === 1) return [];
+  const listed = result.stdout.toString();
+  // A name that is no text would be overruled under another.
+  if (result.exitCode !== 0 || listed.includes("\uFFFD")) return null;
+  const users = new Map<string, string>();
+  const repos = new Set<string>();
+  // `<scope>`, NUL, `<key>\n<value>` — a key set to nothing at all is true —
+  // and NUL, the last of a key's the one that counts.
+  const fields = listed.split("\0");
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [key, ...value] = fields[i + 1].split("\n");
+    if (USERS_SCOPES.has(fields[i])) users.set(key, value.length > 0 ? value.join("\n") : "true");
+    else repos.add(key);
+  }
+  if ([...repos].some((key) => key.includes("="))) return null;
+  return [...repos].flatMap((key) => ["-c", `${key}=${users.get(key) ?? noFilter(key)}`]);
 }
 
 /** The mtime of `file` itself, a symbolic link not followed; null when there
@@ -97,20 +136,32 @@ async function headMovedAt(git: GitRunOptions, deadline: number): Promise<number
  * caller asking of so many worktrees at once runs no more gits than that
  * (#764). Of the changed files, the first `lookedAt` as git lists them are
  * looked at: tracked ones, then untracked.
+ *
+ * The repository may be one the user never opened, found by a scan (#765): no
+ * program it names or brings along is run, and an object a partial clone lacks
+ * is not fetched, from a remote or a bundle (`untrusted`). Nor does its status
+ * run its filters, or look into its submodules, each with a config of its own:
+ * one on another commit is a change, a change in one is not. What cannot be
+ * told so is left out.
  */
 export async function worktreeActivity(
-  git: GitRunOptions,
+  asked: GitRunOptions,
   lookedAt = CHANGED_FILES_LOOKED_AT
 ): Promise<WorktreeActivity> {
+  const git = untrusted(asked);
   const deadline = git.deadline ?? Date.now() + ACTIVITY_TIMEOUT_MS;
   const headMoved = await headMovedAt(git, deadline);
+  const filters = await withoutRepoFilters(git, deadline);
+  if (filters === null) return { changedAt: headMoved, dirty: null };
   // Every untracked file, not only its folder, whose mtime does not move with
   // a file already in it; and whatever `status.showUntrackedFiles` says.
   const listed = await ask(git, deadline, [
+    ...filters,
     "--no-optional-locks",
     "status",
     "--porcelain=v2",
     "--untracked-files=all",
+    "--ignore-submodules=dirty",
     "-z"
   ]);
   if (listed === null) return { changedAt: headMoved, dirty: null };

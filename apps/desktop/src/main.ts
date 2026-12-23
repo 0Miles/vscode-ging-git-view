@@ -115,8 +115,19 @@ import {
   recentIdentity
 } from "./recentRepos";
 import { createRepoCloning, type RepoCloning } from "./repoCloning";
-import { type AskedRepoOpen, createRepoOpening, type RepoOpening } from "./repoOpening";
+import {
+  type AskedRepoOpen,
+  createRepoOpening,
+  pickFolders,
+  type RepoOpening
+} from "./repoOpening";
 import { reposInSubfolders, type RepoToOpen, repoToOpen } from "./repoToOpen";
+import {
+  createScanDirectories,
+  isReadableDirectory,
+  type ScanDirectories,
+  searchScanDirectory
+} from "./scanDirectories";
 import { DESKTOP_SETTINGS_SCHEMA } from "./settings/schema";
 import {
   buildSettingsPageState,
@@ -474,7 +485,9 @@ if (cliArgs !== null) {
   let keyboardTab: number | null = null;
   /** The recently opened list, in the order it was opened in (#394). */
   let recent: RecentRepos | null = null;
-  /** That list's worktrees, by when each last changed (#763). */
+  /** The folders the user has scanned for repositories (#765). */
+  let scanDirectories: ScanDirectories | null = null;
+  /** The worktrees of both, by when each last changed (#763). */
   let recentChanges: RecentChanges | null = null;
   /** The menu's Open Folder and Open Recent (#394), once the window is there
    *  to ask in: a new tab's own are its (`WelcomeTab.opening`). */
@@ -648,13 +661,15 @@ if (cliArgs !== null) {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   };
 
-  /** What the Welcome page offers (#394): its entries, the recent list and
-   *  the recent changes (#763). */
+  /** What the Welcome page offers (#394): its entries, the scan directories
+   *  (#765), the recent list and the recent changes (#763). */
   const welcomeContent = (): WelcomeContent | null => {
-    if (shared === null || recent === null || recentChanges === null) return null;
+    if (shared === null || recent === null) return null;
+    if (scanDirectories === null || recentChanges === null) return null;
     const { l10n } = shared;
     return {
       recent: recent.list(),
+      scanDirectories: scanDirectories.list(),
       changed: recentChanges.list(),
       locale: shared.locale,
       strings: {
@@ -669,7 +684,13 @@ if (cliArgs !== null) {
         changed: l10n.t("desktop.welcome.changed"),
         changedComputing: l10n.t("desktop.welcome.changedComputing"),
         noChanged: l10n.t("desktop.welcome.noChanged"),
-        dirty: l10n.t("desktop.welcome.dirty")
+        dirty: l10n.t("desktop.welcome.dirty"),
+        scanDirectories: l10n.t("desktop.welcome.scanDirectories"),
+        noScanDirectories: l10n.t("desktop.welcome.noScanDirectories"),
+        addScanDirectory: l10n.t("desktop.welcome.addScanDirectory"),
+        removeScanDirectory: l10n.t("desktop.welcome.removeScanDirectory"),
+        unreadable: l10n.t("desktop.welcome.unreadable"),
+        rescan: l10n.t("desktop.welcome.rescan")
       }
     };
   };
@@ -713,10 +734,10 @@ if (cliArgs !== null) {
     owner.webContents.send(CHANNELS.hostMessage, message);
   };
 
-  /** Show every new tab's Welcome page anew: the recent list changed, or the
-   *  recent changes were worked out. What it says of each folder is what was
-   *  last found (`RecentRepos.check`, `RecentChanges.check`), never looked at
-   *  here. */
+  /** Show every new tab's Welcome page anew: the recent list or the
+   *  scan directories changed, or the recent changes were worked out. What it
+   *  says of each folder is what was last found (`RecentRepos.check`,
+   *  `ScanDirectories.check`, `RecentChanges.check`), never looked at here. */
   const refreshWelcomePages = () => {
     for (const tab of tabList()) if (isNewTab(tab)) tab.content.page.welcome.refresh();
   };
@@ -758,14 +779,16 @@ if (cliArgs !== null) {
     void tabsShowing.learn([]);
   };
 
-  /** Look at the recent list's folders again, and at when their worktrees
-   *  last changed (#763) — not again within half a minute (#764) — while a
+  /** Look at the recent list's folders again, at what the scan directories
+   *  hold (#765) and at when the worktrees of both last changed (#763) — the
+   *  latter two not again within half a minute (#764) — while a
    *  new tab in front shows them: what is found comes back through
    *  `refreshWelcomePages`. */
   const checkRecentWhileShown = () => {
     const focused = focusedTab();
     if (focused === null || !isNewTab(focused)) return;
     recent?.check();
+    scanDirectories?.check();
     recentChanges?.check();
   };
 
@@ -954,6 +977,7 @@ if (cliArgs !== null) {
     // quitting waits for it (`clonesEnded`).
     tabWindow?.tabs.disposeAll();
     recent?.dispose();
+    scanDirectories?.dispose();
     recentChanges?.dispose();
   };
 
@@ -1630,6 +1654,19 @@ if (cliArgs !== null) {
           case "openChangedWorktree":
             openIfListed(sentChanges, message.path, openHere, logger);
             break;
+          case "addScanDirectory":
+            void pickFolders(dialogsFor(owner), host.l10n.t("desktop.folderDialog.scan")).then(
+              (folders) => scanDirectories?.add(folders)
+            );
+            break;
+          case "removeScanDirectory":
+            scanDirectories?.remove(message.path);
+            break;
+          case "rescan":
+            recent?.check();
+            void scanDirectories?.rescan();
+            recentChanges?.check(true);
+            break;
         }
       };
       const page: WelcomePage = {
@@ -1779,10 +1816,22 @@ if (cliArgs !== null) {
         checkRecentWhileShown();
       }
     });
+    scanDirectories = createScanDirectories({
+      store: host.storage.global,
+      isReadable: isReadableDirectory,
+      search: (directory) => searchScanDirectory(directory, desktopGitPath()),
+      // The new tab in front works out what is new among them.
+      onChange: () => {
+        refreshWelcomePages();
+        checkRecentWhileShown();
+      }
+    });
     recentChanges = createRecentChanges({
       recent,
+      scanned: scanDirectories,
       identify: (folder) => identifyRepository(folder, desktopGitPath()),
       activity: (worktree) => loadWorktreeActivity(worktree, desktopGitPath()),
+      nameOf: (repo) => host.repoSource.getRepos()[repo]?.customName || path.posix.basename(repo),
       onChange: refreshWelcomePages
     });
     // The menu's Open Folder and Open Recent: what they open takes the place

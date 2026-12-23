@@ -42,6 +42,10 @@ const WELCOME = {
       dirty: false
     }
   ],
+  scanDirectories: [
+    { path: "/code", name: "code", unreadable: false },
+    { path: `/net/${"very-deep/".repeat(20)}work`, name: "work", unreadable: true }
+  ],
   locale: "en",
   strings: {
     openFolder: "Open Folder...",
@@ -54,7 +58,13 @@ const WELCOME = {
     changed: "Recent Changes",
     changedComputing: "Calculating…",
     noChanged: "Worktrees are listed here.",
-    dirty: "Uncommitted changes"
+    dirty: "Uncommitted changes",
+    scanDirectories: "Scan Directories",
+    noScanDirectories: "Repositories in them are listed too.",
+    addScanDirectory: "Add Scan Directory...",
+    removeScanDirectory: "Remove from Scan Directories",
+    unreadable: "Cannot be read",
+    rescan: "Rescan"
   }
 };
 
@@ -215,6 +225,9 @@ test("the keyboard goes down the left column, each stop outlined", async ({ page
   await tabTo(side.getByRole("button", { name: "Open Folder..." }));
   await tabTo(side.getByRole("button", { name: "Clone Repository..." }));
   await tabTo(side.getByRole("button", { name: "Initialize Repository..." }));
+  await tabTo(side.getByRole("button", { name: "Add Scan Directory..." }));
+  await tabTo(side.locator(".scanRemove").first());
+  await tabTo(side.locator(".scanRemove").last());
   await tabTo(side.locator(".recentOpen"));
   await tabTo(side.locator(".recentForget"));
   await page.keyboard.press("Enter");
@@ -287,6 +300,7 @@ for (const width of [900, 320]) {
 }
 
 for (const { pressed, selector, asks } of [
+  { pressed: "Rescan", selector: ".changed .headAction", asks: { command: "rescan" } },
   { pressed: "Open Folder", selector: ".welcomeAction", asks: { command: "openFolder" } },
   {
     pressed: "a recent repository",
@@ -336,6 +350,10 @@ test("the keyboard goes on from the left column down the recent changes, each st
   await page.locator(".recentForget").last().focus();
   const rows = page.locator(".changedOpen");
   await page.keyboard.press("Tab");
+  const rescan = page.getByRole("button", { name: "Rescan" });
+  await expect(rescan).toBeFocused();
+  await expect(rescan).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Tab");
   await expect(rows.nth(0)).toBeFocused();
   await expect(rows.nth(0)).toHaveCSS("outline-style", "solid");
   await page.keyboard.press("Tab");
@@ -348,6 +366,50 @@ test("the keyboard goes on from the left column down the recent changes, each st
     command: "openChangedWorktree",
     path: WELCOME.changed[1].path
   });
+});
+
+test("the left column lists the scan directories over the recent list, each on one line, one that cannot be read marked, and asks the host to add or remove one (#765)", async ({
+  page
+}) => {
+  await hostSays(page, welcomeState());
+  const scan = page.locator(".welcomeSide .scan");
+  await expect(scan.getByRole("heading", { name: "Scan Directories" })).toBeVisible();
+  const recent = (await page.locator(".welcomeSide .recent").boundingBox())!;
+  const box = (await scan.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(recent.y);
+
+  const rows = await scan.locator(".scanDirectory").evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      const path = el.querySelector(".scanPath")!;
+      const name = el.querySelector(".scanName")!;
+      return {
+        oneLine: r.height < 40,
+        removeInside: el.querySelector(".scanRemove")!.getBoundingClientRect().right <= r.right,
+        whole: name.scrollWidth <= name.clientWidth,
+        clipped: path.scrollWidth > path.clientWidth,
+        unreadable: el.querySelector(".scanUnreadable")?.textContent ?? null
+      };
+    })
+  );
+  const row = { oneLine: true, removeInside: true, whole: true };
+  expect(rows).toEqual([
+    { ...row, clipped: false, unreadable: null },
+    { ...row, clipped: true, unreadable: "Cannot be read" }
+  ]);
+  expect(await sidewaysOverflow(page)).toEqual([0, 0, 0, 0]);
+
+  await scan.getByRole("button", { name: "Add Scan Directory..." }).click();
+  await scan.getByRole("button", { name: "Remove from Scan Directories" }).last().click();
+  await page.getByRole("button", { name: "Rescan" }).click();
+  expect((await posted(page)).slice(2)).toEqual([
+    { command: "addScanDirectory" },
+    { command: "removeScanDirectory", path: WELCOME.scanDirectories[1].path },
+    { command: "rescan" }
+  ]);
+
+  await hostSays(page, welcomeState({ ...WELCOME, scanDirectories: [] }));
+  await expect(scan.getByText("Repositories in them are listed too.")).toBeVisible();
 });
 
 test("a recent repository's name is whole while its long path is cut", async ({ page }) => {

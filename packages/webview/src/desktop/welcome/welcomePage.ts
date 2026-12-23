@@ -19,6 +19,7 @@ import {
   isWelcomeStateMessage,
   type RecentChangeEntry,
   type RecentRepoEntry,
+  type ScanDirectoryEntry,
   type WelcomeContent,
   type WelcomeRequest,
   type WelcomeStateMessage
@@ -53,36 +54,43 @@ body.welcomePage { margin: 0; padding: 0; overflow: hidden; }
 }
 .welcomeAction:hover { background: var(--vscode-button-secondaryHoverBackground); }
 .welcomeAction:focus-visible, .recentOpen:focus-visible, .recentForget:focus-visible,
-.changedOpen:focus-visible {
+.changedOpen:focus-visible, .scanRemove:focus-visible, .headAction:focus-visible {
   outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px;
 }
 .welcomeAction svg { fill: currentColor; width: 16px; height: 16px; }
 .recent h3 { margin: 24px 0 8px; font-size: 1em; font-weight: 600; }
-.recentList { list-style: none; margin: 0; padding: 0; }
-.recentRepo { display: flex; align-items: center; border-radius: 2px; }
-.recentRepo:hover { background: var(--vscode-list-hoverBackground); }
+/* A title with a button at its end, no taller for it. */
+.sectionHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 22px; margin-bottom: 8px; }
+.sectionHead > h3 { margin: 0; font-size: 1em; font-weight: 600; }
+.scan { margin-top: 24px; }
+.scanList, .recentList { list-style: none; margin: 0; padding: 0; }
+.scanDirectory, .recentRepo { display: flex; align-items: center; border-radius: 2px; }
+.scanDirectory:hover, .recentRepo:hover { background: var(--vscode-list-hoverBackground); }
 .recentOpen {
   display: flex; align-items: baseline; gap: 8px; flex: 1 1 auto; min-width: 0; padding: 4px 6px;
   border: 0; background: transparent; color: var(--vscode-textLink-foreground); font: inherit; text-align: left; cursor: pointer;
 }
+.scanFolder { display: flex; align-items: baseline; gap: 8px; flex: 1 1 auto; min-width: 0; padding: 4px 6px; }
 /* The name is whole and the path takes what is left, up to its own length: its
    basis is 0, so the two never share out a shrink, of which even a fraction of
    a pixel would cut the name. Only a name too long for the row is cut. */
-.recentName { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recentPath {
+.scanName, .recentName { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scanPath, .recentPath {
   flex: 1 1 0; min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--vscode-descriptionForeground);
 }
 .recentRepo.missing .recentName { color: var(--vscode-descriptionForeground); text-decoration: line-through; }
-.recentMissing { flex: 0 0 auto; color: var(--vscode-errorForeground); }
-.recentForget {
+.scanDirectory.unreadable .scanName { color: var(--vscode-descriptionForeground); }
+.scanUnreadable, .recentMissing { flex: 0 0 auto; color: var(--vscode-errorForeground); }
+.scanRemove, .recentForget, .headAction {
   display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; margin-right: 4px;
   border: 0; border-radius: 4px; background: transparent; color: var(--vscode-descriptionForeground); cursor: pointer; flex: 0 0 auto;
 }
-.recentForget svg { fill: currentColor; width: 12px; height: 12px; }
-.recentForget:hover { background: var(--vscode-toolbar-hoverBackground); }
-.recentEmpty, .changedNone { color: var(--vscode-descriptionForeground); }
-.changed h3 { margin: 0 0 8px; font-size: 1em; font-weight: 600; }
+.headAction { margin-right: 4px; }
+.scanRemove svg, .recentForget svg { fill: currentColor; width: 12px; height: 12px; }
+.headAction svg { fill: currentColor; width: 14px; height: 14px; }
+.scanRemove:hover, .recentForget:hover, .headAction:hover { background: var(--vscode-toolbar-hoverBackground); }
+.scanEmpty, .recentEmpty, .changedNone { color: var(--vscode-descriptionForeground); }
 .welcomeNotice + .changed { margin-top: 24px; }
 .changedList { list-style: none; margin: 0; padding: 0; }
 .changedOpen {
@@ -148,11 +156,46 @@ function recentHtml(repo: RecentRepoEntry, strings: WelcomeContent["strings"]): 
   }</button><button class="recentForget" type="button" data-path="${path}" title="${escapeHtml(strings.forget)}" aria-label="${escapeHtml(strings.forget)}">${svgIcons.close}</button></li>`;
 }
 
-/** The left column: the Welcome page's entries and its recent list. */
-function sideHtml({ recent, strings }: WelcomeContent): string {
+/** A section's title, and the button at its end that asks for `command`. */
+function headHtml(title: string, command: string, icon: string, label: string): string {
+  const said = escapeHtml(label);
+  return `<div class="sectionHead"><h3>${escapeHtml(title)}</h3><button class="headAction" type="button" data-welcome="${command}" title="${said}" aria-label="${said}">${icon}</button></div>`;
+}
+
+function scanDirectoryHtml(
+  directory: ScanDirectoryEntry,
+  strings: WelcomeContent["strings"]
+): string {
+  const path = escapeHtml(directory.path);
+  const remove = escapeHtml(strings.removeScanDirectory);
+  const mark = directory.unreadable
+    ? `<span class="scanUnreadable">${escapeHtml(strings.unreadable)}</span>`
+    : "";
+  return `<li class="scanDirectory${directory.unreadable ? " unreadable" : ""}"><div class="scanFolder" title="${path}"><span class="scanName">${escapeHtml(directory.name)}</span><span class="scanPath">${path}</span>${mark}</div><button class="scanRemove" type="button" data-path="${path}" title="${remove}" aria-label="${remove}">${svgIcons.close}</button></li>`;
+}
+
+/** The folders whose repositories are listed though not opened (#765). */
+function scanHtml({ scanDirectories, strings }: WelcomeContent): string {
+  const head = headHtml(
+    strings.scanDirectories,
+    "addScanDirectory",
+    svgIcons.add,
+    strings.addScanDirectory
+  );
+  const list =
+    scanDirectories.length === 0
+      ? `<p class="scanEmpty">${escapeHtml(strings.noScanDirectories)}</p>`
+      : `<ul class="scanList">${scanDirectories.map((one) => scanDirectoryHtml(one, strings)).join("")}</ul>`;
+  return `<section class="scan">${head}${list}</section>`;
+}
+
+/** The left column: the Welcome page's entries, the scan directories and the
+ *  recent list. */
+function sideHtml(content: WelcomeContent): string {
+  const { recent, strings } = content;
   const action = (command: string, icon: string, label: string) =>
     `<button class="welcomeAction" type="button" data-welcome="${command}">${icon}<span>${escapeHtml(label)}</span></button>`;
-  return `<div class="welcomeActions">${action("openFolder", svgIcons.openFolder, strings.openFolder)}${action("cloneRepo", svgIcons.download, strings.cloneRepo)}${action("initRepo", svgIcons.branch, strings.initRepo)}</div><section class="recent"><h3>${escapeHtml(strings.recent)}</h3>${
+  return `<div class="welcomeActions">${action("openFolder", svgIcons.openFolder, strings.openFolder)}${action("cloneRepo", svgIcons.download, strings.cloneRepo)}${action("initRepo", svgIcons.branch, strings.initRepo)}</div>${scanHtml(content)}<section class="recent"><h3>${escapeHtml(strings.recent)}</h3>${
     recent.length === 0
       ? `<p class="recentEmpty">${escapeHtml(strings.noRecent)}</p>`
       : `<ul class="recentList">${recent.map((repo) => recentHtml(repo, strings)).join("")}</ul>`
@@ -194,7 +237,8 @@ function mainHtml({ notice, welcome }: WelcomeStateMessage): string {
       : changed.length === 0
         ? none(strings.noChanged)
         : `<ul class="changedList">${changed.map((entry) => changedHtml(entry, welcome, now)).join("")}</ul>`;
-  return `${banner}<section class="changed"><h3>${escapeHtml(strings.changed)}</h3>${list}</section>`;
+  const head = headHtml(strings.changed, "rescan", svgIcons.refresh, strings.rescan);
+  return `${banner}<section class="changed">${head}${list}</section>`;
 }
 
 /** The Welcome page's two columns. Made once and filled anew for each state:
@@ -315,9 +359,16 @@ function showClonePanel(parts: ClonePanelParts, welcome: HTMLElement, panel: Clo
 function welcomeRequest(target: EventTarget | null): WelcomeRequest | null {
   if (!(target instanceof Element)) return null;
   const action = target.closest<HTMLElement>("[data-welcome]")?.dataset.welcome;
-  if (action === "openFolder" || action === "cloneRepo" || action === "initRepo") {
-    return { command: action };
+  switch (action) {
+    case "openFolder":
+    case "cloneRepo":
+    case "initRepo":
+    case "addScanDirectory":
+    case "rescan":
+      return { command: action };
   }
+  const remove = target.closest<HTMLElement>(".scanRemove")?.dataset.path;
+  if (remove !== undefined) return { command: "removeScanDirectory", path: remove };
   const forget = target.closest<HTMLElement>(".recentForget")?.dataset.path;
   if (forget !== undefined) return { command: "forgetRecent", path: forget };
   const open = target.closest<HTMLElement>(".recentOpen")?.dataset.path;

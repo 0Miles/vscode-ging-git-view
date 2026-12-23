@@ -51,6 +51,10 @@ const WELCOME: WelcomeContent = {
       dirty: false
     }
   ],
+  scanDirectories: [
+    { path: "/<code>", name: "<code>", unreadable: false },
+    { path: "/net/work", name: "work", unreadable: true }
+  ],
   locale: "en",
   strings: {
     openFolder: "Open Folder...",
@@ -63,7 +67,13 @@ const WELCOME: WelcomeContent = {
     changed: "Recent Changes",
     changedComputing: "Calculating…",
     noChanged: "Worktrees are listed here.",
-    dirty: "Uncommitted changes"
+    dirty: "Uncommitted changes",
+    scanDirectories: "Scan Directories",
+    noScanDirectories: "Repositories in them are listed too.",
+    addScanDirectory: "Add Scan Directory...",
+    removeScanDirectory: "Remove from Scan Directories",
+    unreadable: "Cannot be read",
+    rescan: "Rescan"
   }
 };
 
@@ -144,7 +154,7 @@ describe("the desktop entry on a new tab's page", () => {
 
     // Only the recent changes worked out anew: the left column stays.
     hear({ ...STATE, welcome: { ...WELCOME, changed: WELCOME.changed!.slice(1) } });
-    expect(main().querySelectorAll("button")).toHaveLength(1);
+    expect(main().querySelectorAll(".changedOpen")).toHaveLength(1);
     expect(side().querySelector("button")).toBe(before[0]);
   });
 
@@ -156,7 +166,7 @@ describe("the desktop entry on a new tab's page", () => {
       Array.from(welcome().querySelectorAll(".welcomeAction")).map((b) => b.textContent)
     ).toEqual(["Open Folder...", "Clone Repository...", "Initialize Repository..."]);
     expect(welcome().querySelector("h2")).toBeNull();
-    expect(welcome().querySelector("h3")!.textContent).toBe("Recent");
+    expect(side().querySelector(".recent h3")!.textContent).toBe("Recent");
     const rows = Array.from(welcome().querySelectorAll<HTMLElement>(".recentRepo"));
     expect(
       rows.map((row) => ({
@@ -182,6 +192,76 @@ describe("the desktop entry on a new tab's page", () => {
     expect(welcome().querySelector(".recentEmpty")!.textContent).toBe(
       "Repositories you open are listed here."
     );
+  });
+
+  it("lists the scan directories between the entries and the recent list, one that cannot be read marked (#765)", async () => {
+    await load();
+    hear(STATE);
+
+    const section = side().querySelector<HTMLElement>(".scan")!;
+    expect(section.previousElementSibling).toBe(side().querySelector(".welcomeActions"));
+    expect(section.nextElementSibling).toBe(side().querySelector(".recent"));
+    expect(section.querySelector("h3")!.textContent).toBe("Scan Directories");
+    expect(section.querySelector(".headAction")!.getAttribute("aria-label")).toBe(
+      "Add Scan Directory..."
+    );
+    const rows = Array.from(section.querySelectorAll<HTMLElement>(".scanDirectory"));
+    expect(
+      rows.map((row) => ({
+        name: row.querySelector(".scanName")!.textContent,
+        path: row.querySelector(".scanPath")!.textContent,
+        unreadable: row.querySelector(".scanUnreadable")?.textContent ?? null,
+        remove: row.querySelector(".scanRemove")!.getAttribute("aria-label")
+      }))
+    ).toEqual([
+      {
+        name: "<code>",
+        path: "/<code>",
+        unreadable: null,
+        remove: "Remove from Scan Directories"
+      },
+      {
+        name: "work",
+        path: "/net/work",
+        unreadable: "Cannot be read",
+        remove: "Remove from Scan Directories"
+      }
+    ]);
+    expect(section.querySelector(".scanEmpty")).toBeNull();
+
+    hear({ ...STATE, welcome: { ...WELCOME, scanDirectories: [] } });
+    expect(side().querySelector(".scanList")).toBeNull();
+    expect(side().querySelector(".scanEmpty")!.textContent).toBe(
+      "Repositories in them are listed too."
+    );
+  });
+
+  it("asks the host to add a scan directory, remove one, and scan them all again (#765)", async () => {
+    const mock = await load();
+    hear(STATE);
+    mock.sentMessages.length = 0;
+
+    side().querySelector<HTMLElement>(".scan .headAction")!.click();
+    side().querySelectorAll<HTMLElement>(".scanRemove")[1].click();
+    // A folder is only listed: nothing opens it.
+    side().querySelector<HTMLElement>(".scanName")!.click();
+    const rescan = main().querySelector<HTMLElement>(".changed .headAction")!;
+    expect(rescan.getAttribute("aria-label")).toBe("Rescan");
+    rescan.click();
+
+    expect(mock.sentMessages).toEqual([
+      { command: "addScanDirectory" },
+      { command: "removeScanDirectory", path: "/net/work" },
+      { command: "rescan" }
+    ]);
+  });
+
+  it("offers Rescan with nothing listed, and while it is worked out (#765)", async () => {
+    await load();
+    for (const changed of [[], null]) {
+      hear({ ...STATE, welcome: { ...WELCOME, changed } });
+      expect(main().querySelector(".changed .headAction")).not.toBeNull();
+    }
   });
 
   it("lists the worktrees that changed last in the main area, in the host's order, one with changes marked", async () => {
