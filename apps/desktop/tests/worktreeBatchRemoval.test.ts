@@ -30,7 +30,9 @@ import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup
 import type { WorktreeCleanupView } from "@ging/webview/desktop/worktreeCleanup/protocol";
 
 import {
+  addSubmodule,
   git,
+  initSubmodules,
   makeRepo,
   makeTempDir,
   out,
@@ -235,11 +237,12 @@ function setUp() {
 /** `worktree` as ticked while listed as it is now. */
 const rowOf = (
   worktree: string,
-  told: Partial<Pick<WorktreeBatchRow, "force" | "loseAutostash">> = {}
+  told: Partial<Pick<WorktreeBatchRow, "force" | "loseAutostash" | "loseSubmodules">> = {}
 ): WorktreeBatchRow => ({
   worktree,
   force: false,
   loseAutostash: false,
+  loseSubmodules: false,
   shown: {
     branch: out(worktree, "branch", "--show-current") || null,
     head: out(worktree, "rev-parse", "HEAD")
@@ -317,6 +320,29 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     ]);
     expect(worktreePaths(main)).toEqual([main, a, c]);
     expect(fs.existsSync(a)).toBe(true);
+  });
+
+  it("removes a worktree with submodules only when told to delete those: told to force is not (#783)", async () => {
+    const { main, a, b, c, window, removeMany } = setUp();
+    const library = addSubmodule(main);
+    onTestFinished(() => rmrf(library));
+    const tab = await window.openRepo(main);
+    for (const worktree of [a, b]) {
+      git(["merge", "-q", "main"], worktree);
+      initSubmodules(worktree);
+    }
+
+    const outcomes = await removeMany(tab.id, [
+      rowOf(a, { force: true }),
+      rowOf(b, { loseSubmodules: true })
+    ]);
+
+    expect(outcomes).toEqual([
+      { kind: "failed", reason: expect.stringContaining("worktree.remove.submodulesPrompt") },
+      { kind: "removed" }
+    ]);
+    expect(worktreePaths(main)).toEqual([main, a, c]);
+    expect(fs.existsSync(path.join(a, "sub", "f"))).toBe(true);
   });
 
   it("goes on past one git refuses: its link put back and the Tab closed for it opened again in the background, the others removed", async () => {
@@ -825,9 +851,9 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     await dialog.receive({
       command: "sideViewWorktreeCleanupRun",
       rows: [
-        { path: a, force: false, loseAutostash: false },
-        { path: b, force: true, loseAutostash: false },
-        { path: c, force: false, loseAutostash: false }
+        { path: a, force: false, loseAutostash: false, loseSubmodules: false },
+        { path: b, force: true, loseAutostash: false, loseSubmodules: false },
+        { path: c, force: false, loseAutostash: false, loseSubmodules: false }
       ],
       deleteBranches: true
     });
@@ -882,7 +908,12 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     ]);
     await dialog.receive({
       command: "sideViewWorktreeCleanupRun",
-      rows: [a, b].map((at) => ({ path: at, force: false, loseAutostash: false })),
+      rows: [a, b].map((at) => ({
+        path: at,
+        force: false,
+        loseAutostash: false,
+        loseSubmodules: false
+      })),
       deleteBranches: false
     });
 
@@ -915,7 +946,7 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     await dialog.receive({ command: "sideViewCleanUpWorktrees" });
     await dialog.receive({
       command: "sideViewWorktreeCleanupRun",
-      rows: [{ path: a, force: false, loseAutostash: false }],
+      rows: [{ path: a, force: false, loseAutostash: false, loseSubmodules: false }],
       deleteBranches: true
     });
     await window.settled();

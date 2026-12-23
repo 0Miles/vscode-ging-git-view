@@ -16,7 +16,9 @@ import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup
 import type { WorktreeCleanupCandidate } from "@ging/shared/types";
 
 import {
+  addSubmodule,
   git,
+  initSubmodules,
   makeMergeAutostash,
   makeRepo,
   makeTempDir,
@@ -231,7 +233,8 @@ describe("nothingToClean", () => {
     head: "a".repeat(40),
     facts: { merged: false, redundant: false, inactive: true },
     changes: "clean",
-    inProgress: null
+    inProgress: null,
+    submodules: false
   };
 
   it("is false while a deep check could still add a candidate", () => {
@@ -528,6 +531,57 @@ describe("a worktree with an operation in progress (#779)", () => {
     expect(payload.candidates.map((c) => [c.facts.merged, c.changes])).toEqual([[true, "clean"]]);
     expect(said(payload.candidates)).toEqual({
       linked: [{ operation: "merge", autostash: true }, false]
+    });
+  });
+});
+
+describe("a worktree with submodules (#783)", () => {
+  let repo: string;
+  let trees: string;
+  let library: string;
+  const at = (name: string) => path.join(trees, name);
+
+  beforeAll(() => {
+    repo = makeRepo();
+    trees = makeTempDir("ngg-wtc-");
+    library = addSubmodule(repo);
+    // What git would leave out of a worktree's changes: all that is in the
+    // submodule, and the untracked files in it by its own config.
+    git(["config", "submodule.sub.ignore", "all"], repo);
+    for (const name of ["plain", "clean", "changed", "untracked"]) {
+      git(["worktree", "add", "-q", "-b", name, at(name), "main"], repo);
+      if (name !== "plain") initSubmodules(at(name));
+    }
+    fs.writeFileSync(path.join(at("changed"), "sub", "f"), "changed");
+    git(["config", "status.showUntrackedFiles", "no"], path.join(at("untracked"), "sub"));
+    fs.writeFileSync(path.join(at("untracked"), "sub", "new"), "x");
+  });
+
+  afterAll(() => {
+    rmrf(repo);
+    rmrf(trees);
+    rmrf(library);
+  });
+
+  it("is told, and not ticked, once they are initialised, though merged and clean", async () => {
+    const { payload } = await cleanupFor().build(repo);
+    expect(
+      byName(payload.candidates, (c) => [c.facts.merged, c.submodules, isWorktreePreChecked(c)])
+    ).toEqual({
+      plain: [true, false, true],
+      clean: [true, true, false],
+      changed: [true, true, false],
+      untracked: [true, true, false]
+    });
+  });
+
+  it("has the changes in them counted, though the submodule is set to `ignore = all`", async () => {
+    const { payload } = await cleanupFor().build(repo);
+    expect(byName(payload.candidates, (c) => c.changes)).toEqual({
+      plain: "clean",
+      clean: "clean",
+      changed: "dirty",
+      untracked: "dirty"
     });
   });
 });

@@ -565,6 +565,10 @@ export type WorktreeCleanupCandidate = {
   /** The operation a removal would abandon, null with none: as `changes`, it
    *  decides only whether the row opens pre-checked. */
   inProgress: WorktreeInProgress | null;
+  /** Whether it has submodules initialised, which a removal deletes with what
+   *  is only in them (#783): as `changes`, it decides only whether the row
+   *  opens pre-checked. */
+  submodules: boolean;
   /** Last commit time (unix seconds) when known, for the row's age label. */
   lastActivitySec?: number;
 };

@@ -27,7 +27,10 @@ import { type BranchClassification, defaultBranchAliases, isAlwaysShown } from "
 
 /** A row before its worktree's own state is read: that read costs a git run
  *  per worktree, so it is made for the rows that are listed only. */
-export type WorktreeCleanupRow = Omit<WorktreeCleanupCandidate, "changes" | "inProgress">;
+export type WorktreeCleanupRow = Omit<
+  WorktreeCleanupCandidate,
+  "changes" | "inProgress" | "submodules"
+>;
 
 export type WorktreeCleanupInput = {
   /** Every worktree, the main one first, as `loadWorktrees` lists them — the

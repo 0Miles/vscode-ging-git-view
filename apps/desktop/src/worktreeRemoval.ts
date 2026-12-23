@@ -121,7 +121,10 @@ export type WorktreeRemover = {
 
 /** One row of a batch: a worktree as git lists it, and whether what it
  *  would lose goes too (`WorktreeBatchItem`). */
-export type WorktreeBatchRow = Pick<WorktreeBatchItem, "worktree" | "force" | "loseAutostash"> & {
+export type WorktreeBatchRow = Pick<
+  WorktreeBatchItem,
+  "worktree" | "force" | "loseAutostash" | "loseSubmodules"
+> & {
   /** What it had checked out as the user was shown it: what they said yes to
    *  removing (#780). */
   shown: Pick<WorktreeCleanupCandidate, "branch" | "head">;
@@ -457,6 +460,7 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           worktree: row.worktree,
           force: row.force,
           loseAutostash: row.loseAutostash,
+          loseSubmodules: row.loseSubmodules,
           release: async () => {
             const before = await look();
             if (typeof before === "string") return skip(before);

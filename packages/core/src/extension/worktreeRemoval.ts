@@ -16,6 +16,10 @@
  * worktree too, and git neither lists nor refuses over them: they are looked
  * for here, and lost only once the user said so (#779).
  *
+ * Submodules initialised in the worktree make git refuse it, clean or not:
+ * they are looked for here too, and deleted, by `--force`, only once the user
+ * said so (#783). That is no word on its changes, which are asked for still.
+ *
  * A batch (`removeMany`, #758) takes the rows the user asked for at once,
  * each told what of what it would lose goes too: one at a time, each
  * scanned, let go of and judged as above, nothing asked or said — what came
@@ -29,6 +33,7 @@ import type { SimpleGit } from "simple-git";
 
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
 import { inProgressIn, linkedGitDirs } from "@ging/core/backend/queries/worktreeInProgress";
+import { submodulesIn } from "@ging/core/backend/queries/worktreeSubmodules";
 import { formatGitError } from "@ging/core/backend/utils/gitError";
 import type { HostLogger, L10n, Prompts } from "@ging/core/host/ports";
 
@@ -253,6 +258,10 @@ export type WorktreeBatchItem = Pick<
    *  user ticked it told so, which `force` does not say (#779). Not: the row
    *  fails if there are any, nothing asked. */
   loseAutostash: boolean;
+  /** Its submodules go too, with what is only in them: the user ticked it told
+   *  so, which `force` does not say (#783). Not: the row fails if it has any
+   *  initialised, nothing asked. */
+  loseSubmodules: boolean;
   /** Let go of the worktree, right before it is removed (as
    *  `WorktreeRemovalRequest.release`): null once it is; else why it cannot
    *  be now, which skips the row, nothing removed. */
@@ -273,8 +282,9 @@ export type WorktreeBatchOutcome =
 type RemovalTarget = Pick<WorktreeRemovalRequest, "repo" | "worktree" | "reopen" | "refresh">;
 
 /** What a removal loses, each asked for by itself: changes not committed and
- *  files git does not track, or what an operation in progress set aside. */
-type Loss = "changes" | "autostash";
+ *  files git does not track, what an operation in progress set aside, or the
+ *  submodules initialised in it. */
+type Loss = "changes" | "autostash" | "submodules";
 
 /** The question each loss is asked in, which also says why a batch's row not
  *  told to lose it stays. */
@@ -283,6 +293,10 @@ const LOSS_PROMPT: Record<Loss, { prompt: string; detail: string }> = {
   autostash: {
     prompt: "worktree.remove.autostashPrompt",
     detail: "worktree.remove.autostashDetail"
+  },
+  submodules: {
+    prompt: "worktree.remove.submodulesPrompt",
+    detail: "worktree.remove.submodulesDetail"
   }
 };
 
@@ -296,8 +310,8 @@ export type WorktreeRemoval = ReturnType<typeof createWorktreeRemoval>;
  *  `status.showUntrackedFiles` says (#782): under `no`, git neither names them
  *  nor refuses to delete them. Given as config, not as an option of `status`:
  *  `git worktree remove` takes none, and hands it on to the `git status` it
- *  checks with. */
-const SHOW_UNTRACKED = ["-c", "status.showUntrackedFiles=normal"];
+ *  checks with; so does `git status`, to the one it runs in each submodule. */
+export const SHOW_UNTRACKED = ["-c", "status.showUntrackedFiles=normal"];
 
 /** `file`, under `root`, as git spells it from there. */
 const toGitPath = (root: string, file: string) => path.relative(root, file).replace(/\\/g, "/");
@@ -328,14 +342,24 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
 
   /** What `worktree` has to lose: each path changed or untracked — what
    *  `git worktree remove` itself refuses to delete without `--force` — as
-   *  git spells it from the worktree's root. Null when git cannot say. */
+   *  git spells it from the worktree's root. Null when git cannot say, which a
+   *  read without the header `--branch` puts first is: simple-git reports a
+   *  git that failed without a word as one that printed nothing. */
   const changes = async (worktree: string): Promise<string[] | null> => {
     try {
       // A client is not made for a folder no longer there: git cannot say.
       const out = await deps
         .gitClientFor(worktree)
-        .raw([...SHOW_UNTRACKED, "status", "--porcelain", "-z", "--ignore-submodules=none"]);
-      return changedPaths(out);
+        .raw([
+          ...SHOW_UNTRACKED,
+          "status",
+          "--porcelain",
+          "--branch",
+          "-z",
+          "--ignore-submodules=none"
+        ]);
+      const header = out.startsWith("## ") ? out.indexOf("\0") : -1;
+      return header === -1 ? null : changedPaths(out.slice(header + 1));
     } catch {
       return null;
     }
@@ -347,13 +371,22 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     return changed === null ? null : changed.length > 0;
   };
 
-  /** Whether an operation in progress in `worktree` set changes aside. Not,
+  /** What `worktree` has to lose besides its changes: whether an operation in
+   *  progress set any aside, and the submodules initialised in it. Neither,
    *  when its git dir is not found: git, run in the same repository to remove
    *  it, does not find it either, and says so. */
-  const hasAutostash = async (repo: string, worktree: string): Promise<boolean> => {
+  const alsoLost = async (
+    repo: string,
+    worktree: string
+  ): Promise<{ autostash: boolean; submodules: string[] | null }> => {
     const client = deps.gitClientFor(repo);
     const gitDir = await (await linkedGitDirs(client))(worktree);
-    return gitDir !== null && (await inProgressIn(client, gitDir))?.autostash === true;
+    if (gitDir === null) return { autostash: false, submodules: null };
+    const [inProgress, submodules] = await Promise.all([
+      inProgressIn(client, gitDir),
+      submodulesIn(client, gitDir, worktree)
+    ]);
+    return { autostash: inProgress?.autostash === true, submodules };
   };
 
   /** Whether git lists `worktree` among `repo`'s; null when it cannot say. */
@@ -476,11 +509,26 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     mayLose: (loss: Loss) => Promise<boolean>
   ): Promise<Judged | { kind: "declined"; loss: Loss }> => {
     const { repo, worktree } = target;
-    if ((await hasAutostash(repo, worktree)) && !(await mayLose("autostash"))) {
+    const { autostash, submodules } = await alsoLost(repo, worktree);
+    if (autostash && !(await mayLose("autostash"))) {
       target.reopen();
       return { kind: "declined", loss: "autostash" };
     }
+    if (submodules !== null && !(await mayLose("submodules"))) {
+      target.reopen();
+      return { kind: "declined", loss: "submodules" };
+    }
     if (links.length === 0) {
+      // With submodules only `--force` removes it, and git then checks
+      // nothing: whether it has changes to lose is looked at here, before.
+      const changed = submodules === null ? null : await dirty(worktree);
+      if (changed !== null) {
+        if (changed && !(await mayLose("changes"))) {
+          target.reopen();
+          return { kind: "declined", loss: "changes" };
+        }
+        return judge(target, await runRemove(repo, worktree, true), []);
+      }
       let failure = await runRemove(repo, worktree, false);
       // Refused: with something to lose, asked whether to lose it.
       if (
@@ -502,8 +550,8 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     const linkPaths = new Set(links.map((link) => toGitPath(worktree, link.path)));
     // Git for Windows lists an untracked junction as the folder it reaches:
     // `?? shared/`, with the slash a folder takes.
-    const onlyLinks = (changed: readonly string[]) =>
-      changed.every((p) => linkPaths.has(p.endsWith("/") ? p.slice(0, -1) : p));
+    const onlyLinks = (changed: readonly string[], also: readonly string[] = []) =>
+      changed.every((p) => linkPaths.has(p.endsWith("/") ? p.slice(0, -1) : p) || also.includes(p));
     const before = await changes(worktree);
     // Asked before any link is taken out: dismissed, the worktree is as it was.
     let force = false;
@@ -527,13 +575,17 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     }
     // Clean before: a tracked link taken out is a deletion git will not
     // remove without `--force`, so it is added — unasked, as nothing but the
-    // links goes. Changed past the links meanwhile, it is not: git refuses,
-    // and that is said as such.
+    // links goes. One in a submodule makes the submodule the change. Changed
+    // past the links meanwhile, it is not: git refuses, and that is said as
+    // such. With submodules, whose going was said yes to, git needs it anyway.
     let changedOnceUnlinked = false;
     if (!force && before !== null) {
       const after = await changes(worktree);
-      if (after !== null && after.length > 0) {
-        if (onlyLinks(after)) force = true;
+      if (after !== null) {
+        const unlinkedIn = (submodules ?? []).filter((submodule) =>
+          [...linkPaths].some((link) => link.startsWith(`${submodule}/`))
+        );
+        if (onlyLinks(after, unlinkedIn)) force = after.length > 0 || submodules !== null;
         else changedOnceUnlinked = true;
       }
     }
@@ -560,9 +612,12 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     if (signal.aborted) return { kind: "notRun" };
     const kept = await item.release();
     if (kept !== null) return { kind: "skipped", reason: kept };
-    const judged = await removeReleased(item, links, async (loss) =>
-      loss === "changes" ? item.force : item.loseAutostash
-    );
+    const told: Record<Loss, boolean> = {
+      changes: item.force,
+      autostash: item.loseAutostash,
+      submodules: item.loseSubmodules
+    };
+    const judged = await removeReleased(item, links, async (loss) => told[loss]);
     if (judged.kind !== "declined") return judged;
     // Not ticked to lose what it has: refused as git refuses its changes.
     return {

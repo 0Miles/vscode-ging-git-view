@@ -246,6 +246,34 @@ test("a worktree paused in a rebase is not ticked, says what goes with it, and i
   await closeWithoutErrors();
 });
 
+test("a worktree with a submodule initialised is not ticked, says the submodule goes too, and is removed once ticked", async () => {
+  const library = path.join(scratch, "library");
+  execFileSync("git", ["init", "--template=", library], { env, stdio: "ignore" });
+  datedGit(library, env, 1_700_002_000)("commit", "--allow-empty", "-m", "In the submodule");
+  const withFiles = ["-c", "protocol.file.allow=always", "submodule"];
+  git(...withFiles, "add", library, "sub");
+  datedGit(repo.path, env, 1_700_002_000)("commit", "-m", "Add a submodule");
+  const plain = addWorktree("plain", "main");
+  const modules = addWorktree("modules", "main");
+  git("-C", modules, ...withFiles, "update", "--init");
+
+  const page = await launch();
+  await cleanUp(page).click();
+  await expect(tick(page, plain)).toBeChecked();
+  await expect(tick(page, modules)).not.toBeChecked();
+  await expect(dialog(page)).toContainText(
+    "Its submodules will be deleted with everything in them"
+  );
+
+  await tick(page, modules).check();
+  await dialog(page).locator('[data-action="remove"]').click();
+  await expect(dialog(page)).toHaveAttribute("data-phase", "done");
+  await expect(result(page, plain)).toHaveAttribute("data-outcome", "removed");
+  await expect(result(page, modules)).toHaveAttribute("data-outcome", "removed");
+  expect([existsSync(plain), existsSync(modules)]).toEqual([false, false]);
+  await closeWithoutErrors();
+});
+
 test("Clean Up is off with no linked worktree, and says so natively when none can go", async () => {
   const page = await launch();
   await expect(cleanUp(page)).toBeDisabled();

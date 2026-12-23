@@ -57,7 +57,8 @@ function row(name: string, facts: Facts, extra: Partial<WorktreeCleanupRow> = {}
       head: "a".repeat(40),
       facts: { merged: false, redundant: false, inactive: false, ...facts },
       changes: "clean",
-      inProgress: null
+      inProgress: null,
+      submodules: false
     },
     facts: Object.keys(facts),
     marks: [],
@@ -78,6 +79,12 @@ const rebasingRow = (name: string) => {
   const made = row(name, { merged: true }, { marks: ["rebasing"], loss: "abandons\nautostash" });
   const inProgress = { operation: "rebase", autostash: true } as const;
   return { ...made, candidate: { ...made.candidate, inProgress } };
+};
+
+/** `name`, merged and clean, with a submodule initialised. */
+const submoduleRow = (name: string) => {
+  const made = row(name, { merged: true }, { loss: "submodules will be deleted" });
+  return { ...made, candidate: { ...made.candidate, submodules: true } };
 };
 
 const post = vi.fn<(request: WorktreeCleanupRequest) => void>();
@@ -194,8 +201,8 @@ describe("choosing the worktrees to clean up", () => {
         {
           command: "sideViewWorktreeCleanupRun",
           rows: [
-            { path: "/wt/merged", force: false, loseAutostash: false },
-            { path: "/wt/dirty", force: true, loseAutostash: false }
+            { path: "/wt/merged", force: false, loseAutostash: false, loseSubmodules: false },
+            { path: "/wt/dirty", force: true, loseAutostash: false, loseSubmodules: false }
           ],
           deleteBranches: false
         }
@@ -211,8 +218,22 @@ describe("choosing the worktrees to clean up", () => {
     act("remove").click();
     expect(post.mock.calls[0][0]).toMatchObject({
       rows: [
-        { path: "/wt/merged", force: false, loseAutostash: false },
-        { path: "/wt/rebasing", force: false, loseAutostash: true }
+        { path: "/wt/merged", force: false, loseAutostash: false, loseSubmodules: false },
+        { path: "/wt/rebasing", force: false, loseAutostash: true, loseSubmodules: false }
+      ]
+    });
+  });
+
+  it("opens a merged row with submodules unticked, says they are deleted, and hands on that and no more once ticked (#783)", () => {
+    choose([row("merged", { merged: true }), submoduleRow("modules")]);
+    expect(ticks()).toEqual(["/wt/merged"]);
+    expect(dialog().textContent).toContain("submodules will be deleted");
+    box("/wt/modules").click();
+    act("remove").click();
+    expect(post.mock.calls[0][0]).toMatchObject({
+      rows: [
+        { path: "/wt/merged", force: false, loseAutostash: false, loseSubmodules: false },
+        { path: "/wt/modules", force: false, loseAutostash: false, loseSubmodules: true }
       ]
     });
   });
@@ -350,7 +371,7 @@ describe("choosing the worktrees to clean up", () => {
       [
         {
           command: "sideViewWorktreeCleanupRun",
-          rows: [{ path: "/wt/b", force: false, loseAutostash: false }],
+          rows: [{ path: "/wt/b", force: false, loseAutostash: false, loseSubmodules: false }],
           deleteBranches: false
         }
       ]

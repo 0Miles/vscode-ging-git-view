@@ -17,9 +17,11 @@ import {
 } from "@ging/core/extension/worktreeRemoval";
 
 import {
+  addSubmodule,
   fakePorts,
   git,
   hasReftable,
+  initSubmodules,
   makeMergeAutostash,
   makeRepo,
   makeTempDir,
@@ -52,6 +54,17 @@ function repoWithWorktree(): { main: string; linked: string } {
   const linked = toRepoPath(path.join(place(), "linked"));
   made.push(main);
   git(["worktree", "add", linked, "-b", "linked"], main);
+  return { main, linked };
+}
+
+/** `repoWithWorktree`, with a submodule `sub` committed, which the linked
+ *  worktree has initialised unless told otherwise. */
+function repoWithSubmodule(initialised = true): { main: string; linked: string } {
+  const main = toRepoPath(makeRepo());
+  made.push(main, addSubmodule(main));
+  const linked = toRepoPath(path.join(place(), "linked"));
+  git(["worktree", "add", linked, "-b", "linked"], main);
+  if (initialised) initSubmodules(linked);
   return { main, linked };
 }
 
@@ -118,7 +131,9 @@ function harness(
   main: string,
   disk: Partial<WorktreeRemovalDisk> = {},
   /** Run as each question is asked, before it is answered. */
-  onAsk: (message: string) => void = () => {}
+  onAsk: (message: string) => void = () => {},
+  /** `git status` fails without a word, which simple-git takes for success. */
+  statusFails = false
 ) {
   const { ports, calls, answers } = fakePorts();
   /** What was done, in order: the host's hooks and the gits that change. */
@@ -132,6 +147,7 @@ function harness(
       if (at !== -1 && args[at + 1] === "remove") {
         events.push(`git ${args.slice(at).join(" ")}`);
       }
+      if (statusFails && args.includes("status")) return Promise.resolve("");
       return raw(args);
     };
     return client;
@@ -726,6 +742,157 @@ describe("remove", () => {
     });
   });
 
+  describe("submodules it has initialised, which git refuses to remove clean or not (#783)", () => {
+    it("asks before deleting them, saying so, and leaves all as it was when dismissed", async () => {
+      const { main, linked } = repoWithSubmodule();
+      const h = harness(main);
+      h.answer("worktree.remove.action", undefined);
+
+      expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+
+      expect(h.questions().at(-1)).toEqual({
+        message: `worktree.remove.submodulesPrompt|${linked}`,
+        detail: "worktree.remove.submodulesDetail",
+        actions: ["worktree.remove.forceAction"]
+      });
+      expect(h.events).toEqual(["release", "reopen"]);
+      expect(h.errors()).toEqual([]);
+      expect(fs.existsSync(path.join(linked, "sub", "f"))).toBe(true);
+      expect(worktreePaths(main)).toEqual([main, linked]);
+    });
+
+    it("removes a clean worktree with them when told to, asking nothing more", async () => {
+      const { main, linked } = repoWithSubmodule();
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+
+      expect(h.questions()).toHaveLength(2);
+      expect(h.events).toEqual(["release", `git worktree remove --force ${linked}`, "refresh"]);
+      expect(worktreePaths(main)).toEqual([main]);
+      expect(fs.existsSync(linked)).toBe(false);
+    });
+
+    it("asks of changes too: told to delete the submodules is not told to lose those", async () => {
+      const { main, linked } = repoWithSubmodule();
+      fs.writeFileSync(path.join(linked, "f"), "changed");
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction", undefined);
+
+      expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+
+      expect(h.questions().map(({ message }) => message)).toEqual([
+        `worktree.remove.confirm|${linked}`,
+        `worktree.remove.submodulesPrompt|${linked}`,
+        `worktree.remove.forcePrompt|${linked}`
+      ]);
+      expect(h.events).toEqual(["release", "reopen"]);
+      expect(fs.readFileSync(path.join(linked, "f"), "utf8")).toBe("changed");
+    });
+
+    it("asks of one deinitialised, whose commits git still keeps with the worktree", async () => {
+      const { main, linked } = repoWithSubmodule();
+      git(["submodule", "--quiet", "deinit", "sub"], linked);
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+
+      expect(h.questions()).toHaveLength(2);
+      expect(worktreePaths(main)).toEqual([main]);
+    });
+
+    it("asks of a repository committed as one, with no `.gitmodules`, its git dir in the folder", async () => {
+      const { main, linked } = repoWithWorktree();
+      git(["init", "-q", "embedded"], linked);
+      const embedded = path.join(linked, "embedded");
+      git(
+        [
+          "-c",
+          "user.name=T",
+          "-c",
+          "user.email=t@t.com",
+          "commit",
+          "-q",
+          "--allow-empty",
+          "-m",
+          "own"
+        ],
+        embedded
+      );
+      git(["-c", "advice.addEmbeddedRepo=false", "add", "embedded"], linked);
+      git(["commit", "-qm", "embed"], linked);
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+
+      expect(h.questions().at(-1)?.message).toBe(`worktree.remove.submodulesPrompt|${linked}`);
+      expect(worktreePaths(main)).toEqual([main]);
+    });
+
+    it("asks of a worktree whose folder is gone too: their commits are kept outside it", async () => {
+      const { main, linked } = repoWithSubmodule();
+      rmrf(linked);
+      const h = harness(main);
+      h.answer("worktree.remove.action", undefined);
+
+      expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+
+      expect(h.questions()).toHaveLength(2);
+      expect(worktreePaths(main)).toEqual([main, linked]);
+    });
+
+    it("removes one holding links, in the worktree and committed in the submodule, and leaves what they point to", async () => {
+      const main = toRepoPath(makeRepo());
+      const kept = sentinel();
+      const library = addSubmodule(main);
+      made.push(main, library);
+      linkFolder(kept, path.join(library, "shared"));
+      git(["add", "shared"], library);
+      git(["commit", "-qm", "a link"], library);
+      git(["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--remote"], main);
+      git(["commit", "-qam", "move the submodule"], main);
+      ignore(main, "node_modules");
+      const linked = toRepoPath(path.join(place(), "linked"));
+      git(["worktree", "add", linked, "-b", "linked"], main);
+      initSubmodules(linked);
+      linkFolder(kept, path.join(linked, "node_modules"));
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+
+      expect(h.questions()).toHaveLength(2);
+      expect(worktreePaths(main)).toEqual([main]);
+      expect(fs.readdirSync(kept)).toEqual(["keep.txt"]);
+    });
+
+    it("does not force one whose changes git cannot say", async () => {
+      const { main, linked } = repoWithSubmodule();
+      fs.writeFileSync(path.join(linked, "f"), "changed");
+      const h = harness(main, {}, undefined, true);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+      expect(h.events).toEqual(["release", `git worktree remove ${linked}`, "refresh", "reopen"]);
+      expect(fs.readFileSync(path.join(linked, "f"), "utf8")).toBe("changed");
+    });
+
+    it("asks nothing more of a worktree whose submodule is not initialised, and does not force it", async () => {
+      const { main, linked } = repoWithSubmodule(false);
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+
+      expect(h.questions()).toHaveLength(1);
+      expect(h.events).toEqual(["release", `git worktree remove ${linked}`, "refresh"]);
+    });
+  });
+
   describe("untracked files, where `status.showUntrackedFiles=no` hides them from git (#782)", () => {
     it.each([
       ["holding no link", false],
@@ -968,6 +1135,7 @@ describe("removeMany", () => {
       worktree,
       force: false,
       loseAutostash: false,
+      loseSubmodules: false,
       release: async () => {
         h.events.push(`release ${name}`);
         return null;
@@ -1279,6 +1447,58 @@ describe("removeMany", () => {
         }
       ]);
       expect(worktreePaths(main)).toEqual([main, b]);
+    });
+  });
+
+  describe("a worktree with submodules initialised (#783)", () => {
+    it("fails, asking nothing, when not told to delete them, though told to force", async () => {
+      const { main, linked } = repoWithSubmodule();
+      const h = harness(main);
+
+      expect(await run(h, [item(h, main, linked, { force: true })])).toEqual([
+        {
+          kind: "failed",
+          reason: `worktree.remove.failed|${linked}: worktree.remove.submodulesPrompt|${linked}`
+        }
+      ]);
+      expect(h.questions()).toEqual([]);
+      expect(h.events).toEqual(["release linked", "reopen linked"]);
+      expect(fs.existsSync(path.join(linked, "sub", "f"))).toBe(true);
+    });
+
+    it("removes it when told to delete them, but not changes it was not told of, in them or not", async () => {
+      const { main, linked: a } = repoWithSubmodule();
+      git(["config", "submodule.sub.ignore", "all"], main);
+      const b = addWorktree(main, "b");
+      initSubmodules(b);
+      fs.writeFileSync(path.join(b, "sub", "untracked.txt"), "work");
+      const c = addWorktree(main, "c");
+      initSubmodules(c);
+      fs.writeFileSync(path.join(c, "sub", "untracked.txt"), "work");
+      const h = harness(main);
+
+      const outcomes = await run(h, [
+        item(h, main, a, { loseSubmodules: true }),
+        item(h, main, b, { loseSubmodules: true }),
+        item(h, main, c, { loseSubmodules: true, force: true })
+      ]);
+
+      expect(outcomes).toEqual([
+        { kind: "removed" },
+        { kind: "failed", reason: `worktree.remove.failed|${b}: worktree.remove.forcePrompt|${b}` },
+        { kind: "removed" }
+      ]);
+      expect(worktreePaths(main)).toEqual([main, b]);
+      expect(fs.existsSync(path.join(b, "sub", "untracked.txt"))).toBe(true);
+    });
+
+    it("removes one whose submodule is not initialised unforced, told nothing", async () => {
+      const { main, linked } = repoWithSubmodule(false);
+      const h = harness(main);
+
+      expect(await run(h, [item(h, main, linked)])).toEqual([{ kind: "removed" }]);
+
+      expect(h.events).toContain(`git worktree remove ${linked}`);
     });
   });
 

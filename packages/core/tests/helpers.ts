@@ -287,6 +287,22 @@ export function makeMergeAutostash(options: { squash: boolean; refFormat?: RefFo
   return { main, trees, linked };
 }
 
+/** Commit a submodule `sub` to `repo`, of a repository of its own, whose folder
+ *  is returned for the caller to remove. A worktree added later has it not
+ *  initialised, as git leaves it: `initSubmodules`. */
+export function addSubmodule(repo: string): string {
+  const library = makeRepo();
+  git(["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "sub"], repo);
+  git(["commit", "-qm", "add a submodule"], repo);
+  return library;
+}
+
+/** Initialise the submodules of `worktree`. */
+export function initSubmodules(worktree: string): void {
+  const update = ["submodule", "--quiet", "update", "--init"];
+  git(["-c", "protocol.file.allow=always", ...update], worktree);
+}
+
 /**
  * Push two stashes onto `repo` (a `makeRepo()`), changing its file "f" for
  * each, and return their SHAs. `older` is what a caller would have read as
