@@ -25,7 +25,8 @@ import {
   makeTempDir,
   out,
   rebaseWithTodo,
-  rmrf
+  rmrf,
+  startUnborn
 } from "@ging/core/tests/helpers";
 
 // #757: the worktree cleanup payload, read from real repositories.
@@ -584,6 +585,20 @@ describe("a worktree with submodules (#783)", () => {
       changed: "dirty",
       untracked: "dirty"
     });
+  });
+
+  it("is clean with its submodule on a branch with no commit yet and no file", async () => {
+    const main = makeRepo();
+    const folders = [main, makeTempDir("ngg-wtc-"), addSubmodule(main)];
+    onTestFinished(() => folders.forEach(rmrf));
+    const worktree = path.join(folders[1], "unborn");
+    git(["worktree", "add", "-q", "-b", "unborn", worktree, "main"], main);
+    initSubmodules(worktree);
+    startUnborn(path.join(worktree, "sub"));
+
+    const { payload } = await cleanupFor().build(main);
+
+    expect(byName(payload.candidates, (c) => c.changes)).toEqual({ unborn: "clean" });
   });
 
   it("has the changes counted in a submodule of a submodule, set to `ignore = all` there", async () => {

@@ -311,6 +311,28 @@ export function addNestedSubmodule(repo: string): string[] {
   return [library, inner];
 }
 
+/** Put `repo` on a new branch with no commit yet, and no file. */
+export const startUnborn = (repo: string): void => git(["switch", "-q", "--orphan", "fresh"], repo);
+
+/** Run `run` with every folder another user's to git, which looks for a
+ *  repository only in those `safe.directory` names: `named` alone. */
+export async function withOthersFolders<T>(named: string[], run: () => Promise<T>): Promise<T> {
+  const before = { ...process.env };
+  const at = Number(process.env.GIT_CONFIG_COUNT ?? 0);
+  named.forEach((folder, i) => {
+    process.env[`GIT_CONFIG_KEY_${at + i}`] = "safe.directory";
+    process.env[`GIT_CONFIG_VALUE_${at + i}`] = folder;
+  });
+  process.env.GIT_CONFIG_COUNT = String(at + named.length);
+  process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = "1";
+  try {
+    return await run();
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key];
+    Object.assign(process.env, before);
+  }
+}
+
 /** Initialise the submodules of `worktree`, and theirs. */
 export function initSubmodules(worktree: string): void {
   const update = ["submodule", "--quiet", "update", "--init", "--recursive"];

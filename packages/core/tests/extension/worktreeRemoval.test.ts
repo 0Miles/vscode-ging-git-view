@@ -29,7 +29,9 @@ import {
   type PromptReply,
   rebaseWithTodo,
   rmrf,
-  toRepoPath
+  startUnborn,
+  toRepoPath,
+  withOthersFolders
 } from "@ging/core/tests/helpers";
 
 // Removing a linked worktree (#510) against real git and a real disk: the
@@ -953,6 +955,26 @@ describe("remove", () => {
       expect(fs.readFileSync(changed, "utf8")).toBe("changed");
     });
 
+    it.each([
+      ["holding no link", false],
+      ["holding a link to a folder", true]
+    ])(
+      "removes one whose submodule is on a branch with no commit yet and no file, %s",
+      async (_, links) => {
+        const { main, linked } = repoWithSubmodule();
+        ignore(main, "node_modules");
+        if (links) linkFolder(sentinel(), path.join(linked, "node_modules"));
+        startUnborn(path.join(linked, "sub"));
+        const h = harness(main);
+        h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+        expect(await h.removal.remove(h.request(linked))).toBe("removed");
+
+        expect(h.questions()).toHaveLength(2);
+        expect(worktreePaths(main)).toEqual([main]);
+      }
+    );
+
     it("does not force one whose changes git cannot say", async () => {
       const { main, linked } = repoWithSubmodule();
       fs.writeFileSync(path.join(linked, "f"), "changed");
@@ -1574,6 +1596,27 @@ describe("removeMany", () => {
       ]);
       expect(worktreePaths(main)).toEqual([main, b]);
       expect(fs.existsSync(path.join(b, "sub", "untracked.txt"))).toBe(true);
+    });
+
+    it("removes one whose submodule is on a branch with no commit yet and no file", async () => {
+      const { main, linked } = repoWithSubmodule();
+      startUnborn(path.join(linked, "sub"));
+      const h = harness(main);
+
+      expect(await run(h, [item(h, main, linked, { loseSubmodules: true })])).toEqual([
+        { kind: "removed" }
+      ]);
+    });
+
+    it("removes one whose submodule's folder is another user's, `safe.directory` naming the worktree only", async () => {
+      const { main, linked } = repoWithSubmodule();
+      const h = harness(main);
+
+      const outcomes = await withOthersFolders([main, linked], () =>
+        run(h, [item(h, main, linked, { loseSubmodules: true })])
+      );
+
+      expect(outcomes).toEqual([{ kind: "removed" }]);
     });
 
     it("fails for a change in a submodule's own submodule it was not told of", async () => {

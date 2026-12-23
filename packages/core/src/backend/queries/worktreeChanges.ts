@@ -26,6 +26,20 @@ function changedPaths(out: string): string[] {
   return paths;
 }
 
+/** The header `git status --porcelain --branch`, which is never translated,
+ *  puts before the name of a branch with no commit. */
+const NO_COMMITS_YET = "## No commits yet on ";
+
+/** Whether the commit checked out where `here` runs git holds no file: git
+ *  said so, not merely nothing. Its tree is the empty one, or has folders with
+ *  no file in them, which git itself does not commit but other tools do. */
+async function holdsNoFile(here: (...args: string[]) => Promise<string>): Promise<boolean> {
+  const tree = (await here("rev-parse", "HEAD^{tree}")).trim();
+  if (Object.values(emptyTree).includes(tree)) return true;
+  const entries = (await here("ls-tree", "-r", "-t", "-z", "HEAD")).split("\0").slice(0, -1);
+  return entries.length > 0 && entries.every((entry) => entry.startsWith("040000 "));
+}
+
 /**
  * What the working tree `folder` has to lose: each path changed or untracked,
  * as git spells it from `folder`, those in its submodules included, however
@@ -37,30 +51,41 @@ function changedPaths(out: string): string[] {
  * set to `ignore = all`, as `--ignore-submodules=none` goes no deeper than
  * its own, and names a submodule without saying what changed in it. So with
  * `dirty` it names one only for another commit checked out there.
+ * `submodule` when `folder` is one: its repository is then the one its `.git`
+ * names or none, which is how git reads a submodule. Left to look for it, git
+ * would take one above it too, and refuse one in a folder of another user's
+ * that `safe.directory` does not name, though it names the working tree's.
  *
  * `--branch` puts a `## <branch>` header first in every successful read, so
  * one that printed nothing failed: simple-git reports a git that exits
  * non-zero, or is killed, without a word on stderr as a success with empty
  * output, and empty output is what a clean one gives without it.
  */
-export async function changesIn(git: SimpleGit, folder: string): Promise<string[] | null> {
-  const here = (...args: string[]) => git.raw(["-C", folder, ...args]);
+export async function changesIn(
+  git: SimpleGit,
+  folder: string,
+  submodule = false
+): Promise<string[] | null> {
+  const at = ["-C", folder, ...(submodule ? ["--git-dir=.git"] : [])];
+  const here = (...args: string[]) => git.raw([...at, ...args]);
   try {
+    // The paths below are named from `folder`: it has to be the top.
+    if (submodule && (await here("rev-parse", "--show-prefix")) !== "\n") return null;
     const status = ["status", "--porcelain", "--branch", "-z", "--ignore-submodules=dirty"];
     const out = await here(...SHOW_UNTRACKED, ...status);
     const header = out.startsWith("## ") ? out.indexOf("\0") : -1;
     if (header === -1) return null;
     const changed = changedPaths(out.slice(header + 1));
     const index = await here("ls-files", "--stage", "-z");
-    // It failed the same way, unless there is no file to list.
-    if (index === "" && changed.length === 0) {
-      const tree = (await here("rev-parse", "HEAD^{tree}")).trim();
-      if (!Object.values(emptyTree).includes(tree)) return null;
+    // It failed the same way, unless there is no file to list: none committed,
+    // or, on a branch with no commit yet, none that is not among the changes.
+    if (index === "" && changed.length === 0 && !out.startsWith(NO_COMMITS_YET)) {
+      if (!(await holdsNoFile(here))) return null;
     }
     const inThem = await Promise.all(
-      initialisedIn(index, folder).map(async (at) => {
-        const inside = await changesInSubmodule(git, path.join(folder, at));
-        return inside?.map((file) => `${at}/${file}`) ?? null;
+      initialisedIn(index, folder).map(async (inner) => {
+        const inside = await changesIn(git, path.join(folder, inner), true);
+        return inside?.map((file) => `${inner}/${file}`) ?? null;
       })
     );
     const read = inThem.filter((inside) => inside !== null);
@@ -68,11 +93,4 @@ export async function changesIn(git: SimpleGit, folder: string): Promise<string[
   } catch {
     return null;
   }
-}
-
-/** `changesIn` of a submodule's folder; null when its `.git` is not one git
- *  can use, as git then reads the repository above it in its place. */
-async function changesInSubmodule(git: SimpleGit, folder: string): Promise<string[] | null> {
-  const prefix = await git.raw(["-C", folder, "rev-parse", "--show-prefix"]);
-  return prefix === "\n" ? changesIn(git, folder) : null;
 }
