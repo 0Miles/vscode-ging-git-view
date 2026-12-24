@@ -44,6 +44,9 @@ export type LaterLaunchesOptions = {
    *  also once a Tab it was asked of could not be placed for it
    *  (`tabTook`) — and `true` once it is dealt with. */
   open(data: unknown): Promise<boolean>;
+  /** macOS's `activate` while the app is not quitting: a click on the Dock
+   *  icon, say, which shows the window if it is hidden (#752). */
+  activated(): void;
 };
 
 /**
@@ -90,7 +93,8 @@ export function handleLaterLaunches({
   runtime,
   thisLaunch,
   logger,
-  open
+  open,
+  activated
 }: LaterLaunchesOptions): LaterLaunches {
   let quitting = false;
   let ended = false;
@@ -136,9 +140,11 @@ export function handleLaterLaunches({
       }
     );
   });
-  // While the app runs, its window is there for macOS to bring forward.
+  // While the app runs, its window is there for macOS to bring forward —
+  // unless it is hidden, which macOS leaves to the app.
   app.on("activate", () => {
     if (quitting) whileQuitting({ commandLine: null });
+    else activated();
   });
 
   return {
