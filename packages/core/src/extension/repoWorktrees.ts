@@ -9,7 +9,7 @@ import * as path from "node:path";
 
 import type { SimpleGit } from "simple-git";
 
-import { runWithin } from "@ging/core/backend/gitRun";
+import { type GitRunOptions, runWithin } from "@ging/core/backend/gitRun";
 import { findGitDirs } from "@ging/core/backend/queries/gitDirs";
 import { listWorktrees, parseWorktreeList } from "@ging/core/backend/queries/listWorktrees";
 import {
@@ -22,6 +22,7 @@ import {
   gitFolderPlaceFor,
   gitFolderPlaceFrom
 } from "@ging/core/backend/utils/git";
+import { isWorktreeRemovedMeanwhileError } from "@ging/core/backend/utils/gitError";
 import { realpathInBackground } from "@ging/core/backend/utils/repoMatch";
 import { isUsableRepoPathAsync } from "@ging/core/backend/utils/repoPath";
 import { repoPresence } from "@ging/core/backend/utils/repoPresence";
@@ -61,6 +62,24 @@ function realpath(dir: string): string {
       return dir;
     }
   }
+}
+
+/** Every worktree git lists for `run` within `deadline`, the main one first;
+ *  null when it cannot. Listed once more, within the same deadline, when one
+ *  was removed meanwhile (#800). */
+async function listWithin(run: GitRunOptions, deadline: number): Promise<WorktreeEntry[] | null> {
+  const list = () => runWithin(run, deadline, ["worktree", "list", "--porcelain"]);
+  let listed = await list();
+  if (
+    listed?.kind === "ok" &&
+    listed.exitCode !== 0 &&
+    isWorktreeRemovedMeanwhileError(listed.stderr)
+  ) {
+    listed = await list();
+  }
+  return listed?.kind === "ok" && listed.exitCode === 0
+    ? parseWorktreeList(listed.stdout.toString())
+    : null;
 }
 
 /** Run git `args` in the folder `folder`: what it printed on a clean exit,
@@ -112,18 +131,15 @@ export async function identifyRepository(
   const run = untrusted({ gitPath, repoPath: folder, deadline });
   const dirs = await findGitDirs(run);
   if (dirs === null) return null;
-  const listed = await runWithin(run, deadline, ["worktree", "list", "--porcelain"]);
-  if (listed?.kind !== "ok" || listed.exitCode !== 0) return null;
+  const listed = await listWithin(run, deadline);
+  if (listed === null) return null;
   const ask: AskGitIn = async (at, args) => {
     // Past the deadline, or killed at it: no answer, as for a folder not
     // there (#612).
     const answer = await runWithin(run, deadline, ["-C", at, ...args]);
     return answer?.kind === "ok" && answer.exitCode === 0 ? answer.stdout.toString() : null;
   };
-  const { worktrees, main, gitDirListed } = await withMainWorkingTree(
-    parseWorktreeList(listed.stdout.toString()),
-    ask
-  );
+  const { worktrees, main, gitDirListed } = await withMainWorkingTree(listed, ask);
   const key = realpath(dirs.commonDir);
   if (!gitDirListed) return { key, main, worktrees };
   // The git dir is no worktree. Its working tree is the one `folder` is in,
@@ -253,17 +269,13 @@ export async function worktreeUnusableIn(
     repoPath: repository,
     deadline: Date.now() + IDENTIFY_TIMEOUT_MS
   };
-  const listed = await runWithin(run, run.deadline, ["worktree", "list", "--porcelain"]);
-  const read = listed?.kind === "ok" && listed.exitCode === 0;
+  const listed = await listWithin(run, run.deadline);
   let entries: WorktreeEntry[] = [];
-  if (read) {
-    ({ worktrees: entries } = await withMainWorkingTree(
-      parseWorktreeList(listed.stdout.toString()),
-      async (at, args) => {
-        const answer = await runWithin(run, run.deadline, ["-C", at, ...args]);
-        return answer?.kind === "ok" && answer.exitCode === 0 ? answer.stdout.toString() : null;
-      }
-    ));
+  if (listed !== null) {
+    ({ worktrees: entries } = await withMainWorkingTree(listed, async (at, args) => {
+      const answer = await runWithin(run, run.deadline, ["-C", at, ...args]);
+      return answer?.kind === "ok" && answer.exitCode === 0 ? answer.stdout.toString() : null;
+    }));
   }
   // As listed, or — spelled otherwise: a link, a short name — the folder the
   // OS resolves it to, or Node's own resolution where the OS's fails (some
@@ -277,7 +289,7 @@ export async function worktreeUnusableIn(
   }
   if (entry !== undefined) return worktreeUnusable(entry, repository, gitPath);
   const why = await worktreeUnusable(unlisted(worktree), repository, gitPath);
-  return why === null && read ? "notListed" : why;
+  return why === null && listed !== null ? "notListed" : why;
 }
 
 /** Whether the linked worktree at `folder` was pruned: its `.git` file names
