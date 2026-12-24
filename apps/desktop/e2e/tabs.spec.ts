@@ -164,6 +164,25 @@ test("two repositories open in two Tabs, and opening the first again focuses its
   expect(logged).not.toContain("ERROR:");
 });
 
+// Hidden here through Electron: closing the window hides it on macOS alone, with
+// the menu bar icon on (`closeAction`, mainWindowHiding.test.ts).
+test("a later launch shows the window when it is hidden, its repository in a Tab (#752)", async () => {
+  const repo = fixtureRepo();
+  const electronApp = await launch();
+  await focusedNewTabPage(electronApp);
+  const visible = () =>
+    electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible());
+  await expect.poll(visible).toBe(true);
+  await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
+  await expect.poll(visible).toBe(false);
+
+  await launchAgain("--repo", repo.path);
+
+  await expect.poll(visible).toBe(true);
+  const page = await focusedTabPage(electronApp);
+  await expect(page.locator("#repoTitleName")).toHaveText(path.basename(repo.path));
+});
+
 test("Ctrl+Tab and Ctrl+PageDown go to the next Tab, Ctrl+Shift+Tab and Ctrl+PageUp to the previous, a new tab among them, round the ends, from a Tab's page or the strip (ruling 598-1)", async () => {
   const [first, second] = [fixtureRepo(), fixtureRepo()];
   const electronApp = await launch("--repo", first.path);
