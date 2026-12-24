@@ -17,6 +17,13 @@
  * delete that one with it, whatever is not committed there included (#778).
  * Nor is it while the disk does not say in time where one of them is.
  *
+ * One git does not list there — another repository's worktree or clone, or a
+ * worktree listed where it was before the outer one was moved — is told by its
+ * `.git`, on the same walk over the folder that finds the links: it is lost
+ * only once the user said so, told which folder it is; a batch skips the row.
+ * With a locked one in it, or one that may be, the worktree is not removed
+ * (#793).
+ *
  * Changes an operation in progress set aside (`--autostash`) go with the
  * worktree too, and git neither lists nor refuses over them: they are looked
  * for here, and lost only once the user said so (#779).
@@ -39,6 +46,12 @@ import type { SimpleGit } from "simple-git";
 
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
 import {
+  lockOf,
+  NotInTime,
+  type RealpathInTime,
+  withoutSubmodules
+} from "@ging/core/backend/queries/nestedRepos";
+import {
   type ChangedEntry,
   changesIn,
   SHOW_UNTRACKED,
@@ -58,11 +71,16 @@ import type { HostLogger, L10n, Prompts } from "@ging/core/host/ports";
  *  to, as the link itself spells it. */
 export type WorktreeLink = { path: string; target: string };
 
+/** What a walk over a worktree's folder found: its links to folders, and the
+ *  folders in it that hold a `.git`, a repository each. */
+export type WorktreeScan = { links: WorktreeLink[]; repos: string[] };
+
 /** What the removal does on disk, apart from git: a seam the tests take. */
 export type WorktreeRemovalDisk = {
-  /** Every link to a folder under `root`, however deep, ignored folders
-   *  included; none is followed. Rejects once `signal` aborts. */
-  findLinks(root: string, signal: AbortSignal): Promise<WorktreeLink[]>;
+  /** Every link to a folder and every repository under `root`, `root` itself
+   *  left out, however deep, ignored folders included; no link is followed.
+   *  Rejects once `signal` aborts. The one walk a removal makes. */
+  scan(root: string, signal: AbortSignal): Promise<WorktreeScan>;
   /** Take the link at `link` out, leaving what it points to. */
   unlink(link: string): Promise<void>;
   /** Make `link` again, pointing at its target. */
@@ -78,7 +96,7 @@ export type WorktreeRemovalDisk = {
 const SCAN_WIDTH = 16;
 
 /** What a scan reads of the disk: a seam the tests take. */
-export type LinkScanFs = {
+export type ScanFs = {
   /** The entries of `dir`, each typed. */
   readdir(dir: string): Promise<Pick<fs.Dirent, "name" | "isDirectory" | "isSymbolicLink">[]>;
   lstat(entry: string): Promise<Pick<fs.Stats, "isDirectory" | "isSymbolicLink">>;
@@ -87,7 +105,7 @@ export type LinkScanFs = {
 };
 
 /** The disk as it is, for a scan. */
-const nodeScanFs: LinkScanFs = {
+const nodeScanFs: ScanFs = {
   readdir: (dir) => fs.promises.readdir(dir, { withFileTypes: true }),
   lstat: (entry) => fs.promises.lstat(entry),
   stat: (entry) => fs.promises.stat(entry),
@@ -96,7 +114,7 @@ const nodeScanFs: LinkScanFs = {
 
 /** Whether `entry` is a link to a folder: by `lstat`, not by how the folder
  *  listing typed it — a platform may type a junction as a folder. */
-async function linkToFolder(scanFs: LinkScanFs, entry: string): Promise<"link" | "folder" | null> {
+async function linkToFolder(scanFs: ScanFs, entry: string): Promise<"link" | "folder" | null> {
   const stat = await scanFs.lstat(entry).catch(() => null);
   if (stat === null) return null;
   if (stat.isSymbolicLink()) {
@@ -108,20 +126,22 @@ async function linkToFolder(scanFs: LinkScanFs, entry: string): Promise<"link" |
 
 /**
  * Every link to a folder under `root` — a junction or a symlink to a folder —
- * however deep, in ignored folders too, none of them followed. A folder that
- * cannot be read is passed over: git cannot go into it either. `root` not
- * there has none. Either way no folder is read from then on, it rejects:
- * with the signal's reason as soon as `signal` aborts — a read that never
- * returns, on a mount that answers nothing, holds nothing up; or with what
- * failed — a link whose target cannot be read — once no folder is being read,
- * so a scan started after it never runs alongside it.
+ * and every folder under it that holds a `.git`, a folder or a file, however
+ * deep, in ignored folders too, no link followed: each folder is read once for
+ * both. A folder that cannot be read is passed over: git cannot go into it
+ * either. `root` not there has none. Either way no folder is read from then on,
+ * it rejects: with the signal's reason as soon as `signal` aborts — a read that
+ * never returns, on a mount that answers nothing, holds nothing up; or with
+ * what failed — a link whose target cannot be read — once no folder is being
+ * read, so a scan started after it never runs alongside it.
  */
-export async function findDirectoryLinks(
+export async function scanFolder(
   root: string,
   signal: AbortSignal,
-  scanFs: LinkScanFs = nodeScanFs
-): Promise<WorktreeLink[]> {
-  const found: WorktreeLink[] = [];
+  scanFs: ScanFs = nodeScanFs
+): Promise<WorktreeScan> {
+  const links: WorktreeLink[] = [];
+  const repos: string[] = [];
   const pending: string[] = [root];
   let reading = 0;
   /** Why the scan stopped: no folder is read once it is set. */
@@ -161,12 +181,13 @@ export async function findDirectoryLinks(
       if (reading === 0 && pending.length === 0) resolve();
     };
     const readOne = async (dir: string) => {
-      let entries: Awaited<ReturnType<LinkScanFs["readdir"]>>;
+      let entries: Awaited<ReturnType<ScanFs["readdir"]>>;
       try {
         entries = await scanFs.readdir(dir);
       } catch {
         return;
       }
+      if (dir !== root && entries.some((entry) => entry.name === ".git")) repos.push(dir);
       // Every entry looked at before it settles, one failing or not: none is
       // still being read once it has.
       const looked = await Promise.allSettled(
@@ -177,7 +198,7 @@ export async function findDirectoryLinks(
             const kind = await linkToFolder(scanFs, full);
             if (kind === "folder") pending.push(full);
             else if (kind === "link") {
-              found.push({ path: full, target: await scanFs.readlink(full) });
+              links.push({ path: full, target: await scanFs.readlink(full) });
             }
           })
       );
@@ -189,12 +210,15 @@ export async function findDirectoryLinks(
   }).finally(() => {
     if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
   });
-  return found.toSorted((a, b) => a.path.localeCompare(b.path));
+  return {
+    links: links.toSorted((a, b) => a.path.localeCompare(b.path)),
+    repos: repos.toSorted()
+  };
 }
 
 /** The disk as it is. */
 export const nodeWorktreeDisk: WorktreeRemovalDisk = {
-  findLinks: findDirectoryLinks,
+  scan: scanFolder,
   unlink: async (link) => {
     try {
       await fs.promises.unlink(link);
@@ -290,15 +314,30 @@ export type WorktreeBatchItem = Pick<
 };
 
 /** What came of one row of a batch: removed; removed but its folder left;
- *  still there; skipped, as another worktree is in it, or may be, or it could
- *  not be let go of; or not run, the batch stopped before it. Each with what
- *  to say of it. */
+ *  still there; skipped, as another worktree or a clone is in it, or may be,
+ *  or it could not be let go of; or not run, the batch stopped before it. Each
+ *  with what to say of it. */
 export type WorktreeBatchOutcome =
   | { kind: "removed" }
   | { kind: "folderLeft"; reason: string }
   | { kind: "failed"; reason: string }
   | { kind: "skipped"; reason: string }
   | { kind: "notRun" };
+
+/** The repositories in a worktree's folder that git does not list there. */
+type InnerRepos = {
+  /** Why the worktree cannot go for one that is a locked worktree, or whose
+   *  disk does not say in time; null when none is. */
+  kept: string | null;
+  /** Why it cannot go for one that may be locked, its repository not found to
+   *  ask: one of `others`; null when none is. */
+  unsure: string | null;
+  /** Either, as it is by now: one may have been locked since. */
+  keptNow: () => Promise<string | null>;
+  /** The ones that go only once the user said so: its submodules are not among
+   *  them, asked about by themselves (#783). None told when it is kept. */
+  others: string[];
+};
 
 /** The worktree being removed, as git runs and its result is judged. */
 type RemovalTarget = Pick<WorktreeRemovalRequest, "repo" | "worktree" | "reopen" | "refresh">;
@@ -578,6 +617,80 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     return l10n.t("worktree.remove.placeUnknown", worktree, late.join(", "));
   };
 
+  /** The repositories among `found`, the folders in `worktree` that hold a
+   *  `.git`. `left`: the ones of the rows of its batch whose folder stayed,
+   *  and those rows themselves: gone, all but what git could not delete, their
+   *  `.git` maybe, each asked about with its row. */
+  const innerRepos = async (
+    { repo, worktree }: Pick<RemovalTarget, "repo" | "worktree">,
+    found: readonly string[],
+    placeOf: ReadPlace,
+    left: readonly string[] = []
+  ): Promise<InnerRepos> => {
+    if (found.length === 0)
+      return { kept: null, unsure: null, keptNow: async () => null, others: [] };
+    const leftAt = await Promise.all(left.map(placeOf));
+    const repos: string[] = [];
+    for (const folder of found) {
+      // eslint-disable-next-line no-await-in-loop -- none is read unless a row's folder stayed
+      const at = leftAt.length === 0 ? null : await placeOf(folder);
+      if (at === null || !leftAt.some((one) => placeBy(at, one) === "same")) repos.push(folder);
+    }
+    // Waited for as `placeOf` does: what is read in there is so only after it.
+    const realpath: RealpathInTime = async (folder) => {
+      const { spelled, late } = await placeOf(folder);
+      if (late) throw new NotInTime(folder);
+      return spelled[1] ?? null;
+    };
+    const saying = (key: string, folders: readonly string[]) =>
+      folders.length === 0
+        ? null
+        : l10n.t(key, worktree, folders.map(slashed).toSorted().join(", "));
+    const client = deps.gitClientFor(repo);
+    const read = async (gitDir: string | null) => {
+      const held: string[] = [];
+      const unknown: string[] = [];
+      const late = new Set<string>();
+      await Promise.all(
+        repos.map(async (folder) => {
+          try {
+            const lock = await lockOf(folder, worktree, gitDir, realpath);
+            if (lock === "locked") held.push(folder);
+            else if (lock === "unknown") unknown.push(folder);
+          } catch (e: unknown) {
+            if (!(e instanceof NotInTime)) throw e;
+            late.add(e.folder);
+          }
+        })
+      );
+      return {
+        kept:
+          saying("worktree.remove.holdsLocked", held) ??
+          saying("worktree.remove.placeUnknown", [...late]),
+        unsure: saying("worktree.remove.lockUnknown", unknown)
+      };
+    };
+    try {
+      const gitDir = await (await linkedGitDirs(client, realpath))(worktree);
+      const { kept, unsure } = await read(gitDir);
+      return {
+        kept,
+        unsure,
+        keptNow: async () => {
+          const now = await read(gitDir);
+          return now.kept ?? now.unsure;
+        },
+        // Kept, none is asked about: git is not run where no disk answers.
+        others:
+          kept === null ? await withoutSubmodules(client, gitDir, worktree, repos, realpath) : []
+      };
+    } catch (e: unknown) {
+      if (!(e instanceof NotInTime)) throw e;
+      const kept = saying("worktree.remove.placeUnknown", [e.folder]);
+      return { kept, unsure: null, keptNow: async () => kept, others: [] };
+    }
+  };
+
   /** `git worktree remove`; what it threw, or null. */
   const runRemove = async (repo: string, worktree: string, force: boolean) => {
     try {
@@ -598,6 +711,20 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   ) =>
     (await prompts.choose(l10n.t(LOSS_PROMPT[loss].prompt, worktree), {
       detail: l10n.t(LOSS_PROMPT[loss].detail),
+      actions: [{ label: l10n.t("worktree.remove.forceAction"), value: true }]
+    })) === true;
+
+  /** Asked whether to remove `worktree` with the repositories `repos` in it. */
+  const askRepos = async (
+    prompts: WorktreeRemovalRequest["prompts"],
+    worktree: string,
+    repos: readonly string[]
+  ) =>
+    (await prompts.choose(l10n.t("worktree.remove.reposPrompt", worktree), {
+      detail: [
+        l10n.t("worktree.remove.reposDetail"),
+        ...repos.map((folder) => toGitPath(worktree, folder))
+      ].join("\n"),
       actions: [{ label: l10n.t("worktree.remove.forceAction"), value: true }]
     })) === true;
 
@@ -682,9 +809,9 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   /** From `release` on: the worktree let go of, git run. `mayLose` says
    *  whether a loss `worktree` would take may be taken — asked, or told up
    *  front; not, nothing is removed and the worktree is let go of no more.
-   *  `held` is `heldBy`, looked at again once git is to delete anything: a
-   *  worktree may have been added inside while the user was asked. "kept" for
-   *  that. */
+   *  `held` is `heldBy`, and whether one inside is locked, looked at again
+   *  once git is to delete anything: a worktree may have been added inside, or
+   *  locked, while the user was asked. "kept" for that. */
   const removeReleased = async (
     target: RemovalTarget,
     links: readonly WorktreeLink[],
@@ -788,20 +915,22 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   };
 
   /** One row of a batch, already asked for: scanned, let go of, git run,
-   *  nothing asked or said. `stayed`: the rows before it not removed. */
+   *  nothing asked or said. `stayed`: the rows before it not removed; `left`:
+   *  the ones removed whose folder was not, and the repositories that were in
+   *  it, which this row adds to. */
   const removeConfirmed = async (
     item: WorktreeBatchItem,
     placeOf: ReadPlace,
-    stayed: readonly string[],
+    { stayed, left }: { stayed: readonly string[]; left: string[] },
     signal: AbortSignal
   ): Promise<WorktreeBatchOutcome> => {
-    const held = () => heldBy(item, placeOf, stayed);
-    const holding = await unlessAborted(held(), signal);
+    const listedIn = () => heldBy(item, placeOf, stayed);
+    const holding = await unlessAborted(listedIn(), signal);
     if (holding === null || signal.aborted) return { kind: "notRun" };
     if (holding.value !== null) return { kind: "skipped", reason: holding.value };
-    let links: WorktreeLink[];
+    let found: WorktreeScan;
     try {
-      links = await disk.findLinks(item.worktree, signal);
+      found = await disk.scan(item.worktree, signal);
     } catch (e: unknown) {
       if (signal.aborted) return { kind: "notRun" };
       return {
@@ -809,8 +938,20 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         reason: l10n.t("worktree.remove.failed", item.worktree) + ": " + String(e)
       };
     }
+    const inside = await unlessAborted(innerRepos(item, found.repos, placeOf, left), signal);
     // Stopped while it scanned: nothing done to it yet.
-    if (signal.aborted) return { kind: "notRun" };
+    if (inside === null || signal.aborted) return { kind: "notRun" };
+    const { kept: keptFor, unsure, keptNow, others } = inside.value;
+    if (keptFor !== null) return { kind: "skipped", reason: keptFor };
+    if (others.length > 0) {
+      const named = others.map(slashed).join(", ");
+      return {
+        kind: "skipped",
+        reason: l10n.t("worktree.remove.holdsRepos", item.worktree, named)
+      };
+    }
+    // Not one of the others: a submodule's folder.
+    if (unsure !== null) return { kind: "skipped", reason: unsure };
     const kept = await item.release();
     if (kept !== null) return { kind: "skipped", reason: kept };
     const told: Record<Loss, boolean> = {
@@ -818,8 +959,14 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
       autostash: item.loseAutostash,
       submodules: item.loseSubmodules
     };
-    const judged = await removeReleased(item, links, async (loss) => told[loss], held);
+    const judged = await removeReleased(
+      item,
+      found.links,
+      async (loss) => told[loss],
+      async () => (await listedIn()) ?? keptNow()
+    );
     if (judged.kind === "kept") return { kind: "skipped", reason: judged.reason };
+    if (judged.kind === "folderLeft") left.push(item.worktree, ...found.repos);
     if (judged.kind !== "declined") return judged;
     // Not ticked to lose what it has: refused as git refuses its changes.
     return {
@@ -836,13 +983,14 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     busy: () => running,
 
     /**
-     * Remove the linked worktree `request.worktree`: its links to folders
-     * found, the user asked, the worktree let go of, then git run. Resolves
-     * to what came of it, which was said where `request.prompts` asks —
-     * except a removal that went through, which says nothing. With another
-     * worktree in its folder, or one whose place the disk does not say in
-     * time, it fails, nothing asked. While one runs, another does nothing
-     * but say so where it was asked.
+     * Remove the linked worktree `request.worktree`: its links to folders and
+     * the repositories in it found, the user asked — of those repositories by
+     * themselves — the worktree let go of, then git run. Resolves to what came
+     * of it, which was said where `request.prompts` asks — except a removal
+     * that went through, which says nothing. With another worktree git lists
+     * in its folder, or one that is locked or may be, or one whose place the
+     * disk does not say in time, it fails, nothing asked. While one runs,
+     * another does nothing but say so where it was asked.
      */
     async remove(request: WorktreeRemovalRequest): Promise<WorktreeRemovalOutcome> {
       if (running) {
@@ -852,16 +1000,16 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
       running = true;
       try {
         const placeOf = placeReader(disk.realpath);
-        const held = () => heldBy(request, placeOf);
-        const holding = await unlessAborted(held(), request.signal);
+        const listedIn = () => heldBy(request, placeOf);
+        const holding = await unlessAborted(listedIn(), request.signal);
         if (holding === null || request.signal.aborted) return "cancelled";
         if (holding.value !== null) {
           void request.prompts.showError(holding.value);
           return "failed";
         }
-        let links: WorktreeLink[];
+        let found: WorktreeScan;
         try {
-          links = await disk.findLinks(request.worktree, request.signal);
+          found = await disk.scan(request.worktree, request.signal);
         } catch (e: unknown) {
           if (request.signal.aborted) return "cancelled";
           void request.prompts.showError(
@@ -869,13 +1017,31 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
           );
           return "failed";
         }
-        if (request.signal.aborted || !(await askRemove(request, links))) return "cancelled";
+        const { links } = found;
+        const inside = await unlessAborted(
+          innerRepos(request, found.repos, placeOf),
+          request.signal
+        );
+        if (inside === null || request.signal.aborted) return "cancelled";
+        const { keptNow, others } = inside.value;
+        const kept = inside.value.kept ?? inside.value.unsure;
+        if (kept !== null) {
+          void request.prompts.showError(kept);
+          return "failed";
+        }
+        if (!(await askRemove(request, links))) return "cancelled";
+        if (
+          others.length > 0 &&
+          (request.signal.aborted || !(await askRepos(request.prompts, request.worktree, others)))
+        ) {
+          return "cancelled";
+        }
         if (request.signal.aborted || !(await request.release())) return "cancelled";
         const judged = await removeReleased(
           request,
           links,
           (loss) => askLoss(request.prompts, request.worktree, loss),
-          held
+          async () => (await listedIn()) ?? keptNow()
         );
         switch (judged.kind) {
           case "declined":
@@ -904,7 +1070,8 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
      * say at once. A row is scanned, let go of and judged as `remove` does
      * it (ADR-0030), one at a time, as git's list of worktrees is changed
      * one entry at a time. In their order, but for one inside another, which
-     * goes first; one that stays keeps the ones it is in, skipped (#778).
+     * goes first; one that stays keeps the ones it is in, skipped (#778). One
+     * with a repository in it that git does not list there is skipped (#793).
      * What came of each is in the order of `items`. Once `signal` aborts,
      * the rows not yet started are not run; the ones done stay done.
      * `onProgress` is told as each row starts and as it ends. While another
@@ -923,6 +1090,8 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         const outcomes = items.map((): WorktreeBatchOutcome => ({ kind: "notRun" }));
         /** The rows not removed, so far. */
         const stayed: string[] = [];
+        /** The rows removed whose folder was left, and what was in it. */
+        const left: string[] = [];
         const placeOf = placeReader(disk.realpath);
         const order = await unlessAborted(
           innerFirst(
@@ -940,7 +1109,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
             options.onProgress?.(index, { kind: "running" });
             try {
               // eslint-disable-next-line no-await-in-loop -- one at a time: git's list changes one entry at a time
-              outcome = await removeConfirmed(item, placeOf, stayed, options.signal);
+              outcome = await removeConfirmed(item, placeOf, { stayed, left }, options.signal);
             } catch (e: unknown) {
               deps.logger?.log(`worktree.remove: ${item.worktree} failed: ${String(e)}`);
               outcome = {

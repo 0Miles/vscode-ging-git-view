@@ -28,10 +28,12 @@ const realpath = (folder: string): Promise<string | null> =>
  * to (in any of its worktrees), by the worktree's folder as git lists it:
  * null for a folder that is no linked worktree of it, or when git cannot say
  * where the repository is. Which folder a git dir is of is read where `git
- * worktree list` reads it, in its `gitdir` file.
+ * worktree list` reads it, in its `gitdir` file. `realpathOf` reads real paths,
+ * those of its other worktrees' folders included.
  */
 export async function linkedGitDirs(
-  git: SimpleGit
+  git: SimpleGit,
+  realpathOf: (folder: string) => Promise<string | null> = realpath
 ): Promise<(worktree: string) => Promise<string | null>> {
   const linked: { folder: string; gitDir: string }[] = [];
   try {
@@ -57,9 +59,9 @@ export async function linkedGitDirs(
     const same = linked.find(({ folder }) => folder === asked);
     if (same !== undefined) return same.gitDir;
     // Spelled otherwise than the file does: through a link, say.
-    const real = await realpath(asked);
+    const real = await realpathOf(asked);
     if (real === null) return null;
-    const folders = await Promise.all(linked.map(({ folder }) => realpath(folder)));
+    const folders = await Promise.all(linked.map(({ folder }) => realpathOf(folder)));
     return linked[folders.indexOf(real)]?.gitDir ?? null;
   };
 }

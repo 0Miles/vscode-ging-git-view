@@ -630,7 +630,9 @@ describe("removing a worktree from a repository's Tab", () => {
     const tab = await window.openRepo(main);
     await window.openRepo(nested);
     window.tabs.focus(tab.id);
-    answer("worktree.remove.action", "worktree.remove.forceAction");
+    // The nested repository goes only once told to by itself (#793).
+    const yes = "worktree.remove.forceAction";
+    answer("worktree.remove.action", yes, yes);
 
     expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("removed");
 
@@ -638,6 +640,10 @@ describe("removing a worktree from a repository's Tab", () => {
       [
         `worktree.remove.confirm|${linked}`,
         ["worktree.remove.confirmDetail", "worktree.remove.closeTab"].join("\n")
+      ],
+      [
+        `worktree.remove.reposPrompt|${linked}`,
+        ["worktree.remove.reposDetail", "nested"].join("\n")
       ],
       [`worktree.remove.forcePrompt|${linked}`, "worktree.remove.forceDetail"]
     ]);
@@ -662,7 +668,8 @@ describe("removing a worktree from a repository's Tab", () => {
       if (!locked) git(["worktree", "lock", linked], main);
       locked = true;
     });
-    answer("worktree.remove.action", "worktree.remove.forceAction");
+    const yes = "worktree.remove.forceAction";
+    answer("worktree.remove.action", yes, yes);
 
     expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("failed");
     // In turn after the open again: nothing to switch, the Tab on main already.
@@ -717,7 +724,7 @@ describe("removing a worktree from a repository's Tab", () => {
     onLeave(() => {
       nestedPage.asking = true;
     });
-    answer("worktree.remove.action");
+    answer("worktree.remove.action", "worktree.remove.forceAction");
 
     expect(await remover.remove(tab.id, linked, await listing(main), signal())).toBe("cancelled");
     await window.settled();
