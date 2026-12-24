@@ -61,16 +61,23 @@ function separateGitDir() {
   return { gitDir, work, linked: linkedWork };
 }
 
+/** How one read of the worktree list goes (`gitListing`). */
+type Listing = Error | { after: number; error: Error } | "hangs";
+
 /** A git whose reads of the worktree list go as `reads` says, one each — fail
- *  with an error's message, or never end — before the rest, like every other
- *  run, reach the real one; and how many of them there were. A shell script,
- *  so not for Windows. */
-function gitListing(...reads: (Error | "hangs")[]): { gitPath: string; reads: () => number } {
+ *  with an error's message, at once or `after` so many seconds, or never end —
+ *  before the rest, like every other run, reach the real one; and how many of
+ *  them there were. A shell script, so not for Windows. */
+function gitListing(...reads: Listing[]): { gitPath: string; reads: () => number } {
   const dir = toRepoPath(makeTempDir("ging-listing-git-"));
   onTestFinished(() => rmrf(dir));
   reads.forEach((read, i) => {
     if (read === "hangs") fs.writeFileSync(`${dir}/hangs-${i + 1}`, "");
-    else fs.writeFileSync(`${dir}/fails-${i + 1}`, read.message);
+    else {
+      const { after, error } = read instanceof Error ? { after: 0, error: read } : read;
+      fs.writeFileSync(`${dir}/after-${i + 1}`, String(after));
+      fs.writeFileSync(`${dir}/fails-${i + 1}`, error.message);
+    }
   });
   fs.writeFileSync(`${dir}/reads`, "");
   const gitPath = `${dir}/git`;
@@ -82,7 +89,11 @@ case "$*" in
     echo read >> "${dir}/reads"
     n=$(($(wc -l < "${dir}/reads")))
     if [ -f "${dir}/hangs-$n" ]; then exec sleep 600; fi
-    if [ -f "${dir}/fails-$n" ]; then cat "${dir}/fails-$n" >&2; exit 128; fi ;;
+    if [ -f "${dir}/fails-$n" ]; then
+      sleep "$(cat "${dir}/after-$n")"
+      cat "${dir}/fails-$n" >&2
+      exit 128
+    fi ;;
 esac
 exec git "$@"
 `,
@@ -224,16 +235,18 @@ describe("identifyRepository", () => {
       expect(reads()).toBe(times);
     });
 
-    it.each([
-      ["the first read", ["hangs" as const], 1],
-      ["the second", [invalidPath("/r/.git/worktrees"), "hangs" as const], 2]
+    // The first read takes half of the deadline: a second one given a deadline
+    // of its own would end at 6 s.
+    it.each<[string, Listing[], number]>([
+      ["the first read", ["hangs"], 1],
+      ["the second", [{ after: 2, error: invalidPath("/r/.git/worktrees") }, "hangs"], 2]
     ])(
       "answers null within its one deadline when %s never ends",
       async (_, listing, times) => {
         const { gitPath, reads } = gitListing(...listing);
         const started = Date.now();
 
-        expect(await identifyRepository(repo, gitPath, 3000)).toBeNull();
+        expect(await identifyRepository(repo, gitPath, 4000)).toBeNull();
         expect(Date.now() - started).toBeLessThan(5000);
         expect(reads()).toBe(times);
       },
@@ -438,17 +451,18 @@ describe("worktreeUnusableIn", () => {
       expect(reads()).toBe(2);
     });
 
-    it.each([
+    // Its deadline is 5 s: a second read given one of its own would end at 7.5.
+    it.each<[string, Listing[], number]>([
       ["another error, not read again", [new Error("fatal: bad object HEAD")], 1],
       [
         "failing again, not read a third time",
         [invalidPath("/r/.git/worktrees"), invalidPath("/r/.git/worktrees")],
         2
       ],
-      ["never ending, not read again", ["hangs" as const], 1],
+      ["never ending, not read again", ["hangs"], 1],
       [
         "never ending the second time, within the one deadline",
-        [invalidPath("/r/.git/worktrees"), "hangs" as const],
+        [{ after: 2.5, error: invalidPath("/r/.git/worktrees") }, "hangs"],
         2
       ]
     ])(
@@ -459,7 +473,7 @@ describe("worktreeUnusableIn", () => {
         const started = Date.now();
 
         expect(await worktreeUnusableIn(copied, key, gitPath)).toBeNull();
-        expect(Date.now() - started).toBeLessThan(8000);
+        expect(Date.now() - started).toBeLessThan(6500);
         expect(reads()).toBe(times);
       },
       15_000
