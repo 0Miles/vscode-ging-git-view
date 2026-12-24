@@ -2501,6 +2501,39 @@ const holdsRepos = (outer: string, ...inside: string[]) =>
 const holdsLocked = (outer: string, ...inside: string[]) =>
   `worktree.remove.holdsLocked|${outer}|${inside.join(", ")}`;
 
+/** Why a removal leaves `outer` alone when it cannot tell whether one inside
+ *  is locked. */
+const lockUnknown = (outer: string, ...inside: string[]) =>
+  `worktree.remove.lockUnknown|${outer}|${inside.join(", ")}`;
+
+/** `inner` names its git dir by a relative path, as `worktree.useRelativePaths`
+ *  has git write it. */
+function nameRelatively(inner: string): void {
+  const dotGit = path.join(inner, ".git");
+  const gitDir = fs.readFileSync(dotGit, "utf8").trim().slice("gitdir: ".length);
+  fs.writeFileSync(dotGit, `gitdir: ${toRepoPath(path.relative(inner, gitDir))}\n`);
+}
+
+/** `outer`, a worktree of `main`'s, moved to a folder deeper: no relative path
+ *  out of it leads where it did. */
+function moveDeeper(main: string, outer: string): string {
+  const moved = toRepoPath(path.join(path.dirname(outer), "deep", "er", "moved"));
+  fs.mkdirSync(path.dirname(moved), { recursive: true });
+  git(["worktree", "move", outer, moved], main);
+  return moved;
+}
+
+/** `addInside`, the inner one's relative path to its git dir broken by moving
+ *  the outer one; `before` is where git has it. */
+function insideBroken(options: { locked?: boolean } = {}) {
+  const { main, linked } = repoWithWorktree();
+  const before = addInside(main, linked);
+  nameRelatively(before);
+  if (options.locked) git(["worktree", "lock", before], main);
+  const outer = moveDeeper(main, linked);
+  return { main, outer, inner: `${outer}/ign/inner`, before };
+}
+
 /** `addInside`, the outer worktree then moved: git still has the inner one
  *  where it was, and its `git worktree list` does not say it is in `outer`. */
 function insideMoved(options: { locked?: boolean } = {}) {
@@ -2633,6 +2666,14 @@ describe("a repository inside the one to remove that git does not list there (#7
       }
     },
     {
+      name: "whose relative path the move broke, a clone since where it is listed",
+      make: () => {
+        const { main, outer, inner, before } = insideBroken({ locked: true });
+        git(["clone", "-q", main, before], main);
+        return { main, outer, inner };
+      }
+    },
+    {
       name: "of another repository",
       make: () => {
         const { main, linked, inner } = otherWorktreeInside({ locked: true });
@@ -2656,6 +2697,157 @@ describe("a repository inside the one to remove that git does not list there (#7
       expect(worktreePaths(main)).toContain(outer);
       expect(h.events).toEqual([]);
     });
+  });
+
+  describe("one whose git dir is not where it names it", () => {
+    it.each([
+      {
+        name: "locked, of another repository, by a relative path the move broke",
+        make: () => {
+          const { main, linked, inner } = otherWorktreeInside({ locked: true });
+          nameRelatively(inner);
+          const outer = moveDeeper(main, linked);
+          return { main, outer, inner: `${outer}/ign/other` };
+        }
+      },
+      {
+        name: "of another repository that is not there",
+        make: () => {
+          const { main, linked, inner, other } = otherWorktreeInside({ locked: true });
+          const away = path.join(place(), "away");
+          fs.renameSync(other, away);
+          return { main, outer: linked, inner };
+        }
+      },
+      {
+        name: "by a relative path the move broke, one of this repository's by the same name not where it is listed either",
+        make: () => {
+          const { main, linked, inner } = otherWorktreeInside({ locked: true });
+          const same = toRepoPath(path.join(place(), "other"));
+          git(["worktree", "add", same, "-b", "other"], main);
+          rmrf(same);
+          nameRelatively(inner);
+          const outer = moveDeeper(main, linked);
+          return { main, outer, inner: `${outer}/ign/other` };
+        }
+      }
+    ])("keeps the outer one, as it may be locked, naming its folder: $name", async ({ make }) => {
+      const { main, outer, inner } = make();
+      const h = harness(main);
+      const yes = "worktree.remove.forceAction";
+      h.answer("worktree.remove.action", yes, yes);
+
+      expect(await h.removal.remove(h.request(outer))).toBe("failed");
+
+      expect(h.errors()).toEqual([[lockUnknown(outer, inner)]]);
+      expect(h.questions()).toEqual([]);
+      expect(await run(h, [row(main, outer, { force: true })])).toEqual([
+        { kind: "skipped", reason: holdsRepos(outer, inner) }
+      ]);
+      expect(workIn(inner)).toBe(true);
+      expect(h.events).toEqual([]);
+    });
+
+    it.each([
+      { name: "this repository's, by a relative path the move broke", make: () => insideBroken() },
+      {
+        name: "this repository's, which has pruned it since the move",
+        make: () => {
+          const inside = insideMoved();
+          git(["worktree", "prune", "--expire", "now"], inside.main);
+          return inside;
+        }
+      }
+    ])("asks about one known not to be locked: $name", async ({ make }) => {
+      const { main, outer, inner } = make();
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(outer))).toBe("cancelled");
+
+      expect(h.questions().slice(1)).toEqual([reposAsked(outer, "ign/inner")]);
+      expect(workIn(inner)).toBe(true);
+    });
+  });
+
+  describe("a submodule left in the folder by a checkout of a branch without it", () => {
+    /** `repoWithSubmodule`, the linked worktree then on such a branch. */
+    function leftSubmodule() {
+      const { main, linked } = repoWithSubmodule();
+      git(["checkout", "-q", "-b", "without"], linked);
+      // The index and the commit without it, as such a checkout leaves them.
+      git(["rm", "-q", "--cached", "sub"], linked);
+      git(["commit", "-qm", "without the submodule"], linked);
+      expect(fs.existsSync(path.join(linked, "sub", ".git"))).toBe(true);
+      return { main, linked };
+    }
+    const told = { force: true, loseSubmodules: true };
+
+    it("is asked about as a submodule only, and goes with a batch's row told so", async () => {
+      const { main, linked } = leftSubmodule();
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+      expect(h.questions().map(({ message }) => message)).toEqual([
+        `worktree.remove.confirm|${linked}`,
+        `worktree.remove.submodulesPrompt|${linked}`
+      ]);
+
+      expect(await run(h, [row(main, linked, told)])).toEqual([{ kind: "removed" }]);
+    });
+
+    it("does not stand for a worktree of that submodule, nor for a copy of its folder", async () => {
+      const { main, linked } = leftSubmodule();
+      const sub = path.join(linked, "sub");
+      const tree = `${linked}/tree`;
+      git(["worktree", "add", tree, "-b", "tree"], sub);
+      const copy = `${linked}/copy`;
+      fs.cpSync(sub, copy, { recursive: true });
+
+      expect(await run(harness(main), [row(main, linked, told)])).toEqual([
+        { kind: "skipped", reason: holdsRepos(linked, copy, tree) }
+      ]);
+    });
+  });
+
+  it("removes it in a batch when the row inside left its own submodule's `.git` too, but not with a clone put there since", async () => {
+    const { main, linked } = repoWithSubmodule(false);
+    ignore(main, "ign/");
+    const inner = `${linked}/ign/inner`;
+    git(["worktree", "add", inner, "-b", "inner"], main);
+    initSubmodules(inner);
+    const files = [".git", "sub/.git"].map((name) => path.join(inner, name));
+    const had = files.map((file) => fs.readFileSync(file));
+    const clone = `${inner}/clone`;
+    const leaving = (more: () => void) =>
+      row(main, inner, {
+        force: true,
+        loseSubmodules: true,
+        refresh: () => {
+          files.forEach((file, at) => {
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.writeFileSync(file, had[at]);
+          });
+          more();
+        }
+      });
+    const folderLeft = { kind: "folderLeft", reason: `worktree.remove.folderLeft|${inner}` };
+
+    expect(
+      await run(harness(main), [
+        leaving(() => git(["clone", "-q", main, clone], main)),
+        row(main, linked)
+      ])
+    ).toEqual([folderLeft, { kind: "skipped", reason: holdsRepos(linked, clone) }]);
+
+    rmrf(inner);
+    git(["worktree", "add", inner, "inner"], main);
+    initSubmodules(inner);
+    expect(await run(harness(main), [leaving(() => {}), row(main, linked)])).toEqual([
+      folderLeft,
+      { kind: "removed" }
+    ]);
   });
 
   it("keeps the outer one when the one inside is locked while the user is asked about it", async () => {

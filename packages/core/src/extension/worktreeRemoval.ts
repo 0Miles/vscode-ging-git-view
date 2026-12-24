@@ -21,7 +21,8 @@
  * worktree listed where it was before the outer one was moved — is told by its
  * `.git`, on the same walk over the folder that finds the links: it is lost
  * only once the user said so, told which folder it is; a batch skips the row.
- * With a locked one in it, the worktree is not removed (#793).
+ * With a locked one in it, or one that may be, the worktree is not removed
+ * (#793).
  *
  * Changes an operation in progress set aside (`--autostash`) go with the
  * worktree too, and git neither lists nor refuses over them: they are looked
@@ -44,11 +45,7 @@ import * as path from "node:path";
 import type { SimpleGit } from "simple-git";
 
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
-import {
-  gitDirOf,
-  isLockedGitDir,
-  withoutSubmodules
-} from "@ging/core/backend/queries/nestedRepos";
+import { gitDirOf, lockOf, withoutSubmodules } from "@ging/core/backend/queries/nestedRepos";
 import {
   type ChangedEntry,
   changesIn,
@@ -324,10 +321,13 @@ export type WorktreeBatchOutcome =
 
 /** The repositories in a worktree's folder that git does not list there. */
 type InnerRepos = {
-  /** Why the worktree cannot go for one that is a locked worktree, or may be;
-   *  null when none is. */
+  /** Why the worktree cannot go for one that is a locked worktree, or whose
+   *  disk does not say in time; null when none is. */
   kept: string | null;
-  /** `kept` as it is by now: one may have been locked since. */
+  /** Why it cannot go for one that may be locked, its repository not found to
+   *  ask: one of `others`; null when none is. */
+  unsure: string | null;
+  /** Either, as it is by now: one may have been locked since. */
   keptNow: () => Promise<string | null>;
   /** The ones that go only once the user said so: its submodules are not among
    *  them, asked about by themselves (#783). */
@@ -613,15 +613,17 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
   };
 
   /** The repositories among `found`, the folders in `worktree` that hold a
-   *  `.git`. `left`: the rows of its batch removed whose folder stayed, which
-   *  have what git could not delete, their `.git` maybe, and no more. */
+   *  `.git`. `left`: the ones of the rows of its batch whose folder stayed,
+   *  and those rows themselves: gone, all but what git could not delete, their
+   *  `.git` maybe, each asked about with its row. */
   const innerRepos = async (
     { repo, worktree }: Pick<RemovalTarget, "repo" | "worktree">,
     found: readonly string[],
     placeOf: ReadPlace,
     left: readonly string[] = []
   ): Promise<InnerRepos> => {
-    if (found.length === 0) return { kept: null, keptNow: async () => null, others: [] };
+    if (found.length === 0)
+      return { kept: null, unsure: null, keptNow: async () => null, others: [] };
     const leftAt = await Promise.all(left.map(placeOf));
     const repos: string[] = [];
     for (const folder of found) {
@@ -631,8 +633,9 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     }
     const client = deps.gitClientFor(repo);
     const gitDir = await (await linkedGitDirs(client))(worktree);
-    const keptNow = async () => {
+    const read = async () => {
       const held: string[] = [];
+      const unknown: string[] = [];
       const late: string[] = [];
       await Promise.all(
         repos.map(async (folder) => {
@@ -640,18 +643,28 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
           if (named === null) return;
           // It may be on a mount that answers nothing: not read until it does.
           if ((await placeOf(named)).late) late.push(slashed(named));
-          else if (await isLockedGitDir(named, gitDir)) held.push(slashed(folder));
+          else {
+            const lock = await lockOf(folder, worktree, gitDir);
+            if (lock === "locked") held.push(slashed(folder));
+            else if (lock === "unknown") unknown.push(slashed(folder));
+          }
         })
       );
-      if (held.length > 0) {
-        return l10n.t("worktree.remove.holdsLocked", worktree, held.toSorted().join(", "));
-      }
-      if (late.length === 0) return null;
-      return l10n.t("worktree.remove.placeUnknown", worktree, late.toSorted().join(", "));
+      const saying = (key: string, folders: readonly string[]) =>
+        folders.length === 0 ? null : l10n.t(key, worktree, folders.toSorted().join(", "));
+      return {
+        kept:
+          saying("worktree.remove.holdsLocked", held) ??
+          saying("worktree.remove.placeUnknown", late),
+        unsure: saying("worktree.remove.lockUnknown", unknown)
+      };
     };
     return {
-      kept: await keptNow(),
-      keptNow,
+      ...(await read()),
+      keptNow: async () => {
+        const now = await read();
+        return now.kept ?? now.unsure;
+      },
       others: await withoutSubmodules(client, gitDir, worktree, repos)
     };
   };
@@ -881,11 +894,12 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
 
   /** One row of a batch, already asked for: scanned, let go of, git run,
    *  nothing asked or said. `stayed`: the rows before it not removed; `left`:
-   *  the ones removed whose folder was not. */
+   *  the ones removed whose folder was not, and the repositories that were in
+   *  it, which this row adds to. */
   const removeConfirmed = async (
     item: WorktreeBatchItem,
     placeOf: ReadPlace,
-    { stayed, left }: { stayed: readonly string[]; left: readonly string[] },
+    { stayed, left }: { stayed: readonly string[]; left: string[] },
     signal: AbortSignal
   ): Promise<WorktreeBatchOutcome> => {
     const listedIn = () => heldBy(item, placeOf, stayed);
@@ -905,7 +919,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     const inside = await unlessAborted(innerRepos(item, found.repos, placeOf, left), signal);
     // Stopped while it scanned: nothing done to it yet.
     if (inside === null || signal.aborted) return { kind: "notRun" };
-    const { kept: keptFor, keptNow, others } = inside.value;
+    const { kept: keptFor, unsure, keptNow, others } = inside.value;
     if (keptFor !== null) return { kind: "skipped", reason: keptFor };
     if (others.length > 0) {
       const named = others.map(slashed).join(", ");
@@ -914,6 +928,8 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         reason: l10n.t("worktree.remove.holdsRepos", item.worktree, named)
       };
     }
+    // Not one of the others: a submodule's folder.
+    if (unsure !== null) return { kind: "skipped", reason: unsure };
     const kept = await item.release();
     if (kept !== null) return { kind: "skipped", reason: kept };
     const told: Record<Loss, boolean> = {
@@ -928,6 +944,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
       async () => (await listedIn()) ?? keptNow()
     );
     if (judged.kind === "kept") return { kind: "skipped", reason: judged.reason };
+    if (judged.kind === "folderLeft") left.push(item.worktree, ...found.repos);
     if (judged.kind !== "declined") return judged;
     // Not ticked to lose what it has: refused as git refuses its changes.
     return {
@@ -949,8 +966,8 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
      * themselves — the worktree let go of, then git run. Resolves to what came
      * of it, which was said where `request.prompts` asks — except a removal
      * that went through, which says nothing. With another worktree git lists
-     * in its folder, or a locked one, or one whose place the disk does not say
-     * in time, it fails, nothing asked. While one runs, another does nothing
+     * in its folder, or one that is locked or may be, or one whose place the
+     * disk does not say in time, it fails, nothing asked. While one runs, another does nothing
      * but say so where it was asked.
      */
     async remove(request: WorktreeRemovalRequest): Promise<WorktreeRemovalOutcome> {
@@ -984,7 +1001,8 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
           request.signal
         );
         if (inside === null || request.signal.aborted) return "cancelled";
-        const { kept, keptNow, others } = inside.value;
+        const { keptNow, others } = inside.value;
+        const kept = inside.value.kept ?? inside.value.unsure;
         if (kept !== null) {
           void request.prompts.showError(kept);
           return "failed";
@@ -1050,7 +1068,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         const outcomes = items.map((): WorktreeBatchOutcome => ({ kind: "notRun" }));
         /** The rows not removed, so far. */
         const stayed: string[] = [];
-        /** The rows removed whose folder was left. */
+        /** The rows removed whose folder was left, and what was in it. */
         const left: string[] = [];
         const placeOf = placeReader(disk.realpath);
         const order = await unlessAborted(
@@ -1081,7 +1099,7 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
           outcomes[index] = outcome;
           if (outcome.kind !== "removed" && outcome.kind !== "folderLeft") {
             stayed.push(item.worktree);
-          } else if (outcome.kind === "folderLeft") left.push(item.worktree);
+          }
           options.onProgress?.(index, outcome);
         }
         return outcomes;
