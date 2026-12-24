@@ -133,6 +133,30 @@ function quiet(folder: string): void {
   cp.spawnSync(process.execPath, ["-e", QUIET_SCRIPT, folder], { timeout: 10_000 });
 }
 
+/** Hold the watcher's timers for the rest of the test: they run only as the
+ *  test advances them. */
+function holdTimers(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+
+/**
+ * Wait until every change made so far has been heard, and the debounce after
+ * it is over. A test that counts the refreshes exactly calls `holdTimers`
+ * first, and the debounce then begins only once everything has been heard: a
+ * platform may hand over one burst in parts, and the time between them is not
+ * the watcher's to decide. On macOS libuv asks FSEvents for a latency of
+ * 50 ms, so the rest of a burst, even the second event of one written file,
+ * can come 50 ms after its first: as long as `DEBOUNCE_MS`, whose timer ran
+ * out just before it, or just after (#792).
+ */
+async function settle(): Promise<void> {
+  await wait(SETTLED_MS);
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+}
+
 function subject(more: Pick<DesktopWatcherOptions, "disk"> = {}) {
   let refreshes = 0;
   const errors: string[] = [];
@@ -167,7 +191,7 @@ function subject(more: Pick<DesktopWatcherOptions, "disk"> = {}) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, String(++written));
     },
-    settle: () => wait(SETTLED_MS),
+    settle,
     refreshes: () => refreshes
   };
 }
@@ -179,6 +203,7 @@ describeWatcherContract("the desktop Watcher", () => {
 
 describe("the desktop Watcher", () => {
   it("refreshes once for a burst of changes", async () => {
+    holdTimers();
     const s = subject();
     const repo = s.repo("a");
     s.watcher.start(repo);
@@ -189,7 +214,32 @@ describe("the desktop Watcher", () => {
     expect(s.refreshes()).toBe(1);
   });
 
+  it("refreshes only once its files have been quiet for the whole debounce", async () => {
+    fakeWatches.fake = true;
+    fakeWatches.made.length = 0;
+    onTestFinished(() => {
+      fakeWatches.fake = false;
+      fakeWatches.made.length = 0;
+    });
+    const s = subject();
+    s.watcher.start(s.repo("a"));
+    await vi.waitFor(() => expect(fakeWatches.made).toHaveLength(1));
+    const [watch] = fakeWatches.made;
+    holdTimers();
+
+    watch.send("change", "a");
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS - 1);
+    watch.send("change", "b");
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS - 1);
+    expect(s.refreshes()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.refreshes()).toBe(1);
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    expect(s.refreshes()).toBe(1);
+  });
+
   it("ignores what git writes that changes nothing the graph shows", async () => {
+    holdTimers();
     const s = subject();
     const repo = s.repo("a");
     fs.mkdirSync(path.join(repo, ".git", "objects", "ab"), { recursive: true });
@@ -289,7 +339,7 @@ function outsideSubject() {
     watcher,
     errors,
     refreshes: () => refreshes,
-    settle: () => wait(SETTLED_MS),
+    settle,
     /** A repository with a linked worktree beside it, and where git keeps
      *  each one's metadata. The worktree's `.git` is a file: its HEAD and
      *  reflog are in `<commonDir>/worktrees/<name>`, its branches in the
@@ -322,6 +372,7 @@ function outsideSubject() {
 
 describe("the desktop Watcher on a linked worktree (#514)", () => {
   it("refreshes once when the worktree's own HEAD and reflog change, its files untouched", async () => {
+    holdTimers();
     const s = outsideSubject();
     const wt = await s.linkedWorktree();
     await s.start(wt.worktree);
@@ -355,6 +406,7 @@ describe("the desktop Watcher on a linked worktree (#514)", () => {
   });
 
   it("refreshes when another worktree moves a branch, loose or packed", async () => {
+    holdTimers();
     const s = outsideSubject();
     const wt = await s.linkedWorktree();
     await s.start(wt.worktree);
@@ -429,6 +481,7 @@ describe("the desktop Watcher on a linked worktree (#514)", () => {
   });
 
   it("watches the git dirs of the worktree it switched to, and no longer the one it left", async () => {
+    holdTimers();
     const s = outsideSubject();
     const left = await s.linkedWorktree("left");
     const to = await s.linkedWorktree("to");
@@ -779,24 +832,19 @@ function hangingDisk() {
 
 describe("the desktop Watcher on a folder that does not answer (#621)", () => {
   /** Its watches the test's own, every `fs.watch` asked for recorded in
-   *  `fakeWatches.asked`; its timers fake once `fakeTime` is called. */
+   *  `fakeWatches.asked`. */
   function onAShare() {
     fakeWatches.fake = true;
     fakeWatches.made.length = 0;
     fakeWatches.asked.length = 0;
     onTestFinished(() => {
-      vi.useRealTimers();
       fakeWatches.fake = false;
       fakeWatches.made.length = 0;
       fakeWatches.asked.length = 0;
     });
     const share = hangingDisk();
     const s = subject({ disk: share.disk });
-    return {
-      ...s,
-      ...share,
-      fakeTime: () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
-    };
+    return { ...s, ...share };
   }
 
   it("has one look at its folder under way however often it is asked and heard, and says in time it is not watching", async () => {
@@ -805,7 +853,7 @@ describe("the desktop Watcher on a folder that does not answer (#621)", () => {
     s.watcher.start(repo);
     await vi.waitFor(() => expect(fakeWatches.made).toHaveLength(1));
     const [watch] = fakeWatches.made;
-    s.fakeTime();
+    holdTimers();
     s.hang();
 
     const answers: boolean[] = [];
@@ -834,7 +882,7 @@ describe("the desktop Watcher on a folder that does not answer (#621)", () => {
   it("does not watch a folder until a look at it answers, and says so once that look is late", async () => {
     const s = onAShare();
     const repo = s.repo("share");
-    s.fakeTime();
+    holdTimers();
     s.hang();
 
     s.watcher.start(repo);
@@ -854,7 +902,7 @@ describe("the desktop Watcher on a folder that does not answer (#621)", () => {
     const repo = s.repo("share");
     s.watcher.start(repo);
     await vi.waitFor(() => expect(fakeWatches.asked).toEqual([repo]));
-    s.fakeTime();
+    holdTimers();
     s.hang();
 
     // As `selectRepo` does on every reload of the graph (#523).

@@ -86,6 +86,8 @@ function setUp({
 } = {}) {
   const fake = fakeApp();
   const opened: unknown[] = [];
+  /** How often `activate` was handed on (`activated`). */
+  const activations = { count: 0 };
   const launches = handleLaterLaunches({
     app: fake.app,
     runtime,
@@ -94,9 +96,12 @@ function setUp({
     open: (data) => {
       opened.push(data);
       return open(data);
+    },
+    activated: () => {
+      activations.count++;
     }
   });
-  return { ...fake, launches, opened };
+  return { ...fake, launches, opened, activations };
 }
 
 describe("a later launch while the app runs", () => {
@@ -141,6 +146,7 @@ describe("activate", () => {
     expect(t.relaunches).toEqual([]);
     t.launches.quitEnded();
     expect(t.relaunches).toEqual([{ args: [] }]);
+    expect(t.activations.count).toBe(0);
   });
 
   it("after everything is written out starts the app again at once, naming no repository", () => {
@@ -151,9 +157,10 @@ describe("activate", () => {
     expect(t.relaunches).toEqual([{ args: [] }]);
   });
 
-  it("while the app runs starts nothing again, then or when it quits", () => {
+  it("while the app runs is handed on, and starts nothing again, then or when it quits", () => {
     const t = setUp();
     t.activate();
+    expect(t.activations.count).toBe(1);
     expect(t.relaunches).toEqual([]);
     t.launches.quitBegan();
     t.launches.quitEnded();
@@ -250,7 +257,8 @@ describe("a later launch not yet opened when quitting begins", () => {
       runtime: PACKAGED,
       thisLaunch: { argv: [EXE], workingDirectory: HERE },
       logger: { log: (line) => logged.push(line) },
-      open: () => Promise.reject(new Error("git is not there"))
+      open: () => Promise.reject(new Error("git is not there")),
+      activated: () => {}
     });
     fake.secondInstance(otherLaunch);
     await settle();

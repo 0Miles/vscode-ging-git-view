@@ -105,6 +105,8 @@ import {
   parseLaunchArgs
 } from "./launchArgs";
 import { latestMacRelease, type ReleaseProbe } from "./macRelease";
+import { closeAction, createMainWindowHiding, type MainWindowHiding } from "./mainWindowHiding";
+import { readMenuBarIconOn } from "./menuBarIcon";
 import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./page";
 import { keepPageInPlace } from "./pageGuard";
 import { createRecentChanges, openIfListed, type RecentChanges } from "./recentChanges";
@@ -266,16 +268,6 @@ function logLaunch(request: LaunchRequest, logger: HostLogger): void {
     logger.log(`launch: ignored arguments ${JSON.stringify(request.ignored)}`);
   }
   if (request.repo !== null) logger.log(`launch: repository ${request.repo}`);
-}
-
-/** Electron's dialogs attached to `owner`, looked up when called so the E2E
- *  can answer in their place (ADR-0032). */
-function dialogsFor(owner: BrowserWindow): NativeDialogs {
-  return {
-    showMessageBox: (options) => dialog.showMessageBox(owner, options),
-    showSaveDialog: (options) => dialog.showSaveDialog(owner, options),
-    showOpenDialog: (options) => dialog.showOpenDialog(owner, options)
-  };
 }
 
 /** Electron's message box attached to no window: for what is said once the
@@ -470,12 +462,17 @@ if (cliArgs !== null) {
 
   let shared: SharedServices | null = null;
   let win: BrowserWindow | null = null;
+  /** The window hidden in place of closed, and shown again (#752). */
+  let hiding: MainWindowHiding | null = null;
+  /** The app is quitting: its windows close, the main one never hidden. */
+  let quitting = false;
   let settingsWindow: SettingsWindow | null = null;
   let statisticsWindow: StatisticsWindow | null = null;
   /** The window's Tabs (tabWindow.ts), once the window is there. */
   let tabWindow: TabWindow<WebContentsView, TabPage, WelcomePage> | null = null;
   /** The window was there and has gone: the app is quitting, or quits once
-   *  the Settings or Statistics window left open closes. */
+   *  the Settings or Statistics window left open closes. Hidden (#752), it has
+   *  not gone. */
   let windowGone = false;
   /** The window's page has said it listens, since it last started loading. */
   let windowListening = false;
@@ -517,6 +514,26 @@ if (cliArgs !== null) {
   const emptyFocusedNewTab = () => tabWindow?.focusedEmptyNewTab() ?? null;
   /** The window, while it is there to draw in. */
   const liveWindow = () => (win !== null && !win.isDestroyed() ? win : null);
+  /** Electron's dialogs attached to `owner`, the main window, looked up when
+   *  called so the E2E can answer in their place (ADR-0032).
+   *
+   *  The window hidden is shown first (#752): a sheet on it would be seen by
+   *  nobody. Not `windowlessDialogs` instead: on macOS Electron runs a message
+   *  box with no window modally (`[NSAlert runModal]`), holding up the main
+   *  process, and with it every git still running behind the hidden window,
+   *  until it is answered. And most of what is asked is about a Tab, which the
+   *  user then sees behind the question. */
+  const dialogsFor = (owner: BrowserWindow): NativeDialogs => {
+    const shown = () => {
+      hiding?.showIfHidden();
+      return owner;
+    };
+    return {
+      showMessageBox: (options) => dialog.showMessageBox(shown(), options),
+      showSaveDialog: (options) => dialog.showSaveDialog(shown(), options),
+      showOpenDialog: (options) => dialog.showOpenDialog(shown(), options)
+    };
+  };
   /** The strip's tooltips: a standalone worktree Tab's names a bare
    *  repository by its own folder, as git lists it (#613). */
   const tabTooltips = createTabTooltips({
@@ -544,23 +561,31 @@ if (cliArgs !== null) {
    *  with Tabs (#393), so whichever window has the keyboard — a settings or
    *  statistics window included — the target is that window's focused Tab, a
    *  new tab's Welcome page included (#501). The template enables only what
-   *  has a target; one that is gone by the click does nothing. */
+   *  has a target; one that is gone by the click does nothing.
+   *
+   *  A command whose outcome is in the window shows it first when it is hidden
+   *  (#752): here, or in `TabWindow`'s `reveal` or `dialogsFor` where it goes
+   *  through one. Not Statistics or Open in Terminal, which open a window of
+   *  their own. */
   const menuCommands: AppMenuCommands = (() => {
+    /** `run` with the window shown. */
+    const inWindow = (run: () => unknown) => () => {
+      hiding?.showIfHidden();
+      void run();
+    };
     /** `run` on the focused Tab's instance, if there is one. */
-    const onGraph =
-      (run: (commands: InstanceCommands) => unknown): (() => void) =>
-      () => {
+    const onGraph = (run: (commands: InstanceCommands) => unknown): (() => void) =>
+      inWindow(() => {
         const commands = focusedInstance()?.commands;
         if (commands) void run(commands);
-      };
+      });
     /** `run` where it can ask: the focused Tab's instance, or a new tab's
      *  Welcome page. A Tab with a notice has neither. */
-    const asking =
-      (run: (commands: AppCommands) => unknown): (() => void) =>
-      () => {
+    const asking = (run: (commands: AppCommands) => unknown): (() => void) =>
+      inWindow(() => {
         const commands = focusedTab()?.content.page.commands;
         if (commands) void run(commands);
-      };
+      });
     /** `run` in an empty new tab, brought forward (#501): the one in front,
      *  or one open already, or one opened for it. `run` answering false —
      *  cancelled before anything ran — puts back the Tab it was asked from
@@ -577,8 +602,8 @@ if (cliArgs !== null) {
     return {
       openSettings: () => settingsWindow?.open(),
       newTab: () => openNewTab(),
-      nextTab: () => switchTab(1),
-      previousTab: () => switchTab(-1),
+      nextTab: inWindow(() => switchTab(1)),
+      previousTab: inWindow(() => switchTab(-1)),
       fetch: onGraph((c) => c.fetch()),
       fetchRemote: onGraph((c) => c.fetchRemote()),
       manageRemotes: onGraph((c) => c.manageRemotes()),
@@ -593,17 +618,17 @@ if (cliArgs !== null) {
           if (figures !== undefined) statisticsWindow?.show(figures, worktree);
         });
       },
-      openTerminal: onGraph((c) => c.openTerminal()),
+      openTerminal: () => void focusedInstance()?.commands.openTerminal(),
       fileHistory: onGraph((c) => c.fileHistory()),
       blameFile: onGraph((c) => c.blameFile()),
       setGitUserDetails: asking((c) => c.setGitUserDetails()),
       managePullRequestProviders: asking((c) => c.managePullRequestProviders()),
       // Every Tab's page hears it through its side views (#459); the menu is
       // built anew with the box as it now is.
-      toggleSideViews: () => {
+      toggleSideViews: inWindow(() => {
         if (shared === null) return;
         shared.sideViewLayout.setShown(!shared.sideViewLayout.get().shown);
-      },
+      }),
       hideApp: () => app.hide(),
       // #710's, macOS only: the shim in the app's resources linked in
       // /usr/local/bin, said in a system dialog.
@@ -621,9 +646,7 @@ if (cliArgs !== null) {
           const message = cliInstallMessage(result, l10n);
           const owner = liveWindow();
           if (message === null) return;
-          void (owner === null
-            ? dialog.showMessageBox(message)
-            : dialog.showMessageBox(owner, message));
+          void (owner === null ? windowlessDialogs : dialogsFor(owner)).showMessageBox(message);
         });
       },
       // #711's: said in system dialogs. On macOS it only tells of a new
@@ -638,7 +661,10 @@ if (cliArgs !== null) {
       // #394's: the folder is asked in the system's own dialog, so these need
       // no page; what they open takes the place of an empty new tab in front.
       openFolder: () => void menuOpening?.openFolder(),
-      openRecent: (repo) => void menuOpening?.openRecent(repo).finally(checkRecentWhileShown),
+      openRecent: (repo) => {
+        hiding?.showIfHidden();
+        void menuOpening?.openRecent(repo).finally(checkRecentWhileShown);
+      },
       // In an empty new tab, which asks and shows them (#501, replacing
       // #461's Welcome page brought forward over the Tabs).
       initRepository: inEmptyNewTab((welcome) => welcome.opening.initRepo()),
@@ -1006,16 +1032,13 @@ if (cliArgs !== null) {
       } else {
         logLaunch(request, logger);
       }
-      const owner = liveWindow();
-      if (owner !== null) {
-        if (owner.isMinimized()) owner.restore();
-        owner.focus();
-      }
+      hiding?.bringForward();
       // In a Tab of its own, or the one it is open in, brought forward. A
       // clone under way is in a new tab of its own, which this covers
       // nothing of (#501).
       return (request === null ? Promise.resolve(null) : check(request)).then(open);
-    }
+    },
+    activated: () => hiding?.showIfHidden()
   });
   ipcMain.on(
     CHANNELS.webviewMessage,
@@ -1031,6 +1054,11 @@ if (cliArgs !== null) {
   );
 
   app.on("window-all-closed", () => app.quit());
+  // Before the windows are closed, which `will-quit` comes after: a quit is
+  // never turned into hiding the main window (#752).
+  app.on("before-quit", () => {
+    quitting = true;
+  });
   // The log and the state file are written out before the process goes, and
   // every clone cancelled has removed what it made (#395): quitting waits once
   // for all three, then goes on — and starts again for what launched meanwhile.
@@ -1275,6 +1303,14 @@ if (cliArgs !== null) {
     keepPageInPlace(owner.webContents, linksOut);
     owner.webContents.on("before-input-event", switchTabOnKey);
     win = owner;
+    const ownHiding = createMainWindowHiding(owner, () =>
+      closeAction({
+        platform: process.platform,
+        menuBarIconOn: readMenuBarIconOn(host.storage.global),
+        quitting
+      })
+    );
+    hiding = ownHiding;
     updates.start();
     /** Prompts whose questions nobody sees: the window's page listens for
      *  none. What runs with them asks only in system dialogs. */
@@ -1793,10 +1829,8 @@ if (cliArgs !== null) {
       // forward, the keyboard in the Tab asked for: off the strip's + button
       // when it was in front already, which moved nothing (#588).
       reveal: (tab) => {
-        const window = liveWindow();
-        if (window === null) return;
-        if (window.isMinimized()) window.restore();
-        window.focus();
+        if (liveWindow() === null) return;
+        hiding?.bringForward();
         keyboardTab = tab.id;
         const contents = tab.content.view.webContents;
         if (!contents.isDestroyed()) contents.focus();
@@ -1882,6 +1916,7 @@ if (cliArgs !== null) {
     owner.on("resize", layoutTabs);
     owner.on("maximize", layoutTabs);
     owner.on("unmaximize", layoutTabs);
+    owner.on("close", (event) => ownHiding.onClose(event));
     owner.on("closed", disposeWindow);
     void owner.loadURL(PAGE_URL);
     // What a launch names is opened once the Tabs are back: its repository
