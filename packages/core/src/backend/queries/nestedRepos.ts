@@ -171,10 +171,10 @@ async function readLock(
 /** Whether a commit of the repository whose git dir is `gitDir` has a submodule
  *  at `at`, or had one: in the ones its refs, its `HEAD` and their logs lead to. */
 async function hadSubmoduleAt(git: SimpleGit, gitDir: string, at: string): Promise<boolean> {
-  const log = await git.raw([
-    ...["-c", "log.showRoot=true", `--git-dir=${gitDir}`, "log", "--all", "--reflog", "--format="],
-    ...["--raw", "--no-renames", "--diff-filter=ADT", "--", `:(top,literal)${at}`]
-  ]);
+  const reached = ["--all", "--reflog"];
+  const shown = ["--format=", "--raw", "--no-renames", "--diff-filter=ADT"];
+  const inRepo = ["-c", "log.showRoot=true", `--git-dir=${gitDir}`];
+  const log = await git.raw([...inRepo, "log", ...reached, ...shown, "--", `:(top,literal)${at}`]);
   return /^:(?:160000 |\d+ 160000 )/m.test(log);
 }
 
