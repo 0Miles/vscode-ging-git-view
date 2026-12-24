@@ -7,13 +7,14 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   createWorktreeRemoval,
-  findDirectoryLinks,
-  type LinkScanFs,
+  scanFolder,
+  type ScanFs,
   nodeWorktreeDisk,
   type WorktreeBatchItem,
   type WorktreeBatchOutcome,
   type WorktreeRemovalDisk,
-  type WorktreeRemovalRequest
+  type WorktreeRemovalRequest,
+  type WorktreeScan
 } from "@ging/core/extension/worktreeRemoval";
 
 import {
@@ -266,7 +267,7 @@ function harness(
   };
 }
 
-describe("findDirectoryLinks", () => {
+describe("scanFolder", () => {
   it("finds every link to a folder however deep, in ignored folders too, and follows none", async () => {
     const root = place();
     const outside = sentinel();
@@ -282,7 +283,7 @@ describe("findDirectoryLinks", () => {
       fs.symlinkSync(path.join(root, "nowhere"), path.join(root, "dangling"));
     }
 
-    const links = await findDirectoryLinks(root, new AbortController().signal);
+    const { links } = await scanFolder(root, new AbortController().signal);
 
     expect(links.map((link) => [toRepoPath(path.relative(root, link.path)), link.target])).toEqual([
       ["a/b/c/deep", expect.stringContaining("kept")],
@@ -293,19 +294,51 @@ describe("findDirectoryLinks", () => {
     }
   });
 
+  it("finds every folder that holds a `.git`, a folder or a file, but the root and what a link leads to, reading each folder once (#793)", async () => {
+    const root = place();
+    const outside = sentinel();
+    fs.mkdirSync(path.join(outside, ".git"));
+    linkFolder(outside, path.join(root, "linked"));
+    for (const repo of [".", "ign/clone", "ign/clone/vendor/deep"]) {
+      fs.mkdirSync(path.join(root, repo, ".git", "refs"), { recursive: true });
+    }
+    fs.mkdirSync(path.join(root, "ign", "worktree"));
+    fs.writeFileSync(path.join(root, "ign", "worktree", ".git"), "gitdir: /elsewhere\n");
+    fs.mkdirSync(path.join(root, "plain", "git"), { recursive: true });
+    const read: string[] = [];
+
+    const { links, repos } = await scanFolder(root, new AbortController().signal, {
+      readdir: (dir) => {
+        read.push(dir);
+        return fs.promises.readdir(dir, { withFileTypes: true });
+      },
+      lstat: (entry) => fs.promises.lstat(entry),
+      stat: (entry) => fs.promises.stat(entry),
+      readlink: (link) => fs.promises.readlink(link)
+    });
+
+    expect(repos.map((repo) => toRepoPath(path.relative(root, repo)))).toEqual([
+      "ign/clone",
+      "ign/clone/vendor/deep",
+      "ign/worktree"
+    ]);
+    expect(links).toHaveLength(1);
+    expect(new Set(read).size).toBe(read.length);
+  });
+
   it("stops once the page that asked is gone", async () => {
     const root = place();
     fs.mkdirSync(path.join(root, "a"));
     const gone = new AbortController();
     gone.abort(new Error("page closed"));
 
-    await expect(findDirectoryLinks(root, gone.signal)).rejects.toThrow("page closed");
+    await expect(scanFolder(root, gone.signal)).rejects.toThrow("page closed");
   });
 
   it("stops at once when the page that asked is gone, though a folder's read never returns (#618)", async () => {
     const root = path.join(path.sep, "scan");
     const count = { reads: 0 };
-    const scanFs: LinkScanFs = {
+    const scanFs: ScanFs = {
       readdir: async (dir) => {
         count.reads++;
         // `hang` is on a mount that answers nothing; the others take a while.
@@ -325,7 +358,7 @@ describe("findDirectoryLinks", () => {
     setTimeout(() => gone.abort(new Error("page closed")), 5);
 
     const settled = await Promise.race([
-      findDirectoryLinks(root, gone.signal, scanFs).then(
+      scanFolder(root, gone.signal, scanFs).then(
         () => "resolved",
         (e: unknown) => `rejected: ${(e as Error).message}`
       ),
@@ -358,7 +391,7 @@ describe("findDirectoryLinks", () => {
     /** A scan's disk: how many folders it read, and reads now. */
     const disk = (readlink: (link: string) => Promise<string>) => {
       const count = { reads: 0, reading: 0 };
-      const scanFs: LinkScanFs = {
+      const scanFs: ScanFs = {
         readdir: async (dir) => {
           count.reads++;
           count.reading++;
@@ -387,14 +420,14 @@ describe("findDirectoryLinks", () => {
     let atReject = { reads: -1, reading: -1 };
 
     await expect(
-      findDirectoryLinks(root, new AbortController().signal, first.scanFs).catch((e: unknown) => {
+      scanFolder(root, new AbortController().signal, first.scanFs).catch((e: unknown) => {
         atReject = { ...first.count };
         throw e;
       })
     ).rejects.toThrow("cannot read link");
     // Tried again at once: the first reads nothing meanwhile, nor after.
     const retry = disk(async () => "/elsewhere");
-    const links = await findDirectoryLinks(root, new AbortController().signal, retry.scanFs);
+    const { links } = await scanFolder(root, new AbortController().signal, retry.scanFs);
     await new Promise((resolve) => setTimeout(resolve, 60));
 
     expect(atReject.reading).toBe(0);
@@ -1216,16 +1249,16 @@ describe("remove", () => {
 
   it("says another removal is under way where the second was asked, starting nothing (#618)", async () => {
     const { main, linked } = repoWithWorktree();
-    const scan: { resolve: (links: []) => void } = { resolve: () => {} };
-    const scanning = new Promise<[]>((resolve) => {
+    const scan: { resolve: (found: WorktreeScan) => void } = { resolve: () => {} };
+    const scanning = new Promise<WorktreeScan>((resolve) => {
       scan.resolve = resolve;
     });
-    const h = harness(main, { findLinks: () => scanning });
+    const h = harness(main, { scan: () => scanning });
     h.answer(undefined);
 
     const first = h.removal.remove(h.request(linked));
     const second = await h.removal.remove(h.request(linked));
-    scan.resolve([]);
+    scan.resolve({ links: [], repos: [] });
     await first;
 
     expect(second).toBe("busy");
@@ -1253,17 +1286,17 @@ describe("remove", () => {
 
   it("starts no second removal while one scans", async () => {
     const { main, linked } = repoWithWorktree();
-    const scan: { resolve: (links: []) => void } = { resolve: () => {} };
-    const scanning = new Promise<[]>((resolve) => {
+    const scan: { resolve: (found: WorktreeScan) => void } = { resolve: () => {} };
+    const scanning = new Promise<WorktreeScan>((resolve) => {
       scan.resolve = resolve;
     });
-    const h = harness(main, { findLinks: () => scanning });
+    const h = harness(main, { scan: () => scanning });
     h.answer(undefined);
 
     const first = h.removal.remove(h.request(linked));
     expect(h.removal.busy()).toBe(true);
     expect(await h.removal.remove(h.request(linked))).toBe("busy");
-    scan.resolve([]);
+    scan.resolve({ links: [], repos: [] });
     expect(await first).toBe("cancelled");
     expect(h.removal.busy()).toBe(false);
     expect(h.questions()).toHaveLength(1);
@@ -1443,9 +1476,9 @@ describe("removeMany", () => {
     const { main, linked } = repoWithWorktree();
     const stop = new AbortController();
     const h = harness(main, {
-      findLinks: async (root, signal) => {
+      scan: async (root, signal) => {
         stop.abort(new Error("cancelled"));
-        return nodeWorktreeDisk.findLinks(root, signal);
+        return nodeWorktreeDisk.scan(root, signal);
       }
     });
 
@@ -1775,23 +1808,23 @@ describe("removeMany", () => {
 
   it("refuses a single removal while a batch runs, and a batch while a single one does (#618)", async () => {
     const { main, linked } = repoWithWorktree();
-    const scan: { resolve: (links: []) => void } = { resolve: () => {} };
-    const scanning = new Promise<[]>((resolve) => {
+    const scan: { resolve: (found: WorktreeScan) => void } = { resolve: () => {} };
+    const scanning = new Promise<WorktreeScan>((resolve) => {
       scan.resolve = resolve;
     });
-    const h = harness(main, { findLinks: () => scanning });
+    const h = harness(main, { scan: () => scanning });
 
     const batch = run(h, [item(h, main, linked)]);
     expect(h.removal.busy()).toBe(true);
     expect(await h.removal.remove(h.request(linked))).toBe("busy");
     expect(await run(h, [item(h, main, linked)])).toBe("busy");
-    scan.resolve([]);
+    scan.resolve({ links: [], repos: [] });
     expect(await batch).toEqual([{ kind: "removed" }]);
     expect(h.errors()).toEqual([["worktree.remove.busy"]]);
     expect(h.removal.busy()).toBe(false);
 
     const { main: other, linked: otherLinked } = repoWithWorktree();
-    const single = harness(other, { findLinks: () => scanning.then(() => new Promise(() => {})) });
+    const single = harness(other, { scan: () => scanning.then(() => new Promise(() => {})) });
     void single.removal.remove(single.request(otherLinked));
     expect(
       await single.removal.removeMany([item(single, other, otherLinked)], {
@@ -2451,5 +2484,361 @@ describe("a worktree inside the one to remove (#778)", () => {
       expect(worktreePaths(main)).toEqual([main]);
       expect(fs.existsSync(linked)).toBe(false);
     });
+  });
+});
+
+/** What the single removal is asked of the folders in `outer`, each by its
+ *  place there. */
+const reposAsked = (outer: string, ...folders: string[]) => ({
+  message: `worktree.remove.reposPrompt|${outer}`,
+  detail: ["worktree.remove.reposDetail", ...folders].join("\n"),
+  actions: ["worktree.remove.forceAction"]
+});
+
+/** Why a batch leaves `outer`, and why any removal does with a locked one. */
+const holdsRepos = (outer: string, ...inside: string[]) =>
+  `worktree.remove.holdsRepos|${outer}|${inside.join(", ")}`;
+const holdsLocked = (outer: string, ...inside: string[]) =>
+  `worktree.remove.holdsLocked|${outer}|${inside.join(", ")}`;
+
+/** `addInside`, the outer worktree then moved: git still has the inner one
+ *  where it was, and its `git worktree list` does not say it is in `outer`. */
+function insideMoved(options: { locked?: boolean } = {}) {
+  const { main, linked } = repoWithWorktree();
+  const before = addInside(main, linked);
+  if (options.locked) git(["worktree", "lock", before], main);
+  const outer = `${linked}-moved`;
+  git(["worktree", "move", linked, outer], main);
+  expect(worktreePaths(main)).toEqual([main, outer, before]);
+  return { main, outer, inner: `${outer}/ign/inner` };
+}
+
+/** A worktree of `main`'s with another repository's clone in its ignored
+ *  folder, a commit in it that is pushed nowhere. */
+function cloneInside() {
+  const { main, linked } = repoWithWorktree();
+  ignore(main, "ign/");
+  const other = makeRepo();
+  made.push(other);
+  const inner = `${linked}/ign/clone`;
+  git(["clone", "-q", other, inner], main);
+  fs.writeFileSync(path.join(inner, "work.txt"), "work");
+  git(["add", "work.txt"], inner);
+  git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "work"], inner);
+  return { main, linked, inner };
+}
+
+/** A worktree of `main`'s with a worktree of another repository in its
+ *  ignored folder. */
+function otherWorktreeInside(options: { locked?: boolean } = {}) {
+  const { main, linked } = repoWithWorktree();
+  ignore(main, "ign/");
+  const other = makeRepo();
+  made.push(other);
+  const inner = `${linked}/ign/other`;
+  git(["worktree", "add", inner, "-b", "inner"], other);
+  fs.writeFileSync(path.join(inner, "work.txt"), "work");
+  if (options.locked) git(["worktree", "lock", inner], other);
+  return { main, linked, inner, other };
+}
+
+describe("a repository inside the one to remove that git does not list there (#793)", () => {
+  // `git worktree list` has a worktree whose outer one was moved where it was
+  // before, and nothing at all of another repository's.
+
+  const LAYOUTS = [
+    {
+      name: "a worktree listed where it was before the outer one moved",
+      make: () => {
+        const { main, outer, inner } = insideMoved();
+        return { main, outer, inner };
+      }
+    },
+    {
+      name: "a clone",
+      make: () => {
+        const { main, linked, inner } = cloneInside();
+        return { main, outer: linked, inner };
+      }
+    },
+    {
+      name: "a worktree of another repository",
+      make: () => {
+        const { main, linked, inner } = otherWorktreeInside();
+        return { main, outer: linked, inner };
+      }
+    }
+  ];
+
+  describe.each(LAYOUTS)("$name", ({ make }) => {
+    it("is asked about by itself, naming its folder, and stays with all else when dismissed", async () => {
+      const { main, outer, inner } = make();
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(outer))).toBe("cancelled");
+
+      expect(workIn(inner)).toBe(true);
+      expect(worktreePaths(main)).toContain(outer);
+      expect(h.questions().slice(1)).toEqual([reposAsked(outer, inner.slice(outer.length + 1))]);
+      expect(h.events).toEqual([]);
+      expect(h.errors()).toEqual([]);
+    });
+
+    it("goes with the worktree once told to", async () => {
+      const { main, outer } = make();
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(outer))).toBe("removed");
+
+      expect(fs.existsSync(outer)).toBe(false);
+      expect(h.questions()).toHaveLength(2);
+    });
+
+    it("skips the batch's row, naming its folder, whatever else the row was told to lose", async () => {
+      const { main, outer, inner } = make();
+      const h = harness(main);
+
+      const outcomes = await run(h, [
+        row(main, outer, { force: true, loseAutostash: true, loseSubmodules: true })
+      ]);
+
+      expect(outcomes).toEqual([{ kind: "skipped", reason: holdsRepos(outer, inner) }]);
+      expect(workIn(inner)).toBe(true);
+      expect(worktreePaths(main)).toContain(outer);
+      expect(h.questions()).toEqual([]);
+      expect(h.events).toEqual([]);
+    });
+  });
+
+  describe.each([
+    {
+      name: "listed where it was before the outer one moved",
+      make: () => {
+        const { main, outer, inner } = insideMoved({ locked: true });
+        return { main, outer, inner };
+      }
+    },
+    {
+      name: "listed where it was, by a relative path that the move broke",
+      make: () => {
+        const { main, outer, inner } = insideMoved({ locked: true });
+        // As `worktree.useRelativePaths` writes it, from a folder deeper.
+        fs.writeFileSync(
+          path.join(inner, ".git"),
+          "gitdir: ../../../../nowhere/repo/.git/worktrees/inner\n"
+        );
+        return { main, outer, inner };
+      }
+    },
+    {
+      name: "of another repository",
+      make: () => {
+        const { main, linked, inner } = otherWorktreeInside({ locked: true });
+        return { main, outer: linked, inner };
+      }
+    }
+  ])("a locked worktree $name", ({ make }) => {
+    it("keeps the outer one, with no way offered to go on, alone or in a batch", async () => {
+      const { main, outer, inner } = make();
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await h.removal.remove(h.request(outer))).toBe("failed");
+      expect(h.questions()).toEqual([]);
+      expect(h.errors()).toEqual([[holdsLocked(outer, inner)]]);
+
+      expect(
+        await run(h, [row(main, outer, { force: true, loseAutostash: true, loseSubmodules: true })])
+      ).toEqual([{ kind: "skipped", reason: holdsLocked(outer, inner) }]);
+      expect(workIn(inner)).toBe(true);
+      expect(worktreePaths(main)).toContain(outer);
+      expect(h.events).toEqual([]);
+    });
+  });
+
+  it("keeps the outer one when the one inside is locked while the user is asked about it", async () => {
+    const { main, linked, inner, other } = otherWorktreeInside();
+    const h = harness(main, {}, (message) => {
+      if (message.startsWith("worktree.remove.reposPrompt")) {
+        git(["worktree", "lock", inner], other);
+      }
+    });
+    h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+    expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+    expect(workIn(inner)).toBe(true);
+    expect(h.errors()).toEqual([[holdsLocked(linked, inner)]]);
+    expect(h.events).toEqual(["release", "reopen"]);
+  });
+
+  it("asks of changes not committed by itself: told of the clone is not told to lose those", async () => {
+    const { main, linked, inner } = cloneInside();
+    fs.writeFileSync(path.join(linked, "untracked.txt"), "work");
+    const h = harness(main);
+    h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+    expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+
+    expect(h.questions().map(({ message }) => message)).toEqual([
+      `worktree.remove.confirm|${linked}`,
+      `worktree.remove.reposPrompt|${linked}`,
+      `worktree.remove.forcePrompt|${linked}`
+    ]);
+    expect(workIn(inner)).toBe(true);
+  });
+
+  it("walks over the folder once for each worktree removed, alone or in a batch", async () => {
+    const scanned: string[] = [];
+    const counting: Partial<WorktreeRemovalDisk> = {
+      scan: (root, signal) => {
+        scanned.push(root);
+        return nodeWorktreeDisk.scan(root, signal);
+      }
+    };
+    const { main, linked } = cloneInside();
+    linkFolder(sentinel(), path.join(linked, "ign", "shared"));
+    fs.writeFileSync(path.join(linked, "untracked.txt"), "work");
+    const alone = harness(main, counting);
+    const yes = "worktree.remove.forceAction";
+    alone.answer("worktree.remove.action", yes, yes);
+
+    expect(await alone.removal.remove(alone.request(linked))).toBe("removed");
+    expect(scanned.splice(0)).toEqual([linked]);
+
+    const other = cloneInside();
+    const beside = `${other.linked}-beside`;
+    git(["worktree", "add", beside, "-b", "beside"], other.main);
+    const outcomes = await run(harness(other.main, counting), [
+      row(other.main, other.linked),
+      row(other.main, beside)
+    ]);
+    expect(outcomes).toEqual([
+      { kind: "skipped", reason: holdsRepos(other.linked, other.inner) },
+      { kind: "removed" }
+    ]);
+    expect(scanned).toEqual([other.linked, beside]);
+  });
+
+  describe("a worktree of a repository on a mount that answers nothing", () => {
+    /** `otherWorktreeInside`, the git dir of the one inside not answering;
+     *  `asked` settles once it is asked for. */
+    function silentGitDir() {
+      const inside = otherWorktreeInside();
+      const gitDir = /^gitdir: (.+)$/m.exec(
+        fs.readFileSync(path.join(inside.inner, ".git"), "utf8")
+      )![1];
+      const ask = { heard: () => {} };
+      const asked = new Promise<void>((resolve) => {
+        ask.heard = resolve;
+      });
+      const h = harness(inside.main, {
+        realpath: (folder) => {
+          if (toRepoPath(folder) !== toRepoPath(path.resolve(gitDir))) {
+            return nodeWorktreeDisk.realpath(folder);
+          }
+          ask.heard();
+          return new Promise(() => {});
+        }
+      });
+      return { ...inside, gitDir, asked, h };
+    }
+
+    it("keeps the outer one, as it may be locked, saying what does not answer", async () => {
+      const { main, linked, inner, gitDir, h } = silentGitDir();
+      const why = unplaced(linked, gitDir);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await settled(h.removal.remove(h.request(linked)))).toBe("failed");
+      expect(h.errors()).toEqual([[why]]);
+      expect(await settled(run(h, [row(main, linked)]))).toEqual([
+        { kind: "skipped", reason: why }
+      ]);
+      expect(workIn(inner)).toBe(true);
+    });
+
+    it("stops at once when told to while it waits, and is not busy after", async () => {
+      const { main, linked, asked, h } = silentGitDir();
+      const stop = new AbortController();
+
+      const batch = run(h, [row(main, linked)], stop.signal);
+      await asked;
+      const since = Date.now();
+      stop.abort(new Error("cancelled"));
+
+      expect(await settled(batch)).toEqual([{ kind: "notRun" }]);
+      // The wait for the disk alone is two seconds.
+      expect(Date.now() - since).toBeLessThan(1_000);
+      expect(h.removal.busy()).toBe(false);
+    });
+  });
+
+  it("asks nothing of submodules, nor of theirs, but does of a clone in one", async () => {
+    const main = toRepoPath(makeRepo());
+    made.push(main, ...addNestedSubmodule(main));
+    const linked = toRepoPath(path.join(place(), "linked"));
+    git(["worktree", "add", linked, "-b", "linked"], main);
+    initSubmodules(linked);
+    const told = { loseSubmodules: true, force: true };
+    const clone = `${linked}/sub/nested/clone`;
+    git(["clone", "-q", main, clone], main);
+
+    expect(await run(harness(main), [row(main, linked, told)])).toEqual([
+      { kind: "skipped", reason: holdsRepos(linked, clone) }
+    ]);
+    rmrf(clone);
+    expect(await run(harness(main), [row(main, linked, told)])).toEqual([{ kind: "removed" }]);
+  });
+
+  it("asks nothing of a submodule whose folder is in another letter case than git has it, on a disk that takes them for one", async (ctx) => {
+    const { main, linked } = repoWithSubmodule();
+    if (!fs.existsSync(path.join(linked, "SUB"))) ctx.skip();
+    fs.renameSync(path.join(linked, "sub"), path.join(linked, "Sub"));
+
+    expect(
+      await run(harness(main), [row(main, linked, { force: true, loseSubmodules: true })])
+    ).toEqual([{ kind: "removed" }]);
+  });
+
+  it("does not take one whose git dir is gone for a locked one of the same name that is where git lists it", async () => {
+    const { main, linked } = repoWithWorktree();
+    const elsewhere = toRepoPath(path.join(place(), "inner"));
+    git(["worktree", "add", elsewhere, "-b", "inner"], main);
+    git(["worktree", "lock", elsewhere], main);
+    ignore(main, "ign/");
+    const orphan = `${linked}/ign/inner`;
+    fs.mkdirSync(orphan, { recursive: true });
+    fs.writeFileSync(path.join(orphan, ".git"), "gitdir: /nowhere/.git/worktrees/inner\n");
+
+    expect(await run(harness(main), [row(main, linked)])).toEqual([
+      { kind: "skipped", reason: holdsRepos(linked, orphan) }
+    ]);
+  });
+
+  it("removes it in a batch when all there is of the one inside is what its own row left, its `.git` included", async () => {
+    const { main, linked } = repoWithWorktree();
+    const inner = addInside(main, linked);
+    const dotGit = fs.readFileSync(path.join(inner, ".git"));
+    const h = harness(main);
+
+    const outcomes = await run(h, [
+      row(main, inner, {
+        force: true,
+        // Git stopped at a file a program has open, before the `.git`.
+        refresh: () => {
+          fs.mkdirSync(inner, { recursive: true });
+          fs.writeFileSync(path.join(inner, ".git"), dotGit);
+        }
+      }),
+      row(main, linked)
+    ]);
+
+    expect(outcomes).toEqual([
+      { kind: "folderLeft", reason: `worktree.remove.folderLeft|${inner}` },
+      { kind: "removed" }
+    ]);
+    expect(fs.existsSync(linked)).toBe(false);
   });
 });

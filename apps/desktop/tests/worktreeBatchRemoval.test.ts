@@ -613,7 +613,8 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
 
   it("skips a later row a Tab the batch opened again was moved onto since", async () => {
     const { main, a, b, c, window, asked, shown, removeMany, beforeGitRemove } = setUp();
-    // A repository nested in b, with a worktree of its own in c.
+    // A repository committed in b as a submodule, which b is told to lose; it
+    // has a worktree of its own added in c.
     const nested = `${b}/nested`;
     fs.mkdirSync(nested);
     git(["init", "--template=", "-b", "main"], nested);
@@ -621,8 +622,9 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
       ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "i"],
       nested
     );
+    git(["-c", "advice.addEmbeddedRepo=false", "add", "nested"], b);
+    git(["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "-m", "nested"], b);
     const elsewhere = `${c}/elsewhere`;
-    git(["worktree", "add", elsewhere, "-b", "elsewhere"], nested);
     const tab = await window.openRepo(main);
     await window.openRepo(nested);
     window.tabs.focus(tab.id);
@@ -632,15 +634,17 @@ describe("removing the worktrees the user ticked, from a repository's Tab", () =
     let started = -1;
     let moved: unknown = "not yet";
 
-    const outcomes = await removeMany(tab.id, rows(a, b, c), {
+    const ticked = [rowOf(a), rowOf(b, { loseSubmodules: true }), rowOf(c)];
+    const outcomes = await removeMany(tab.id, ticked, {
       onProgress: (index) => {
         started = index;
       },
       list: async () => {
-        // The first listing row c reads before it is let go of: by then the Tab
-        // the batch opened again on the nested repository is moved by the
-        // user onto its worktree in c.
+        // The first listing row c reads before it is let go of, its folder
+        // looked through: by then the Tab the batch opened again on the nested
+        // repository is moved by the user onto a worktree of it added in c.
         if (started === 2 && moved === "not yet") {
+          git(["worktree", "add", elsewhere, "-b", "elsewhere"], nested);
           await window.settled();
           const again = window.tabs
             .list()
