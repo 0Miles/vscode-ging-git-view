@@ -2547,12 +2547,19 @@ function silence(folder: string): Promise<void> {
 const lockUnknown = (outer: string, ...inside: string[]) =>
   `worktree.remove.lockUnknown|${outer}|${inside.join(", ")}`;
 
+/** The `.git` of `folder`, a file, names `gitDir`. Replaced, not written over:
+ *  Git for Windows hides a `.git` it writes (`core.hideDotFiles`), and Windows
+ *  refuses to overwrite a hidden file. */
+function nameGitDir(folder: string, gitDir: string): void {
+  const dotGit = path.join(folder, ".git");
+  fs.rmSync(dotGit);
+  fs.writeFileSync(dotGit, `gitdir: ${gitDir}\n`);
+}
+
 /** `inner` names its git dir by a relative path, as `worktree.useRelativePaths`
  *  has git write it. */
 function nameRelatively(inner: string): void {
-  const dotGit = path.join(inner, ".git");
-  const gitDir = fs.readFileSync(dotGit, "utf8").trim().slice("gitdir: ".length);
-  fs.writeFileSync(dotGit, `gitdir: ${toRepoPath(path.relative(inner, gitDir))}\n`);
+  nameGitDir(inner, toRepoPath(path.relative(inner, namedIn(inner))));
 }
 
 /** `outer`, a worktree of `main`'s, moved to a folder deeper: no relative path
@@ -2583,7 +2590,8 @@ function insideMoved(options: { locked?: boolean } = {}) {
   if (options.locked) git(["worktree", "lock", before], main);
   const outer = `${linked}-moved`;
   git(["worktree", "move", linked, outer], main);
-  expect(worktreePaths(main)).toEqual([main, outer, before]);
+  // In whatever order: git lists them as the disk does their git dirs.
+  expect(worktreePaths(main).toSorted()).toEqual([main, outer, before].toSorted());
   return { main, outer, inner: `${outer}/ign/inner` };
 }
 
@@ -2699,10 +2707,7 @@ describe("a repository inside the one to remove that git does not list there (#7
       make: () => {
         const { main, outer, inner } = insideMoved({ locked: true });
         // As `worktree.useRelativePaths` writes it, from a folder deeper.
-        fs.writeFileSync(
-          path.join(inner, ".git"),
-          "gitdir: ../../../../nowhere/repo/.git/worktrees/inner\n"
-        );
+        nameGitDir(inner, "../../../../nowhere/repo/.git/worktrees/inner");
         return { main, outer, inner };
       }
     },
