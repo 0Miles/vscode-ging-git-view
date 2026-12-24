@@ -162,6 +162,10 @@ test("one hunk of a file, opened from the working tree panel, staged from its di
 test("a hunk staged through the editor's context menu, opened from the keyboard at the cursor", async () => {
   const { path: dir, git } = repoWithTwoHunks();
   const page = await launch(dir);
+  // Open Source Control View gives the message box the keyboard once the
+  // view is drawn with the working tree read: waited for, so that focus
+  // does not land after the row's and take the Enter meant for it.
+  await expect(page.locator("#changesView textarea")).toBeFocused();
   await row(page, "unstaged").focus();
   await page.keyboard.press("Enter");
   await diffShown(page);
