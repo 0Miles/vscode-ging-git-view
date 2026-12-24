@@ -166,3 +166,37 @@ export function isRemoteUpdatedSinceCheckoutError(error: unknown): boolean {
 export function isStaleLeaseInfoError(error: unknown): boolean {
   return rawGitErrorText(error).includes("(stale info)");
 }
+
+/** What git ends with when a worktree's folder in the git dir goes while it
+ *  reads the worktrees, as git 2.51 says it; the second path may be relative
+ *  to where git runs:
+ *
+ *      fatal: Invalid path '/repo/.git/worktrees/w': No such file or directory
+ *      fatal: failed to read .git/worktrees/w/commondir: No such file or directory
+ *
+ *  Removing the last linked worktree takes `worktrees` itself with it. */
+const WORKTREE_REMOVED_MEANWHILE = [
+  /Invalid path '(?:.*[/\\])?worktrees(?:[/\\][^/\\]+)?'/,
+  /failed to read (?:.*[/\\])?worktrees[/\\][^/\\]+[/\\]commondir\b/
+];
+
+/** Whether a read of git's failed only because a worktree was removed while
+ *  it ran (#800): git reads the worktrees one by one, for `git worktree list`
+ *  and `git branch` alike, and gives up on one gone halfway. Asked again, it
+ *  answers with those left. Takes an error, or what git printed on stderr;
+ *  that it is in English is `gitChildEnv`'s doing. */
+export function isWorktreeRemovedMeanwhileError(error: unknown): boolean {
+  const text = rawGitErrorText(error);
+  return WORKTREE_REMOVED_MEANWHILE.some((said) => said.test(text));
+}
+
+/** What `read`, a read of git's, answers; asked once more, and only once,
+ *  when a worktree was removed while it ran. */
+export async function readPastWorktreeRemoval<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (!isWorktreeRemovedMeanwhileError(error)) throw error;
+    return read();
+  }
+}

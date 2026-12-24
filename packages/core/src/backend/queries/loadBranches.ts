@@ -1,6 +1,7 @@
 import type { SimpleGit } from "simple-git";
 
 import { isGitRepository } from "@ging/core/backend/utils/git";
+import { readPastWorktreeRemoval } from "@ging/core/backend/utils/gitError";
 import { branchKeyFromRefname, parseRefnames } from "@ging/shared/backend/utils/branchRef";
 
 import { detectDefaultBranch } from "./defaultBranch";
@@ -91,7 +92,11 @@ export async function loadBranches(
   let error: boolean;
 
   try {
-    const summary = await (showRemoteBranches ? git.branch() : git.branchLocal());
+    // `git branch` reads the worktrees too: one removed meanwhile must not
+    // read as a repository without branches (#800).
+    const summary = await readPastWorktreeRemoval(async () =>
+      showRemoteBranches ? git.branch() : git.branchLocal()
+    );
     head = summary.detached ? null : summary.current || null;
     branches = head ? [head, ...summary.all.filter((b) => b !== head)] : [...summary.all];
     error = false;

@@ -1,13 +1,21 @@
 import * as cp from "node:child_process";
 import * as os from "node:os";
 
-import { simpleGit } from "simple-git";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type SimpleGit, simpleGit } from "simple-git";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
 import { gitClientFactory } from "@ging/core/backend/gitClient";
 import { loadBranches } from "@ging/core/backend/queries/loadBranches";
 
-import { git, makeRepo, rmrf } from "@ging/core/tests/helpers";
+import {
+  commondirGone,
+  failingReads,
+  git,
+  invalidPath,
+  makeRepo,
+  rmrf,
+  toRepoPath
+} from "@ging/core/tests/helpers";
 
 let simpleRepo: string;
 let detachedRepo: string;
@@ -205,5 +213,82 @@ describe("loadBranches", () => {
     });
     const remote = result.branches.find((b) => b.startsWith("remotes/origin/"))!;
     expect(typeof result.branchDates![remote]).toBe("number");
+  });
+});
+
+// `git worktree remove` running meanwhile makes git's own reads of the
+// worktrees fail, `git branch` among them.
+describe("loadBranches, a worktree removed while git reads (#800)", () => {
+  const load = (client: SimpleGit, showRemoteBranches: boolean) =>
+    loadBranches(client, {
+      showRemoteBranches,
+      hard: false,
+      currentRepo: repoWithRemote,
+      gitPath: "git"
+    });
+
+  it("reads the worktree list again: the branches, and none held by the one removed", async () => {
+    const r = toRepoPath(makeRepo());
+    const [gone, kept] = [`${r}-wt-gone`, `${r}-wt-kept`];
+    onTestFinished(() => [gone, kept, r].forEach(rmrf));
+    git(["worktree", "add", gone, "-b", "was-held"], r);
+    git(["worktree", "add", kept, "-b", "held"], r);
+    git(["worktree", "remove", gone], r);
+    const { client, reads } = failingReads(r, "worktree list", [
+      invalidPath(`${r}/.git/worktrees`)
+    ]);
+
+    const result = await loadBranches(client, {
+      showRemoteBranches: false,
+      hard: false,
+      currentRepo: r,
+      gitPath: "git",
+      includeWorktrees: true
+    });
+
+    expect(result).toMatchObject({ head: "main", isRepo: true });
+    expect(result.branches).toEqual(["main", "held", "was-held"]);
+    expect(result.checkedOutElsewhere).toEqual({ held: kept });
+    expect(reads()).toBe(2);
+  });
+
+  describe.each([
+    ["local branches", false, ["main"]],
+    ["remote branches too", true, ["main", "remotes/origin/main"]]
+  ])("%s", (_, showRemoteBranches, branches) => {
+    it.each([
+      ["the last one", invalidPath("/r/.git/worktrees")],
+      ["not the last one", invalidPath("C:/r/.git/worktrees/gone")],
+      ["commondir", commondirGone(".git/worktrees/gone")]
+    ])("reads the branches again rather than answer none (%s)", async (_name, error) => {
+      const { client, reads } = failingReads(repoWithRemote, "branch", [error]);
+
+      expect(await load(client, showRemoteBranches)).toEqual({
+        branches,
+        head: "main",
+        hard: false,
+        isRepo: true
+      });
+      expect(reads()).toBe(2);
+    });
+
+    it.each([
+      ["another error, not read again", [new Error("fatal: bad object HEAD")], 1],
+      [
+        "failing again, not read a third time",
+        [invalidPath("/r/.git/worktrees"), invalidPath("/r/.git/worktrees")],
+        2
+      ]
+    ])("answers none as before (%s)", async (_name, errors, times) => {
+      const { client, reads } = failingReads(repoWithRemote, "branch", errors);
+
+      expect(await load(client, showRemoteBranches)).toEqual({
+        branches: [],
+        head: null,
+        hard: false,
+        isRepo: true
+      });
+      expect(reads()).toBe(times);
+    });
   });
 });

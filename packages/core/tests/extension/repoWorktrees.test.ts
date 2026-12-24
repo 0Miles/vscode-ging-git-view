@@ -14,7 +14,16 @@ import {
 } from "@ging/core/extension/repoWorktrees";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 
-import { bareGit, git, makeRepo, makeTempDir, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+import {
+  bareGit,
+  commondirGone,
+  git,
+  invalidPath,
+  makeRepo,
+  makeTempDir,
+  rmrf,
+  toRepoPath
+} from "@ging/core/tests/helpers";
 
 // A repository's identity and worktrees, as the desktop host's Tabs ask for
 // them (#506), against real git.
@@ -50,6 +59,39 @@ function separateGitDir() {
   git([...as, "commit", "--no-gpg-sign", "--allow-empty", "-m", "init"], work);
   git(["worktree", "add", linkedWork, "-b", "beside"], work);
   return { gitDir, work, linked: linkedWork };
+}
+
+/** A git whose reads of the worktree list go as `reads` says, one each — fail
+ *  with an error's message, or never end — before the rest, like every other
+ *  run, reach the real one; and how many of them there were. A shell script,
+ *  so not for Windows. */
+function gitListing(...reads: (Error | "hangs")[]): { gitPath: string; reads: () => number } {
+  const dir = toRepoPath(makeTempDir("ging-listing-git-"));
+  onTestFinished(() => rmrf(dir));
+  reads.forEach((read, i) => {
+    if (read === "hangs") fs.writeFileSync(`${dir}/hangs-${i + 1}`, "");
+    else fs.writeFileSync(`${dir}/fails-${i + 1}`, read.message);
+  });
+  fs.writeFileSync(`${dir}/reads`, "");
+  const gitPath = `${dir}/git`;
+  fs.writeFileSync(
+    gitPath,
+    `#!/bin/sh
+case "$*" in
+  *"worktree list"*)
+    echo read >> "${dir}/reads"
+    n=$(($(wc -l < "${dir}/reads")))
+    if [ -f "${dir}/hangs-$n" ]; then exec sleep 600; fi
+    if [ -f "${dir}/fails-$n" ]; then cat "${dir}/fails-$n" >&2; exit 128; fi ;;
+esac
+exec git "$@"
+`,
+    { mode: 0o755 }
+  );
+  return {
+    gitPath,
+    reads: () => fs.readFileSync(`${dir}/reads`, "utf8").split("\n").length - 1
+  };
 }
 
 /** The working tree of a submodule of `repo`'s, in a superproject of its
@@ -151,6 +193,52 @@ describe("identifyRepository", () => {
 
   it("answers null for a folder in no repository", async () => {
     expect(await identifyRepository(plain, "git")).toBeNull();
+  });
+
+  describe.skipIf(process.platform === "win32")("a worktree removed meanwhile (#800)", () => {
+    it.each([
+      ["the last one", invalidPath("/r/.git/worktrees")],
+      ["not the last one", invalidPath("/r/.git/worktrees/gone")],
+      ["commondir", commondirGone(".git/worktrees/gone")]
+    ])("lists the worktrees again (%s)", async (_, error) => {
+      const { gitPath, reads } = gitListing(error);
+
+      const identity = await identifyRepository(repo, gitPath);
+
+      expect(identity).toEqual(await identifyRepository(repo, "git"));
+      expect(identity!.worktrees.map((w) => w.path)).toEqual([repo, linked]);
+      expect(reads()).toBe(2);
+    });
+
+    it.each([
+      ["another error, not read again", [new Error("fatal: bad object HEAD")], 1],
+      [
+        "failing again, not read a third time",
+        [invalidPath("/r/.git/worktrees"), invalidPath("/r/.git/worktrees")],
+        2
+      ]
+    ])("answers null as before (%s)", async (_, errors, times) => {
+      const { gitPath, reads } = gitListing(...errors);
+
+      expect(await identifyRepository(repo, gitPath)).toBeNull();
+      expect(reads()).toBe(times);
+    });
+
+    it.each([
+      ["the first read", ["hangs" as const], 1],
+      ["the second", [invalidPath("/r/.git/worktrees"), "hangs" as const], 2]
+    ])(
+      "answers null within its one deadline when %s never ends",
+      async (_, listing, times) => {
+        const { gitPath, reads } = gitListing(...listing);
+        const started = Date.now();
+
+        expect(await identifyRepository(repo, gitPath, 3000)).toBeNull();
+        expect(Date.now() - started).toBeLessThan(5000);
+        expect(reads()).toBe(times);
+      },
+      15_000
+    );
   });
 });
 
@@ -324,6 +412,58 @@ describe("worktreeUnusableIn", () => {
     expect(await worktreeUnusableIn(other, key, "git")).toBe("otherRepository");
     expect(await worktreeUnusableIn(plain, key, "git")).toBe("notWorkingTree");
     expect(await worktreeUnusableIn(`${plain}/gone`, key, "git")).toBe("missing");
+  });
+
+  describe.skipIf(process.platform === "win32")("a worktree removed meanwhile (#800)", () => {
+    /** A repository's key, and a copy made by hand of a worktree of it: only
+     *  the list tells that it is `notListed`. */
+    const copiedByHand = async () => {
+      const { main, one } = twoLinked();
+      const copied = `${main}-copied`;
+      onTestFinished(() => rmrf(copied));
+      fs.cpSync(one, copied, { recursive: true });
+      return { copied, key: await keyOf(main) };
+    };
+
+    // Asked from the common dir, git names the folder relative to it.
+    it.each([
+      ["the last one", invalidPath("/r/.git/worktrees")],
+      ["not the last one", invalidPath("/r/.git/worktrees/gone")],
+      ["commondir", commondirGone("worktrees/gone")]
+    ])("lists the worktrees again (%s)", async (_, error) => {
+      const { copied, key } = await copiedByHand();
+      const { gitPath, reads } = gitListing(error);
+
+      expect(await worktreeUnusableIn(copied, key, gitPath)).toBe("notListed");
+      expect(reads()).toBe(2);
+    });
+
+    it.each([
+      ["another error, not read again", [new Error("fatal: bad object HEAD")], 1],
+      [
+        "failing again, not read a third time",
+        [invalidPath("/r/.git/worktrees"), invalidPath("/r/.git/worktrees")],
+        2
+      ],
+      ["never ending, not read again", ["hangs" as const], 1],
+      [
+        "never ending the second time, within the one deadline",
+        [invalidPath("/r/.git/worktrees"), "hangs" as const],
+        2
+      ]
+    ])(
+      "leaves the disk and the common dir to tell, as before (%s)",
+      async (_, listing, times) => {
+        const { copied, key } = await copiedByHand();
+        const { gitPath, reads } = gitListing(...listing);
+        const started = Date.now();
+
+        expect(await worktreeUnusableIn(copied, key, gitPath)).toBeNull();
+        expect(Date.now() - started).toBeLessThan(8000);
+        expect(reads()).toBe(times);
+      },
+      15_000
+    );
   });
 });
 
