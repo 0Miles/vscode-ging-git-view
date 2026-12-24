@@ -1,5 +1,6 @@
 import type { SimpleGit } from "simple-git";
 
+import { readPastWorktreeRemoval } from "@ging/core/backend/utils/gitError";
 import type { WorktreeEntry } from "@ging/shared/backend/types";
 
 const eolRegex = /\r?\n/;
@@ -117,7 +118,10 @@ export function parseWorktreeList(stdout: string): WorktreeEntry[] {
 }
 
 /** Every worktree of the repository `git` is bound to, the main one first.
- *  Throws when git cannot list them: the caller decides what that means. */
+ *  Throws when git cannot list them: the caller decides what that means. One
+ *  removed meanwhile is no such failure: they are listed again (#800). */
 export async function listWorktrees(git: SimpleGit): Promise<WorktreeEntry[]> {
-  return parseWorktreeList(await git.raw(["worktree", "list", "--porcelain"]));
+  return parseWorktreeList(
+    await readPastWorktreeRemoval(async () => git.raw(["worktree", "list", "--porcelain"]))
+  );
 }

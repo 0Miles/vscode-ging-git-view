@@ -4,6 +4,7 @@ import {
   formatGitError,
   isRemoteUpdatedSinceCheckoutError,
   isStaleLeaseInfoError,
+  isWorktreeRemovedMeanwhileError,
   LabelledGitErrors
 } from "@ging/core/backend/utils/gitError";
 
@@ -237,5 +238,42 @@ describe("isStaleLeaseInfoError", () => {
   it("does not claim a non-fast-forward rejection or an unrelated failure", () => {
     expect(isStaleLeaseInfoError(rejectedPush("non-fast-forward"))).toBe(false);
     expect(isStaleLeaseInfoError("plain string failure")).toBe(false);
+  });
+});
+
+describe("isWorktreeRemovedMeanwhileError", () => {
+  const says = (line: string) => isWorktreeRemovedMeanwhileError(new Error(line + "\n"));
+  const gone = ": No such file or directory";
+
+  it.each([
+    "fatal: Invalid path '/r/.git/worktrees'",
+    "fatal: Invalid path '/r/.git/worktrees/w'",
+    "fatal: Invalid path '/it's here/project.git/worktrees/w'",
+    "fatal: Invalid path 'C:/r/.git/worktrees'",
+    "fatal: Invalid path 'C:\\r\\.git\\worktrees\\w'",
+    "Invalid path '/r/.git/worktrees'",
+    "fatal: failed to read /r/.git/worktrees/w/commondir",
+    "fatal: failed to read .git/worktrees/w/commondir",
+    // From the common dir itself (git 2.51).
+    "fatal: failed to read worktrees/w/commondir",
+    "fatal: failed to read C:/r/.git/worktrees/w/commondir"
+  ])("recognises %s", (line) => {
+    expect(says(line + gone)).toBe(true);
+  });
+
+  it.each([
+    "fatal: Invalid path '/r/.git/modules/sub'",
+    "fatal: Invalid path '/my-worktrees'",
+    "fatal: Invalid path '/worktrees/project/.git'",
+    "fatal: failed to read /r/.git/commondir",
+    "fatal: failed to read /r/.git/worktrees/w/HEAD",
+    "fatal: '/r/.git/worktrees' is not a working tree"
+  ])("does not claim %s", (line) => {
+    expect(says(line + gone)).toBe(false);
+  });
+
+  it("reads what git printed as it is, a string", () => {
+    expect(isWorktreeRemovedMeanwhileError("fatal: Invalid path '/r/.git/worktrees'")).toBe(true);
+    expect(isWorktreeRemovedMeanwhileError("plain string failure")).toBe(false);
   });
 });

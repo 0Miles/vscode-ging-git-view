@@ -1,9 +1,20 @@
 import { simpleGit } from "simple-git";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
 import { listWorktrees, parseWorktreeList } from "@ging/core/backend/queries/listWorktrees";
+import { GitAbortedError } from "@ging/core/backend/utils/gitError";
 
-import { git, makeRepo, makeTempDir, rev, rmrf, toRepoPath } from "@ging/core/tests/helpers";
+import {
+  commondirGone,
+  failingReads,
+  git,
+  invalidPath,
+  makeRepo,
+  makeTempDir,
+  rev,
+  rmrf,
+  toRepoPath
+} from "@ging/core/tests/helpers";
 
 // `makeTempDir` (behind `makeRepo` too) spells the temp paths the way git reports them;
 // `toRepoPath` covers the separators, since git reports "/" even on Windows.
@@ -82,6 +93,67 @@ describe("listWorktrees (real git)", () => {
       git(["worktree", "remove", "--force", lockedWt], repo);
       git(["worktree", "prune"], repo);
     }
+  });
+});
+
+// `git worktree remove` running meanwhile: git finds the removed worktree's
+// folder in the git dir, or `worktrees` with the last one, gone halfway.
+describe("listWorktrees, a worktree removed while git reads them (#800)", () => {
+  it.each([
+    ["POSIX", (r: string) => `${r}/.git/worktrees`],
+    ["Windows", () => "C:/Users/me/repo/.git/worktrees"],
+    ["Windows, with backslashes", () => "C:\\Users\\me\\repo\\.git\\worktrees"]
+  ])("reads again once the last one is gone: only the main one (%s path)", async (_, at) => {
+    const r = toRepoPath(makeRepo());
+    const last = `${r}-wt-last`;
+    onTestFinished(() => [last, r].forEach(rmrf));
+    git(["worktree", "add", last, "-b", "last"], r);
+    git(["worktree", "remove", last], r);
+    const { client, reads } = failingReads(r, "worktree list", [invalidPath(at(r))]);
+
+    expect((await listWorktrees(client)).map((w) => [w.path, w.branch])).toEqual([[r, "main"]]);
+    expect(reads()).toBe(2);
+  });
+
+  it.each([
+    ["Invalid path, POSIX", invalidPath("/r/.git/worktrees/gone")],
+    ["Invalid path, Windows", invalidPath("C:/r/.git/worktrees/gone")],
+    ["commondir", commondirGone(".git/worktrees/gone")]
+  ])("reads again when it was not the last one: those still there (%s)", async (_, error) => {
+    const { client, reads } = failingReads(repo, "worktree list", [error]);
+
+    const paths = (await listWorktrees(client)).map((w) => w.path);
+
+    expect(new Set(paths)).toEqual(new Set([repo, featureWt, detachedWt]));
+    expect(reads()).toBe(2);
+  });
+
+  it.each([
+    ["aborted", new GitAbortedError("git worktree list")],
+    ["another invalid path", invalidPath("/r/.git/modules/sub")]
+  ])("does not read again on any other error (%s)", async (_, error) => {
+    const { client, reads } = failingReads(repo, "worktree list", [error]);
+
+    await expect(listWorktrees(client)).rejects.toBe(error);
+    expect(reads()).toBe(1);
+  });
+
+  it("does not read again in a folder that is no repository", async () => {
+    const { client, reads } = failingReads(notARepo, "worktree list", []);
+
+    await expect(listWorktrees(client)).rejects.toThrow("not a git repository");
+    expect(reads()).toBe(1);
+  });
+
+  it.each([
+    ["the same", invalidPath("/r/.git/worktrees")],
+    ["another", new Error("fatal: not a git repository")]
+  ])("fails with the second read's error, without a third (%s)", async (_, second) => {
+    const first = invalidPath("/r/.git/worktrees");
+    const { client, reads } = failingReads(repo, "worktree list", [first, second]);
+
+    await expect(listWorktrees(client)).rejects.toBe(second);
+    expect(reads()).toBe(2);
   });
 });
 

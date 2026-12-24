@@ -5,6 +5,8 @@ import type { AddressInfo, Socket } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { type SimpleGit, simpleGit } from "simple-git";
+
 import { shellCommandPath } from "@ging/core/backend/utils/shellPath";
 
 export {
@@ -38,6 +40,48 @@ export async function hangingGitServer() {
     openConnections: () => connections.size,
     close: () => new Promise<void>((resolve) => server.close(() => resolve()))
   };
+}
+
+/** What git says of a worktree removed while it reads the worktrees (#800):
+ *  `at` is the worktree's folder in the git dir, or `worktrees` itself when
+ *  it was the last linked one. */
+export const invalidPath = (at: string) =>
+  new Error(`fatal: Invalid path '${at}': No such file or directory\n`);
+
+/** The same, of a worktree whose folder in the git dir is only partly gone. */
+export const commondirGone = (at: string) =>
+  new Error(`fatal: failed to read ${at}/commondir: No such file or directory\n`);
+
+/** A client of `dir` whose reads of the worktree list, or of the branches,
+ *  fail with `errors`, one each, before the rest reach git; and how many of
+ *  them there were. */
+export function failingReads(
+  dir: string,
+  what: "worktree list" | "branch",
+  errors: readonly Error[]
+): { client: SimpleGit; reads: () => number } {
+  const client = simpleGit(dir);
+  let reads = 0;
+  const failing =
+    <A extends unknown[], R>(run: (...args: A) => R, counted: (...args: A) => boolean) =>
+    (...args: A): R | Promise<never> => {
+      if (!counted(...args)) return run(...args);
+      const error = errors[reads++];
+      return error === undefined ? run(...args) : Promise.reject(error);
+    };
+  if (what === "branch") {
+    client.branch = failing(client.branch.bind(client), () => true) as typeof client.branch;
+    client.branchLocal = failing(
+      client.branchLocal.bind(client),
+      () => true
+    ) as typeof client.branchLocal;
+  } else {
+    client.raw = failing(
+      client.raw.bind(client) as (args: string[]) => Promise<string>,
+      (args) => args[0] === "worktree" && args[1] === "list"
+    ) as typeof client.raw;
+  }
+  return { client, reads: () => reads };
 }
 
 export function git(args: string[], cwd: string) {
