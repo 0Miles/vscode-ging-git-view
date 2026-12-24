@@ -45,7 +45,12 @@ import * as path from "node:path";
 import type { SimpleGit } from "simple-git";
 
 import { listWorktrees } from "@ging/core/backend/queries/listWorktrees";
-import { gitDirOf, lockOf, withoutSubmodules } from "@ging/core/backend/queries/nestedRepos";
+import {
+  lockOf,
+  NotInTime,
+  type RealpathInTime,
+  withoutSubmodules
+} from "@ging/core/backend/queries/nestedRepos";
 import {
   type ChangedEntry,
   changesIn,
@@ -330,7 +335,7 @@ type InnerRepos = {
   /** Either, as it is by now: one may have been locked since. */
   keptNow: () => Promise<string | null>;
   /** The ones that go only once the user said so: its submodules are not among
-   *  them, asked about by themselves (#783). */
+   *  them, asked about by themselves (#783). None told when it is kept. */
   others: string[];
 };
 
@@ -631,42 +636,59 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
       const at = leftAt.length === 0 ? null : await placeOf(folder);
       if (at === null || !leftAt.some((one) => placeBy(at, one) === "same")) repos.push(folder);
     }
+    // Waited for as `placeOf` does: what is read in there is so only after it.
+    const realpath: RealpathInTime = async (folder) => {
+      const { spelled, late } = await placeOf(folder);
+      if (late) throw new NotInTime(folder);
+      return spelled[1] ?? null;
+    };
+    const saying = (key: string, folders: readonly string[]) =>
+      folders.length === 0
+        ? null
+        : l10n.t(key, worktree, folders.map(slashed).toSorted().join(", "));
     const client = deps.gitClientFor(repo);
-    const gitDir = await (await linkedGitDirs(client))(worktree);
-    const read = async () => {
+    const read = async (gitDir: string | null) => {
       const held: string[] = [];
       const unknown: string[] = [];
-      const late: string[] = [];
+      const late = new Set<string>();
       await Promise.all(
         repos.map(async (folder) => {
-          const named = await gitDirOf(folder);
-          if (named === null) return;
-          // It may be on a mount that answers nothing: not read until it does.
-          if ((await placeOf(named)).late) late.push(slashed(named));
-          else {
-            const lock = await lockOf(folder, worktree, gitDir);
-            if (lock === "locked") held.push(slashed(folder));
-            else if (lock === "unknown") unknown.push(slashed(folder));
+          try {
+            const lock = await lockOf(folder, worktree, gitDir, realpath);
+            if (lock === "locked") held.push(folder);
+            else if (lock === "unknown") unknown.push(folder);
+          } catch (e: unknown) {
+            if (!(e instanceof NotInTime)) throw e;
+            late.add(e.folder);
           }
         })
       );
-      const saying = (key: string, folders: readonly string[]) =>
-        folders.length === 0 ? null : l10n.t(key, worktree, folders.toSorted().join(", "));
       return {
         kept:
           saying("worktree.remove.holdsLocked", held) ??
-          saying("worktree.remove.placeUnknown", late),
+          saying("worktree.remove.placeUnknown", [...late]),
         unsure: saying("worktree.remove.lockUnknown", unknown)
       };
     };
-    return {
-      ...(await read()),
-      keptNow: async () => {
-        const now = await read();
-        return now.kept ?? now.unsure;
-      },
-      others: await withoutSubmodules(client, gitDir, worktree, repos)
-    };
+    try {
+      const gitDir = await (await linkedGitDirs(client, realpath))(worktree);
+      const { kept, unsure } = await read(gitDir);
+      return {
+        kept,
+        unsure,
+        keptNow: async () => {
+          const now = await read(gitDir);
+          return now.kept ?? now.unsure;
+        },
+        // Kept, none is asked about: git is not run where no disk answers.
+        others:
+          kept === null ? await withoutSubmodules(client, gitDir, worktree, repos, realpath) : []
+      };
+    } catch (e: unknown) {
+      if (!(e instanceof NotInTime)) throw e;
+      const kept = saying("worktree.remove.placeUnknown", [e.folder]);
+      return { kept, unsure: null, keptNow: async () => kept, others: [] };
+    }
   };
 
   /** `git worktree remove`; what it threw, or null. */
@@ -967,8 +989,8 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
      * of it, which was said where `request.prompts` asks — except a removal
      * that went through, which says nothing. With another worktree git lists
      * in its folder, or one that is locked or may be, or one whose place the
-     * disk does not say in time, it fails, nothing asked. While one runs, another does nothing
-     * but say so where it was asked.
+     * disk does not say in time, it fails, nothing asked. While one runs,
+     * another does nothing but say so where it was asked.
      */
     async remove(request: WorktreeRemovalRequest): Promise<WorktreeRemovalOutcome> {
       if (running) {

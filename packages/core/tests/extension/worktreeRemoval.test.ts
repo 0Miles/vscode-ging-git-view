@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { simpleGit, type SimpleGit } from "simple-git";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   createWorktreeRemoval,
@@ -2501,6 +2501,47 @@ const holdsRepos = (outer: string, ...inside: string[]) =>
 const holdsLocked = (outer: string, ...inside: string[]) =>
   `worktree.remove.holdsLocked|${outer}|${inside.join(", ")}`;
 
+/** `repoWithSubmodule`, the linked worktree then on a branch without the
+ *  submodule, whose folder is still there. */
+function leftSubmodule() {
+  const { main, linked } = repoWithSubmodule();
+  git(["checkout", "-q", "-b", "without"], linked);
+  // The index and the commit without it, as such a checkout leaves them.
+  git(["rm", "-q", "--cached", "sub"], linked);
+  git(["commit", "-qm", "without the submodule"], linked);
+  expect(fs.existsSync(path.join(linked, "sub", ".git"))).toBe(true);
+  return { main, linked };
+}
+
+/** The git dir the `.git` of `folder` names. */
+const namedIn = (folder: string): string =>
+  fs.readFileSync(path.join(folder, ".git"), "utf8").trim().slice("gitdir: ".length);
+
+/** No read at `folder` or in it is ever answered for the rest of the test, as
+ *  on a mount that is gone; settles once one is asked for. */
+function silence(folder: string): Promise<void> {
+  const ask = { heard: () => {} };
+  const asked = new Promise<void>((resolve) => {
+    ask.heard = resolve;
+  });
+  const silent = toRepoPath(folder);
+  for (const read of ["realpath", "stat", "lstat", "readFile", "readdir"] as const) {
+    const real = fs.promises[read] as (...args: unknown[]) => Promise<unknown>;
+    const spy = vi.spyOn(fs.promises, read) as unknown as {
+      mockImplementation(answer: (...args: unknown[]) => Promise<unknown>): void;
+      mockRestore(): void;
+    };
+    spy.mockImplementation((...args) => {
+      const at = String(args[0]).replace(/\\/g, "/");
+      if (at !== silent && !at.startsWith(`${silent}/`)) return real(...args);
+      ask.heard();
+      return new Promise(() => {});
+    });
+    onTestFinished(() => spy.mockRestore());
+  }
+  return asked;
+}
+
 /** Why a removal leaves `outer` alone when it cannot tell whether one inside
  *  is locked. */
 const lockUnknown = (outer: string, ...inside: string[]) =>
@@ -2771,16 +2812,6 @@ describe("a repository inside the one to remove that git does not list there (#7
   });
 
   describe("a submodule left in the folder by a checkout of a branch without it", () => {
-    /** `repoWithSubmodule`, the linked worktree then on such a branch. */
-    function leftSubmodule() {
-      const { main, linked } = repoWithSubmodule();
-      git(["checkout", "-q", "-b", "without"], linked);
-      // The index and the commit without it, as such a checkout leaves them.
-      git(["rm", "-q", "--cached", "sub"], linked);
-      git(["commit", "-qm", "without the submodule"], linked);
-      expect(fs.existsSync(path.join(linked, "sub", ".git"))).toBe(true);
-      return { main, linked };
-    }
     const told = { force: true, loseSubmodules: true };
 
     it("is asked about as a submodule only, and goes with a batch's row told so", async () => {
@@ -2919,23 +2950,8 @@ describe("a repository inside the one to remove that git does not list there (#7
      *  `asked` settles once it is asked for. */
     function silentGitDir() {
       const inside = otherWorktreeInside();
-      const gitDir = /^gitdir: (.+)$/m.exec(
-        fs.readFileSync(path.join(inside.inner, ".git"), "utf8")
-      )![1];
-      const ask = { heard: () => {} };
-      const asked = new Promise<void>((resolve) => {
-        ask.heard = resolve;
-      });
-      const h = harness(inside.main, {
-        realpath: (folder) => {
-          if (toRepoPath(folder) !== toRepoPath(path.resolve(gitDir))) {
-            return nodeWorktreeDisk.realpath(folder);
-          }
-          ask.heard();
-          return new Promise(() => {});
-        }
-      });
-      return { ...inside, gitDir, asked, h };
+      const gitDir = namedIn(inside.inner);
+      return { ...inside, gitDir, asked: silence(gitDir), h: harness(inside.main) };
     }
 
     it("keeps the outer one, as it may be locked, saying what does not answer", async () => {
@@ -2964,6 +2980,50 @@ describe("a repository inside the one to remove that git does not list there (#7
       // The wait for the disk alone is two seconds.
       expect(Date.now() - since).toBeLessThan(1_000);
       expect(h.removal.busy()).toBe(false);
+    });
+
+    it("keeps the outer one when it stops answering while the user is asked about the one inside", async () => {
+      const { main, linked, inner } = otherWorktreeInside();
+      const gitDir = namedIn(inner);
+      const h = harness(main, {}, (message) => {
+        if (message.startsWith("worktree.remove.reposPrompt")) void silence(gitDir);
+      });
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await settled(h.removal.remove(h.request(linked)))).toBe("failed");
+      expect(h.errors()).toEqual([[unplaced(linked, gitDir)]]);
+      expect(workIn(inner)).toBe(true);
+    });
+
+    it("keeps the outer one when it is the one of a worktree standing where a locked one inside is listed", async () => {
+      const { main, outer, inner, before } = insideBroken({ locked: true });
+      const other = makeRepo();
+      made.push(other);
+      git(["worktree", "add", before, "-b", "there"], other);
+      const gitDir = namedIn(before);
+      void silence(gitDir);
+      const why = unplaced(outer, gitDir);
+      const h = harness(main);
+      h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+      expect(await settled(h.removal.remove(h.request(outer)))).toBe("failed");
+      expect(h.errors()).toEqual([[why]]);
+      expect(await settled(run(h, [row(main, outer)]))).toEqual([{ kind: "skipped", reason: why }]);
+      expect(workIn(inner)).toBe(true);
+    });
+
+    it("takes a submodule left in the folder for another repository when its git dir says it is there", async () => {
+      const { main, linked } = leftSubmodule();
+      const sub = `${linked}/sub`;
+      const away = `${toRepoPath(place())}/away`;
+      git(["config", "core.worktree", away], sub);
+      void silence(away);
+
+      expect(
+        await settled(
+          run(harness(main), [row(main, linked, { force: true, loseSubmodules: true })])
+        )
+      ).toEqual([{ kind: "skipped", reason: holdsRepos(linked, sub) }]);
     });
   });
 
