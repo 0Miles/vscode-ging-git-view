@@ -2,7 +2,7 @@ import type { SimpleGit } from "simple-git";
 
 import type { BranchRedundancy, DateType, RedundancyCommit } from "@ging/shared/backend/types";
 
-import { detectDefaultBranch } from "./defaultBranch";
+import { branchRefname, detectDefaultBranch } from "./defaultBranch";
 
 const eolRegex = /\r\n|\r|\n/g;
 const fieldSeparator = "XX7Nal-YARtTpjCikii9nJxER19D6diSyk-AWkPb";
@@ -30,7 +30,8 @@ function toSeconds(raw: string | null | undefined): number {
 }
 
 /**
- * When `ref` last changed here, unix seconds; 0 when nothing can be read.
+ * When `branch` (a canonical ref) last changed here, unix seconds; 0 when
+ * nothing can be read.
  *
  * The reflog is preferred because it answers the question the date is on screen
  * for — how current this copy is — rather than how old the newest commit on it
@@ -51,7 +52,12 @@ function toSeconds(raw: string | null | undefined): number {
  * second implementation would let the two dialogs disagree about how current the
  * same ref is.
  */
-export async function basisDate(git: SimpleGit, ref: string, dateType: DateType): Promise<number> {
+export async function basisDate(
+  git: SimpleGit,
+  branch: string,
+  dateType: DateType
+): Promise<number> {
+  const ref = await branchRefname(git, branch);
   const reflog = await tryRaw(git, ["log", "-g", "-1", "--format=%gd", "--date=unix", ref]);
   // `%gd` reads `<ref>@{<unix>}`. Ref names may not contain `@{`, so anchoring
   // on the last one can't be fooled by the ref itself.
@@ -99,6 +105,19 @@ function parseCherryMarkLog(raw: string | null): RedundancyCommit[] {
   return commits;
 }
 
+/** The full refname of the branch the page names by its display ref (`x`,
+ *  `origin/x`): the local branch before the remote one, as git itself chooses,
+ *  but never a tag of that name, which git would put before both (#781). A
+ *  branch that is gone reads as a local one, for git to say so. */
+async function displayedRefname(git: SimpleGit, branch: string): Promise<string> {
+  const local = "refs/heads/" + branch;
+  const remote = "refs/remotes/" + branch;
+  const raw = await tryRaw(git, ["for-each-ref", "--format=%(refname)", local, remote]);
+  // A pattern also lists what is under it as a folder, so match whole names.
+  const found = (raw ?? "").split(eolRegex);
+  return !found.includes(local) && found.includes(remote) ? remote : local;
+}
+
 /**
  * Whether `branch` still has anything to contribute to the repo's default
  * branch.
@@ -119,21 +138,23 @@ export async function checkBranchRedundancy(
   git: SimpleGit,
   input: { branch: string; useMailmap: boolean; dateType: DateType }
 ): Promise<BranchRedundancy> {
-  const defaultBranch = await detectDefaultBranch(git);
-  if (defaultBranch === null) return { kind: "unknown", reason: "noDefaultBranch" };
+  const detected = await detectDefaultBranch(git);
+  if (detected === null) return { kind: "unknown", reason: "noDefaultBranch" };
+  const { branch: defaultBranch, refname: basis } = detected;
 
   // Read the target tree before anything can fail for a different reason: a
   // default branch whose own tree won't resolve is no usable default branch,
   // and reporting that as "your git is too old" would be a lie.
-  const target = await tryRaw(git, ["rev-parse", defaultBranch + "^{tree}"]);
+  const target = await tryRaw(git, ["rev-parse", basis + "^{tree}"]);
   if (target === null) return { kind: "unknown", reason: "noDefaultBranch" };
 
+  const branch = await displayedRefname(git, input.branch);
   // Asked before merge-tree so unrelated histories get their own answer rather
   // than merge-tree's "refusing to merge unrelated histories" failure, which is
   // indistinguishable here from git being too old. On unrelated histories
   // `merge-base` exits non-zero with an empty stderr, which simple-git does not
   // treat as an error — hence the emptiness check rather than a null check.
-  const base = await tryRaw(git, ["merge-base", defaultBranch, input.branch]);
+  const base = await tryRaw(git, ["merge-base", basis, branch]);
   if (base === null || base.trim() === "") return { kind: "unknown", reason: "noMergeBase" };
 
   // Every answer is only as current as this ref. Nothing here fetches, so a
@@ -143,7 +164,7 @@ export async function checkBranchRedundancy(
 
   // The only step that needs git 2.38, so the only one whose failure may be
   // reported as such.
-  const merged = await tryRaw(git, ["merge-tree", "--write-tree", defaultBranch, input.branch]);
+  const merged = await tryRaw(git, ["merge-tree", "--write-tree", basis, branch]);
   if (merged === null) return { kind: "unknown", reason: "unsupported" };
 
   if (merged.split(eolRegex)[0].trim() === target.trim()) {
@@ -175,7 +196,7 @@ export async function checkBranchRedundancy(
         input.dateType === "Author Date" ? "%at" : "%ct",
         "%s"
       ].join(fieldSeparator),
-    defaultBranch + "..." + input.branch
+    basis + "..." + branch
   ]);
   const commits = parseCherryMarkLog(log);
   return {

@@ -162,11 +162,11 @@ export async function loadBranches(
   const [, defaultBranch] = await Promise.all([readDates(), readDefaultBranch(), readWorktrees()]);
 
   if (defaultBranch !== null) {
-    result.defaultBranch = defaultBranch;
+    result.defaultBranch = defaultBranch.branch;
     try {
       const raw = await git.raw([
         "for-each-ref",
-        "--merged=" + defaultBranch,
+        "--merged=" + defaultBranch.refname,
         "--format=%(refname)",
         ...refNamespaces(showRemoteBranches)
       ]);

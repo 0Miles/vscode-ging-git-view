@@ -104,6 +104,18 @@ describe("resolveDefaultBranch", () => {
     expect(await resolveDefaultBranch(simpleGit(localOnly), await allRefs(localOnly))).toBe("main");
   });
 
+  it("ignores a remote HEAD that points at a local branch", async () => {
+    // Nothing git runs by itself writes such a HEAD, but a person or a tool can.
+    git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main"], clone);
+    try {
+      expect(await resolveDefaultBranch(simpleGit(clone), await allRefs(clone))).toBe(
+        "remotes/origin/main"
+      );
+    } finally {
+      git(["remote", "set-head", "origin", "main"], clone);
+    }
+  });
+
   it("returns null when nothing in the chain matches", async () => {
     expect(await resolveDefaultBranch(simpleGit(noDefault), await allRefs(noDefault))).toBeNull();
   });
@@ -141,6 +153,19 @@ describe("loadBranches with includeMerged", () => {
     expect(shown.defaultBranch).toBe("remotes/origin/main");
     expect(hidden.defaultBranch).toBe("remotes/origin/main");
     expect(hidden.mergedBranches).toContain("done");
+  });
+
+  it("measures against a local default branch named like a remote one", async () => {
+    const repo = makeRepo();
+    try {
+      git(["branch", "done"], repo);
+      git(["branch", "-m", "main", "remotes/foo/main"], repo);
+      const result = await load(repo, true);
+      expect(result.defaultBranch).toBe("remotes/foo/main");
+      expect(result.mergedBranches).toContain("done");
+    } finally {
+      rmrf(repo);
+    }
   });
 
   it("returns an empty merged set when no default branch can be resolved", async () => {

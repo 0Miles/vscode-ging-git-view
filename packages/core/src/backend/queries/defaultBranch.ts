@@ -1,8 +1,10 @@
 import type { SimpleGit } from "simple-git";
 
 import {
+  branchKeyFromRefname,
   parseRefnames,
   PRIMARY_BRANCHES,
+  refnameFromBranchKey,
   REMOTE_PREFIX,
   splitRemoteRef
 } from "@ging/shared/backend/utils/branchRef";
@@ -18,12 +20,41 @@ function remotesIn(refs: readonly string[]): string[] {
   return seen.includes("origin") ? ["origin", ...seen.filter((r) => r !== "origin")] : seen;
 }
 
+/** The refnames in `git for-each-ref --format=%(refname)` output. */
+function refnameSet(raw: string): Set<string> {
+  return new Set(raw.split("\n").map((line) => line.trim()));
+}
+
+/** The full refname of the branch `ref` names, for a caller with no ref list
+ *  at hand; see {@link refnameFromBranchKey}. Only a `remotes/…` name has to
+ *  be looked up. One that cannot be reads as a local branch. */
+export async function branchRefname(git: SimpleGit, ref: string): Promise<string> {
+  let raw = "";
+  if (ref.startsWith(REMOTE_PREFIX)) {
+    try {
+      raw = await git.raw(["for-each-ref", "--format=%(refname)", "refs/" + ref]);
+    } catch {
+      /* as above */
+    }
+  }
+  return refnameFromBranchKey(ref, refnameSet(raw));
+}
+
+export type DefaultBranch = {
+  /** As {@link resolveDefaultBranch} gives it. */
+  branch: string;
+  /** Its full refname: what to hand git (#781). */
+  refname: string;
+  /** Every branch's full refname, from the same read. */
+  refnames: ReadonlySet<string>;
+};
+
 /** {@link resolveDefaultBranch} against the repo's own ref list — the entry
  *  point for callers that don't already hold one. Deliberately scans both
  *  namespaces regardless of what the view is showing (see the note on
  *  `allRefs` below), and reports null on a failed read, which disables every
  *  default-branch-derived feature. */
-export async function detectDefaultBranch(git: SimpleGit): Promise<string | null> {
+export async function detectDefaultBranch(git: SimpleGit): Promise<DefaultBranch | null> {
   try {
     const raw = await git.raw([
       "for-each-ref",
@@ -31,7 +62,10 @@ export async function detectDefaultBranch(git: SimpleGit): Promise<string | null
       "refs/heads",
       "refs/remotes"
     ]);
-    return await resolveDefaultBranch(git, parseRefnames(raw));
+    const branch = await resolveDefaultBranch(git, parseRefnames(raw));
+    if (branch === null) return null;
+    const refnames = refnameSet(raw);
+    return { branch, refname: refnameFromBranchKey(branch, refnames), refnames };
   } catch {
     return null;
   }
@@ -65,17 +99,19 @@ export async function resolveDefaultBranch(
   const heads = await Promise.all(
     remotes.map(async (remote) => {
       try {
-        const raw = await git.raw(["symbolic-ref", "--short", "refs/remotes/" + remote + "/HEAD"]);
-        return raw.split("\n")[0].trim();
+        // Not `--short`: how far git shortens depends on what else has the
+        // name, so a tag `origin/main` turns it into `remotes/origin/main`.
+        const raw = await git.raw(["symbolic-ref", "refs/remotes/" + remote + "/HEAD"]);
+        const target = raw.split("\n")[0].trim();
+        // One set by hand to a local branch says nothing about the remote's.
+        return target.startsWith("refs/remotes/") ? branchKeyFromRefname(target) : null;
       } catch {
-        return ""; // this remote has no HEAD configured
+        return null; // this remote has no HEAD configured
       }
     })
   );
-  for (const target of heads) {
-    if (target === "") continue;
-    const ref = REMOTE_PREFIX + target;
-    if (available.has(ref)) return ref;
+  for (const ref of heads) {
+    if (ref !== null && available.has(ref)) return ref;
   }
 
   for (const remote of remotes) {
