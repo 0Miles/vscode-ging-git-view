@@ -25,19 +25,31 @@ export class NotInTime extends Error {
  *  before it reads in it. */
 export type RealpathInTime = (folder: string) => Promise<string | null>;
 
-async function readTrimmed(file: string): Promise<string | null> {
+/** `read`, or null when nothing is there. Any other failure — a file or folder
+ *  that may not be read — is thrown: what it holds is not known. */
+async function unlessGone<T>(read: Promise<T>): Promise<T | null> {
   try {
-    return (await fs.promises.readFile(file, "utf8")).trim();
-  } catch {
-    return null;
+    return await read;
+  } catch (e: unknown) {
+    const { code } = e as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw e;
   }
 }
 
-const exists = (file: string): Promise<boolean> =>
-  fs.promises.lstat(file).then(
-    () => true,
-    () => false
-  );
+const readTrimmed = async (file: string): Promise<string | null> =>
+  (await unlessGone(fs.promises.readFile(file, "utf8")))?.trim() ?? null;
+
+const exists = async (file: string): Promise<boolean> =>
+  (await unlessGone(fs.promises.lstat(file))) !== null;
+
+/** What `asked` comes to, or `otherwise` when it cannot be read; a disk that
+ *  does not answer in time is still thrown. */
+const orUnread = <T, U>(asked: Promise<T>, otherwise: U): Promise<T | U> =>
+  asked.catch((e: unknown) => {
+    if (e instanceof NotInTime) throw e;
+    return otherwise;
+  });
 
 /** Whether `a` and `b` are one folder, however each is spelled. */
 async function sameFolder(a: string, b: string, realpath: RealpathInTime): Promise<boolean> {
@@ -47,72 +59,123 @@ async function sameFolder(a: string, b: string, realpath: RealpathInTime): Promi
 }
 
 /** The git dir of the repository at `folder`: its `.git`, or the one that
- *  names, which may not be there, and whether it does by a relative path; null
- *  when it names none. */
+ *  names, which may not be there, with the path as it has it; null when it
+ *  names none. Rejects when its `.git` cannot be read. */
 async function namedGitDir(
   folder: string,
   realpath: RealpathInTime
-): Promise<{ gitDir: string; relative: boolean } | null> {
+): Promise<{ gitDir: string; named: string } | null> {
   const dotGit = path.join(folder, ".git");
   // Asked of it, not of its folder: it may be a link to another disk.
-  if ((await realpath(dotGit)) === null) return null;
-  const stat = await fs.promises.stat(dotGit).catch(() => null);
-  if (stat?.isDirectory() === true) return { gitDir: dotGit, relative: false };
+  await realpath(dotGit);
+  const stat = await unlessGone(fs.promises.stat(dotGit));
+  if (stat?.isDirectory() === true) return { gitDir: dotGit, named: dotGit };
   if (stat?.isFile() !== true) return null;
   const named = /^gitdir: ([^]+)$/.exec((await readTrimmed(dotGit)) ?? "")?.[1];
-  if (named === undefined) return null;
-  return { gitDir: path.resolve(folder, named), relative: !path.isAbsolute(named) };
+  return named === undefined ? null : { gitDir: path.resolve(folder, named), named };
+}
+
+/** The folder a linked worktree's git dir says it is of; null when it says
+ *  none, or is not there. */
+async function listedAt(gitDir: string): Promise<string | null> {
+  const dotGit = await readTrimmed(path.join(gitDir, "gitdir"));
+  // Relative to the git dir, under `worktree.useRelativePaths`.
+  return dotGit ? path.dirname(path.resolve(gitDir, dotGit)) : null;
+}
+
+/** Whether the repository at `folder` has the git dir `gitDir`. */
+async function hasGitDir(
+  folder: string,
+  gitDir: string,
+  realpath: RealpathInTime
+): Promise<boolean> {
+  const named = await namedGitDir(folder, realpath);
+  return named !== null && (await sameFolder(named.gitDir, gitDir, realpath));
 }
 
 /** Whether a repository is a locked worktree; "unknown" when it is a worktree
- *  whose repository cannot be asked. */
+ *  whose repository cannot be asked, or may not be the one asked. */
 export type WorktreeLock = "locked" | "open" | "unknown";
 
 /**
  * Whether the repository at `folder`, in the linked worktree `root` whose git
- * dir is `rootGitDir`, is a locked worktree.
+ * dir is `rootGitDir`, is a locked worktree. "open" is said only of one known
+ * to be: `folder` may name the git dir of another worktree, or one that is not
+ * there. A relative path leads elsewhere once `root` is moved, to another
+ * repository maybe, and a repository may stand where another was.
  *
- * Its git dir says, when it is where `folder` names it. It may not be: a
- * relative path breaks as `root` is moved. The worktree `root`'s repository
- * has by the same name is then taken for it when it is not where that one has
- * it: locked, or listed at the same place in a folder that `root` was. Else it
- * is known not to be locked only when its repository is there without it, as
- * git prunes no locked worktree — by a relative path, which may lead to
- * another repository now, only when that is `root`'s own.
+ * - The git dir named is its own when it lists `folder`; when it lists a place
+ *   that worktree is not at any more, only if named by an absolute path.
+ * - Else the worktree of `root`'s repository by the same name may be it, when
+ *   not where that one lists it: locked, it is taken for it; not locked, only
+ *   if `folder` is as deep in that place as in `root` and its relative path
+ *   leads from there to that worktree's git dir.
+ * - Named by an absolute path in `root`'s repository, which has none by that
+ *   name, it was pruned, as git does to no locked one.
  *
  * Rejects with `NotInTime` when a disk it has to ask does not answer.
  */
-export async function lockOf(
+export const lockOf = (
+  folder: string,
+  root: string,
+  rootGitDir: string | null,
+  realpath: RealpathInTime
+): Promise<WorktreeLock> =>
+  orUnread(readLock(folder, root, rootGitDir, realpath), "unknown" as const);
+
+async function readLock(
   folder: string,
   root: string,
   rootGitDir: string | null,
   realpath: RealpathInTime
 ): Promise<WorktreeLock> {
-  const named = await namedGitDir(folder, realpath);
-  if (named === null) return "open";
-  const { gitDir, relative } = named;
-  if ((await realpath(gitDir)) !== null) {
-    return (await exists(path.join(gitDir, "locked"))) ? "locked" : "open";
+  const dotGit = await namedGitDir(folder, realpath);
+  if (dotGit === null) return "open";
+  const { gitDir, named } = dotGit;
+  const relative = !path.isAbsolute(named);
+  // Before it is read in: it may be on a disk that does not answer.
+  await realpath(gitDir);
+  if (await exists(path.join(gitDir, "locked"))) return "locked";
+  // No linked worktree's, but a repository's own: nothing locks it.
+  const worktrees = path.dirname(gitDir);
+  if (
+    path.basename(worktrees) !== "worktrees" ||
+    gitDir === path.join(folder, ".git") ||
+    (await exists(path.join(gitDir, "objects")))
+  ) {
+    return "open";
   }
-  // No linked worktree's: nothing locks it.
-  if (path.basename(path.dirname(gitDir)) !== "worktrees") return "open";
-  if (rootGitDir !== null) {
-    const own = path.join(path.dirname(rootGitDir), path.basename(gitDir));
-    const dotGit = await readTrimmed(path.join(own, "gitdir"));
-    const listed = dotGit === null ? null : path.dirname(path.resolve(own, dotGit));
-    // Something else may be where it is listed: a clone put there since.
-    const there = listed === null ? null : await namedGitDir(listed, realpath);
-    if (listed !== null && !(there !== null && (await sameFolder(there.gitDir, own, realpath)))) {
-      if (await exists(path.join(own, "locked"))) return "locked";
-      if (listed.endsWith(path.sep + path.relative(root, folder))) return "open";
+  const listed = await listedAt(gitDir);
+  if (listed !== null) {
+    if (await sameFolder(listed, folder, realpath)) return "open";
+    if (!relative && !(await hasGitDir(listed, gitDir, realpath))) return "open";
+  }
+  if (rootGitDir === null) return "unknown";
+  const own = path.join(path.dirname(rootGitDir), path.basename(gitDir));
+  const ownAt = await listedAt(own);
+  // Something else may be where it is listed: a clone put there since.
+  if (ownAt !== null && !(await hasGitDir(ownAt, own, realpath))) {
+    if (await exists(path.join(own, "locked"))) return "locked";
+    const samePlace = ownAt.endsWith(path.sep + path.relative(root, folder));
+    if (relative && samePlace && (await sameFolder(path.resolve(ownAt, named), own, realpath))) {
+      return "open";
     }
   }
-  const common = path.dirname(path.dirname(gitDir));
-  const asked = relative
-    ? rootGitDir !== null &&
-      (await sameFolder(common, path.dirname(path.dirname(rootGitDir)), realpath))
-    : (await realpath(common)) !== null && (await exists(path.join(common, "HEAD")));
-  return asked ? "open" : "unknown";
+  const pruned =
+    !relative &&
+    !(await exists(gitDir)) &&
+    (await sameFolder(worktrees, path.dirname(rootGitDir), realpath));
+  return pruned ? "open" : "unknown";
+}
+
+/** Whether a commit of the repository whose git dir is `gitDir` has a submodule
+ *  at `at`, or had one: in the ones its refs, its `HEAD` and their logs lead to. */
+async function hadSubmoduleAt(git: SimpleGit, gitDir: string, at: string): Promise<boolean> {
+  const log = await git.raw([
+    ...["-c", "log.showRoot=true", `--git-dir=${gitDir}`, "log", "--all", "--reflog", "--format="],
+    ...["--raw", "--no-renames", "--diff-filter=ADT", "--", `:(top,literal)${at}`]
+  ]);
+  return /^:(?:160000 |\d+ 160000 )/m.test(log);
 }
 
 /**
@@ -120,24 +183,28 @@ export async function lockOf(
  * dir is `gitDir`, by where its own is: what tells one that a checkout of a
  * branch without it left in the folder, no longer in the index. A worktree
  * added to a submodule keeps its git dir in there too, and a copy of a
- * submodule's folder names the same one: neither is it.
+ * submodule's folder names the same one: neither is it. One left where another
+ * branch has it, checked out elsewhere since, is not where that git dir says
+ * either: a commit has it at `at`, its place in the working tree.
  */
 async function hasGitDirIn(
   git: SimpleGit,
   gitDir: string,
-  repo: string,
+  { repo, at }: { repo: string; at: string },
   realpath: RealpathInTime
 ): Promise<boolean> {
-  const named = await namedGitDir(repo, realpath);
+  const named = await orUnread(namedGitDir(repo, realpath), null);
   const [own, modules] = await Promise.all([
     named === null ? null : realpath(named.gitDir),
     realpath(path.join(gitDir, "modules"))
   ]);
   if (own === null || modules === null || !own.startsWith(`${modules}/`)) return false;
-  if (await exists(path.join(own, "commondir"))) return false;
   try {
-    const at = (await git.raw([`--git-dir=${own}`, "config", "core.worktree"])).trim();
-    return at !== "" && (await sameFolder(path.resolve(own, at), repo, realpath));
+    if (await exists(path.join(own, "commondir"))) return false;
+    const tree = (await git.raw([`--git-dir=${own}`, "config", "core.worktree"])).trim();
+    if (tree === "") return false;
+    if (await sameFolder(path.resolve(own, tree), repo, realpath)) return true;
+    return await hadSubmoduleAt(git, gitDir, at);
   } catch {
     // Not set, or a folder that does not answer in time: not this one, which did.
     return false;
@@ -185,7 +252,7 @@ export async function withoutSubmodules(
   );
   const left = await Promise.all(
     named.map(
-      async (one) => (await hasGitDirIn(git, gitDir, one.repo, realpath)) && !indexed.includes(one)
+      async (one) => !indexed.includes(one) && (await hasGitDirIn(git, gitDir, one, realpath))
     )
   );
   const submodules = [...indexed, ...named.filter((_, i) => left[i])];
@@ -195,7 +262,7 @@ export async function withoutSubmodules(
     submodules.map(async ({ repo: sub }) =>
       withoutSubmodules(
         git,
-        (await namedGitDir(sub, realpath))?.gitDir ?? null,
+        (await orUnread(namedGitDir(sub, realpath), null))?.gitDir ?? null,
         sub,
         repos.filter((repo) => repo !== sub && inOne(repo)?.repo === sub),
         realpath

@@ -27,6 +27,7 @@ import {
   makeMergeAutostash,
   makeRepo,
   makeTempDir,
+  out,
   type PromptReply,
   rebaseWithTodo,
   rmrf,
@@ -2542,6 +2543,24 @@ function silence(folder: string): Promise<void> {
   return asked;
 }
 
+/** Every read `denied` tells of fails for the rest of the test, as for a file
+ *  whose permissions do not let it: ones that hold on Windows too, unlike
+ *  those `chmod` takes away. */
+function deny(denied: (read: string, at: string) => boolean): void {
+  for (const read of ["realpath", "stat", "lstat", "readFile", "readdir"] as const) {
+    const real = fs.promises[read] as (...args: unknown[]) => Promise<unknown>;
+    const spy = vi.spyOn(fs.promises, read) as unknown as {
+      mockImplementation(answer: (...args: unknown[]) => Promise<unknown>): void;
+      mockRestore(): void;
+    };
+    spy.mockImplementation(async (...args) => {
+      if (!denied(read, toRepoPath(String(args[0])))) return real(...args);
+      throw Object.assign(new Error(`EACCES: permission denied, ${read}`), { code: "EACCES" });
+    });
+    onTestFinished(() => spy.mockRestore());
+  }
+}
+
 /** Why a removal leaves `outer` alone when it cannot tell whether one inside
  *  is locked. */
 const lockUnknown = (outer: string, ...inside: string[]) =>
@@ -2560,6 +2579,38 @@ function nameGitDir(folder: string, gitDir: string): void {
  *  has git write it. */
 function nameRelatively(inner: string): void {
   nameGitDir(inner, toRepoPath(path.relative(inner, namedIn(inner))));
+}
+
+/** Two repositories each in a folder of its own, `a/main` and `b/main`: a
+ *  relative path from beside the one leads to the other from beside that. The
+ *  worktree `inner` of the first is locked, in `a/outer`, a worktree of
+ *  `ofOuter`'s that is then moved to `b/moved`. */
+function movedBesideAnother(
+  ofOuter: "a" | "b" | "third",
+  /** Done in `b/main` before the move. */
+  prepare: (b: string, beside: string) => void
+) {
+  const at = toRepoPath(place());
+  const repo = (name: string) => {
+    const main = `${at}/${name}/main`;
+    fs.mkdirSync(path.dirname(main));
+    fs.renameSync(makeRepo(), main);
+    return main;
+  };
+  const repos = { a: repo("a"), b: repo("b"), third: repo("third") };
+  const main = repos[ofOuter];
+  ignore(main, "ign/");
+  const before = `${at}/a/outer`;
+  git(["worktree", "add", before, "-b", "outer"], main);
+  const inside = `${before}/ign/inner`;
+  git(["worktree", "add", inside, "-b", "inner"], repos.a);
+  fs.writeFileSync(path.join(inside, "work.txt"), "work");
+  git(["worktree", "lock", inside], repos.a);
+  nameRelatively(inside);
+  prepare(repos.b, `${at}/b`);
+  const outer = `${at}/b/moved`;
+  git(["worktree", "move", before, outer], main);
+  return { main, outer, inner: `${outer}/ign/inner` };
 }
 
 /** `outer`, a worktree of `main`'s, moved to a folder deeper: no relative path
@@ -2720,6 +2771,13 @@ describe("a repository inside the one to remove that git does not list there (#7
       }
     },
     {
+      name: "whose relative path leads to another repository's of the same name since the move",
+      make: () =>
+        movedBesideAnother("a", (b, beside) =>
+          git(["worktree", "add", `${beside}/inner`, "-b", "inner"], b)
+        )
+    },
+    {
       name: "of another repository",
       make: () => {
         const { main, linked, inner } = otherWorktreeInside({ locked: true });
@@ -2775,6 +2833,82 @@ describe("a repository inside the one to remove that git does not list there (#7
           nameRelatively(inner);
           const outer = moveDeeper(main, linked);
           return { main, outer, inner: `${outer}/ign/other` };
+        }
+      },
+      {
+        name: "by a relative path the move broke, one of this repository's by the same name listed at the same place in a folder not there",
+        make: () => {
+          const { main, linked, inner } = otherWorktreeInside({ locked: true });
+          const gone = toRepoPath(path.join(place(), "gone"));
+          git(["worktree", "add", `${gone}/ign/other`, "-b", "other"], main);
+          rmrf(gone);
+          nameRelatively(inner);
+          const outer = moveDeeper(main, linked);
+          return { main, outer, inner: `${outer}/ign/other` };
+        }
+      },
+      {
+        name: "of another repository, a clone since where that one was",
+        make: () => {
+          const { main, linked, inner, other } = otherWorktreeInside({ locked: true });
+          fs.renameSync(other, path.join(place(), "away"));
+          git(["clone", "-q", main, other], main);
+          return { main, outer: linked, inner };
+        }
+      },
+      {
+        name: "of another repository, an empty `.git` since where that one's was",
+        make: () => {
+          const { main, linked, other } = otherWorktreeInside({ locked: true });
+          const outer = moveDeeper(main, linked);
+          rmrf(path.join(other, ".git"));
+          fs.mkdirSync(path.join(other, ".git"));
+          return { main, outer, inner: `${outer}/ign/other` };
+        }
+      },
+      {
+        name: "by a relative path that leads to one of a third repository since the move",
+        make: () =>
+          movedBesideAnother("third", (b, beside) =>
+            git(["worktree", "add", `${beside}/inner`, "-b", "inner"], b)
+          )
+      },
+      {
+        name: "by a relative path that leads to one of a third repository, not where it is listed, since the move",
+        make: () =>
+          movedBesideAnother("third", (b, beside) => {
+            git(["worktree", "add", `${beside}/outer/ign/inner`, "-b", "inner"], b);
+            rmrf(`${beside}/outer`);
+          })
+      },
+      {
+        name: "by a relative path that leads into the outer one's repository since the move",
+        make: () => movedBesideAnother("b", () => {})
+      },
+      {
+        name: "locked, its `.git` not to be read",
+        make: () => {
+          const { main, outer, inner } = insideMoved({ locked: true });
+          deny((read, at) => read === "readFile" && at === `${inner}/.git`);
+          return { main, outer, inner };
+        }
+      },
+      {
+        name: "locked, its git dir not to be read in",
+        make: () => {
+          const { main, outer, inner } = insideMoved({ locked: true });
+          const gitDir = namedIn(inner);
+          deny((_, at) => at.startsWith(`${gitDir}/`));
+          return { main, outer, inner };
+        }
+      },
+      {
+        name: "locked, of another repository, whose git dirs of worktrees are not to be read",
+        make: () => {
+          const { main, linked, inner } = otherWorktreeInside({ locked: true });
+          const gitDirs = path.posix.dirname(namedIn(inner));
+          deny((_, at) => at.startsWith(`${gitDirs}/`));
+          return { main, outer: linked, inner };
         }
       }
     ])("keeps the outer one, as it may be locked, naming its folder: $name", async ({ make }) => {
@@ -2845,6 +2979,59 @@ describe("a repository inside the one to remove that git does not list there (#7
         { kind: "skipped", reason: holdsRepos(linked, copy, tree) }
       ]);
     });
+
+    it("does not stand for a worktree of that submodule whose own config names its folder", async () => {
+      const { main, linked } = leftSubmodule();
+      const sub = path.join(linked, "sub");
+      const tree = `${linked}/tree`;
+      // The submodule's own moved out of the config they share, as git asks for.
+      const its = out(sub, "config", "core.worktree");
+      git(["config", "extensions.worktreeConfig", "true"], sub);
+      git(["config", "--worktree", "core.worktree", its], sub);
+      git(["config", "--unset", "core.worktree"], sub);
+      git(["worktree", "add", tree, "-b", "tree"], sub);
+      git(["config", "--worktree", "core.worktree", tree], tree);
+
+      expect(await run(harness(main), [row(main, linked, told)])).toEqual([
+        { kind: "skipped", reason: holdsRepos(linked, tree) }
+      ]);
+      expect(fs.existsSync(tree)).toBe(true);
+    });
+
+    it("is taken for one where another branch has it by another path, checked out there since", async () => {
+      const { main, linked } = repoWithSubmodule();
+      git(["checkout", "-q", "-b", "elsewhere"], main);
+      git(["mv", "sub", "there"], main);
+      git(["commit", "-qm", "move the submodule"], main);
+      // A checkout leaves the folder of a submodule it does not have.
+      git(["checkout", "-q", "--detach", "elsewhere"], linked);
+      initSubmodules(linked);
+      for (const at of ["sub", "there"]) {
+        expect(fs.existsSync(path.join(linked, at, ".git"))).toBe(true);
+      }
+      const h = harness(main);
+      h.answer("worktree.remove.action");
+
+      expect(await h.removal.remove(h.request(linked))).toBe("cancelled");
+      expect(h.questions().map(({ message }) => message)).toEqual([
+        `worktree.remove.confirm|${linked}`,
+        `worktree.remove.submodulesPrompt|${linked}`
+      ]);
+
+      expect(await run(h, [row(main, linked, told)])).toEqual([{ kind: "removed" }]);
+    });
+
+    it("goes once told to, though its git dir is gone", async () => {
+      const { main, linked } = leftSubmodule();
+      rmrf(path.join(main, ".git", "worktrees", "linked", "modules"));
+      const h = harness(main);
+      const yes = "worktree.remove.forceAction";
+      h.answer("worktree.remove.action", yes, yes, yes);
+
+      expect(await h.removal.remove(h.request(linked))).toBe("removed");
+      expect(h.errors()).toEqual([]);
+      expect(fs.existsSync(linked)).toBe(false);
+    });
   });
 
   it("removes it in a batch when the row inside left its own submodule's `.git` too, but not with a clone put there since", async () => {
@@ -2900,6 +3087,22 @@ describe("a repository inside the one to remove that git does not list there (#7
     expect(workIn(inner)).toBe(true);
     expect(h.errors()).toEqual([[holdsLocked(linked, inner)]]);
     expect(h.events).toEqual(["release", "reopen"]);
+  });
+
+  it("keeps the outer one when the one inside is locked and its repository gone while the user is asked about it", async () => {
+    const { main, linked, inner, other } = otherWorktreeInside();
+    const h = harness(main, {}, (message) => {
+      if (message.startsWith("worktree.remove.reposPrompt")) {
+        git(["worktree", "lock", inner], other);
+        fs.renameSync(other, path.join(place(), "away"));
+      }
+    });
+    h.answer("worktree.remove.action", "worktree.remove.forceAction");
+
+    expect(await h.removal.remove(h.request(linked))).toBe("failed");
+
+    expect(workIn(inner)).toBe(true);
+    expect(h.errors()).toEqual([[lockUnknown(linked, inner)]]);
   });
 
   it("asks of changes not committed by itself: told of the clone is not told to lose those", async () => {
@@ -3053,6 +3256,20 @@ describe("a repository inside the one to remove that git does not list there (#7
     const { main, linked } = repoWithSubmodule();
     if (!fs.existsSync(path.join(linked, "SUB"))) ctx.skip();
     fs.renameSync(path.join(linked, "sub"), path.join(linked, "Sub"));
+
+    expect(
+      await run(harness(main), [row(main, linked, { force: true, loseSubmodules: true })])
+    ).toEqual([{ kind: "removed" }]);
+  });
+
+  it("nor of one that keeps its `.git` in its folder, known by the index alone", async (ctx) => {
+    const { main, linked } = repoWithSubmodule(false);
+    const sub = path.join(linked, "sub");
+    rmrf(sub);
+    git(["clone", "-q", path.join(main, "sub"), sub], main);
+    if (!fs.existsSync(path.join(linked, "SUB"))) ctx.skip();
+    fs.renameSync(sub, path.join(linked, "Sub"));
+    expect(fs.statSync(path.join(linked, "Sub", ".git")).isDirectory()).toBe(true);
 
     expect(
       await run(harness(main), [row(main, linked, { force: true, loseSubmodules: true })])
