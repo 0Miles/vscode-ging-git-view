@@ -2886,6 +2886,14 @@ describe("a repository inside the one to remove that git does not list there (#7
         make: () => movedBesideAnother("b", () => {})
       },
       {
+        name: "by a relative path that leads since the move to one of the outer one's repository, listed at another place in a folder not there",
+        make: () =>
+          movedBesideAnother("b", (b, beside) => {
+            git(["worktree", "add", `${beside}/gone/other/inner`, "-b", "inner"], b);
+            rmrf(`${beside}/gone`);
+          })
+      },
+      {
         name: "locked, its `.git` not to be read",
         make: () => {
           const { main, outer, inner } = insideMoved({ locked: true });
