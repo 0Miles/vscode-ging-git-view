@@ -3284,6 +3284,32 @@ describe("a repository inside the one to remove that git does not list there (#7
     ).toEqual([{ kind: "removed" }]);
   });
 
+  it.each([true, false])(
+    "skips a batch's row, not let go of, for a worktree that may be locked where git has a submodule (told to lose submodules: %s)",
+    async (loseSubmodules) => {
+      const { main, linked } = repoWithSubmodule(false);
+      const other = makeRepo();
+      made.push(other);
+      const inner = `${linked}/sub`;
+      git(["worktree", "add", inner, "-b", "inner"], other);
+      fs.writeFileSync(path.join(inner, "work.txt"), "work");
+      git(["worktree", "lock", inner], other);
+      fs.renameSync(other, path.join(place(), "away"));
+      const h = harness(main);
+      const release = vi.fn(async () => null);
+      const reopen = vi.fn();
+
+      expect(
+        await run(h, [row(main, linked, { force: true, loseSubmodules, release, reopen })])
+      ).toEqual([{ kind: "skipped", reason: lockUnknown(linked, inner) }]);
+
+      expect(release).not.toHaveBeenCalled();
+      expect(reopen).not.toHaveBeenCalled();
+      expect(h.events).toEqual([]);
+      expect(workIn(inner)).toBe(true);
+    }
+  );
+
   it("does not take one whose git dir is gone for a locked one of the same name that is where git lists it", async () => {
     const { main, linked } = repoWithWorktree();
     const elsewhere = toRepoPath(path.join(place(), "inner"));
