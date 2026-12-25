@@ -27,7 +27,7 @@ deliberately sidebar- and multi-repo-first, rather than centered on a single ded
 ## Why this fork exists
 
 This project is maintained as a separate fork rather than a direct pull request to `(neo) Git Graph`
-because the changes are not limited to isolated fixes. The product direction differs in VS Code
+because the changes are not limited to isolated fixes. The product direction differs in its VS Code
 integration model.
 
 Git Graph-style extensions are primarily centered around operations inside a dedicated Webview
