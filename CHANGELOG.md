@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.13.0](https://github.com/0Miles/vscode-ging-git-view/compare/v0.12.0...v0.13.0) (2026-12-25)
+
+
+### Features
+
+* **core:** derive worktree cleanup candidates and their payload ([#757](https://github.com/0Miles/vscode-ging-git-view/issues/757)) ([4a1db6d](https://github.com/0Miles/vscode-ging-git-view/commit/4a1db6df05a99f2ea46c581787a0c1949658321b))
+* **desktop:** drop the branch name from the Changes view's heading ([7c5e4fc](https://github.com/0Miles/vscode-ging-git-view/commit/7c5e4fcdd84fb7f1fc1320c59cce6f71e7a19a40))
+* **desktop:** list the worktrees that changed last on the Home page ([#763](https://github.com/0Miles/vscode-ging-git-view/issues/763)) ([#775](https://github.com/0Miles/vscode-ging-git-view/issues/775)) ([d045143](https://github.com/0Miles/vscode-ging-git-view/commit/d045143c78c51b774a490d9788bea12c5837c17e))
+* **desktop:** order the recent changes by HEAD's reflog, within bounds ([#764](https://github.com/0Miles/vscode-ging-git-view/issues/764)) ([#777](https://github.com/0Miles/vscode-ging-git-view/issues/777)) ([c44d9e9](https://github.com/0Miles/vscode-ging-git-view/commit/c44d9e9fdf6956ebd7919baf6435ca0638d2366a))
+* **desktop:** put Remotes last and let the side views be dragged into order ([495e9a6](https://github.com/0Miles/vscode-ging-git-view/commit/495e9a6e1ec55c881e2cf77cee1caced80f35172))
+* **desktop:** put Remotes last and let the side views be dragged into order ([9e2d463](https://github.com/0Miles/vscode-ging-git-view/commit/9e2d463ae5495e0bce20c62a559c3f7228f77da7))
+* **vscode:** list the Remotes view after Stash ([0bd4952](https://github.com/0Miles/vscode-ging-git-view/commit/0bd49520e5214cf6dcd58a017acf0286055e20d3))
+
+
+### Bug Fixes
+
+* **core:** never read a silent status failure or a lost basis as merged and clean ([#757](https://github.com/0Miles/vscode-ging-git-view/issues/757)) ([f1d01db](https://github.com/0Miles/vscode-ging-git-view/commit/f1d01db5244cd1d09a41018656ddb42aee20ed9f))
+* **desktop:** ask before removing a worktree whose untracked files git hides ([#782](https://github.com/0Miles/vscode-ging-git-view/issues/782)) ([#791](https://github.com/0Miles/vscode-ging-git-view/issues/791)) ([1bafc58](https://github.com/0Miles/vscode-ging-git-view/commit/1bafc582c5d8544eb39769695fb7aa6e57577a55))
+* **desktop:** drag a Tab past any number of others in one press ([d149b5a](https://github.com/0Miles/vscode-ging-git-view/commit/d149b5a08950357bd79316ee6bbe3273a5a99e9b))
+* **desktop:** drag a Tab past any number of others in one press ([03e87ce](https://github.com/0Miles/vscode-ging-git-view/commit/03e87ce33742c0a15fc44cec9660535786f57dad))
+* **desktop:** keep side view headings on one line, and title a collapsed Changes view ([d921f65](https://github.com/0Miles/vscode-ging-git-view/commit/d921f6509582c0e840cd7511c6ef4d00c683a971))
+* **desktop:** keep side view headings on one line, extra buttons in "…" ([63a8422](https://github.com/0Miles/vscode-ging-git-view/commit/63a8422fc24ab370f84bb264b6b365b7e36e47e9))
+* **desktop:** title the Changes view when a new Tab opens it collapsed ([ebd6f5b](https://github.com/0Miles/vscode-ging-git-view/commit/ebd6f5b46e1e7f6c366883543dc7665011fc8254))
+
 ## [0.12.0](https://github.com/0Miles/vscode-ging-git-view/compare/v0.11.0...v0.12.0) (2026-12-21)
 
 
