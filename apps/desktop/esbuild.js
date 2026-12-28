@@ -26,6 +26,13 @@ const helperScripts = [
   path.join(path.dirname(sequenceEditorMain), "sequenceEditor.sh")
 ];
 
+// The macOS menu bar icon (#753, menuBarIcon.ts), at 1x and 2x: the app icon's
+// shape in black on nothing. `Template` in their name has macOS colour it for
+// the menu bar it is on, light or dark, and `@2x` is Electron's to find.
+const menuBarImages = ["menuBarTemplate.png", "menuBarTemplate@2x.png"].map((name) =>
+  path.join(__dirname, "src", "assets", name)
+);
+
 /** The monaco-editor package's own folder: its CommonJS entry is
  *  min/vs/index.js. */
 const monacoRoot = path.resolve(path.dirname(require.resolve("monaco-editor")), "..", "..");
@@ -130,6 +137,9 @@ async function main() {
     })
   ]);
   fs.copyFileSync(webviewCss, path.join("out", "main.css"));
+  for (const image of menuBarImages) {
+    fs.copyFileSync(image, path.join("out", path.basename(image)));
+  }
   for (const script of helperScripts) {
     const copied = path.join("out", path.basename(script));
     fs.copyFileSync(script, copied);

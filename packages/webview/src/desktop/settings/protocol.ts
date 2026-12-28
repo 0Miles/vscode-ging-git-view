@@ -40,6 +40,9 @@ export type SettingsPageStrings = {
   themeSystem: string;
   themeDark: string;
   themeLight: string;
+  /** The macOS section's: read only where there is one. */
+  menuBarIconTitle: string;
+  menuBarIconDescription: string;
   /** The line under a list or object setting, edited as JSON. */
   editAsJson: string;
   /** A JSON edit that does not parse. */
@@ -52,6 +55,9 @@ export type SettingsPageStrings = {
 export type SettingsPageState = {
   settings: SettingsPageSetting[];
   theme: ThemeChoice;
+  /** What only macOS has (#753): whether GING's icon is in the menu bar. Null
+   *  on another platform, whose page has no such section. */
+  macos: { menuBarIcon: boolean } | null;
   strings: SettingsPageStrings;
 };
 
@@ -69,7 +75,9 @@ export const SETTINGS_PAGE_READY = "settingsPageReady";
 export type SettingsRequest =
   | { command: typeof SETTINGS_PAGE_READY }
   | { command: "updateSetting"; key: string; value: unknown }
-  | { command: "setTheme"; theme: ThemeChoice };
+  | { command: "setTheme"; theme: ThemeChoice }
+  /** From a page with a macOS section only. */
+  | { command: "setMenuBarIcon"; on: boolean };
 
 /** The value the app holds for `key` now, and `error` — why it was not saved —
  *  or null when it was. The host sends it for every write that lands, the

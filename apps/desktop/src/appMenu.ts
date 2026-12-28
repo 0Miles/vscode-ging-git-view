@@ -65,6 +65,13 @@ export function openRecentId(repo: string): string {
   return `${MENU_IDS.openRecent}:${repo}`;
 }
 
+/** `text` as a menu entry's label on `platform`: outside macOS, `&` marks the
+ *  next letter as the entry's mnemonic and is not shown, so a `&` meant as one
+ *  is doubled. */
+export function menuLabel(text: string, platform: NodeJS.Platform): string {
+  return platform === "darwin" ? text : text.replaceAll("&", "&&");
+}
+
 /**
  * What the entries do. None is handed the window the click came from — a
  * click from `MenuItem.click()` hands none — so each finds its target when it
@@ -213,9 +220,7 @@ export function appMenuTemplate(
   const mac = platform === "darwin";
   const hasGraph = focus === "graph";
   const canAsk = focus !== "notice";
-  /** `text` as a label: outside macOS, `&` marks the next letter as the
-   *  entry's mnemonic and is not shown, so a `&` meant as one is doubled. */
-  const label = (text: string) => (mac ? text : text.replaceAll("&", "&&"));
+  const label = (text: string) => menuLabel(text, platform);
   const item = (
     id: string,
     labelKey: string,

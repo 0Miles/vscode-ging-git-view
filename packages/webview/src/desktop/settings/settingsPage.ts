@@ -1,5 +1,6 @@
 /* The desktop app's settings page (#397): one row per setting the app has,
- * built from the schema the host hands it, and the theme above them. Each
+ * built from the schema the host hands it, and above them the theme and, on
+ * macOS, the menu bar icon (#753), which are the desktop app's alone. Each
  * change is sent to the host as it is made; the host writes it and answers
  * with what the setting is now, which the row then shows. */
 
@@ -22,7 +23,7 @@ const STYLES = `
 body.settingsPage { padding: 0; }
 #settings { max-width: 820px; margin: 0 auto; padding: 16px 24px 48px; }
 #settings h1 { font-size: 26px; font-weight: normal; margin: 8px 0 16px; }
-.settingRow, .themeRow { padding: 10px 12px; margin: 0 -12px; border-left: 2px solid transparent; }
+.settingRow, .themeRow, .macosRow { padding: 10px 12px; margin: 0 -12px; border-left: 2px solid transparent; }
 .settingRow:target, .settingRow.revealed { border-left-color: var(--vscode-focusBorder); background: var(--vscode-list-hoverBackground); }
 .settingTitle { font-weight: 600; margin-bottom: 4px; }
 .settingCategory { font-weight: normal; }
@@ -176,6 +177,16 @@ function themeRowHtml(state: SettingsPageState): string {
 </div>`;
 }
 
+/** What only macOS has, titled as a setting of that category is; nothing on
+ *  another platform. */
+function macosRowHtml({ macos, strings }: SettingsPageState): string {
+  if (macos === null) return "";
+  return `<div class="macosRow" id="ging-macos">
+<div class="settingTitle">${titleHtml(`macOS: ${strings.menuBarIconTitle}`)}</div>
+<div class="settingControl"><label><input type="checkbox" id="control:ging-menu-bar-icon"${macos.menuBarIcon ? " checked" : ""}><span class="settingDescription"><p>${escapeHtml(strings.menuBarIconDescription)}</p></span></label></div>
+</div>`;
+}
+
 /** Build the page from `state` into `root`, and answer the host's replies.
  *  Called once, by the desktop entry, on a page its host says is a settings
  *  page. */
@@ -186,13 +197,18 @@ export function startSettingsPage(state: SettingsPageState, root: HTMLElement): 
   document.body.classList.add("settingsPage");
   document.title = state.strings.title;
 
-  root.innerHTML = `<h1>${escapeHtml(state.strings.title)}</h1>${themeRowHtml(state)}${state.settings
+  root.innerHTML = `<h1>${escapeHtml(state.strings.title)}</h1>${themeRowHtml(state)}${macosRowHtml(state)}${state.settings
     .map((setting) => rowHtml(setting, state.strings.editAsJson))
     .join("")}`;
 
   const theme = root.querySelector<HTMLSelectElement>("#ging-theme select")!;
   theme.addEventListener("change", () =>
     post({ command: "setTheme", theme: theme.value as ThemeChoice })
+  );
+
+  const menuBarIcon = root.querySelector<HTMLInputElement>("#ging-macos input");
+  menuBarIcon?.addEventListener("change", () =>
+    post({ command: "setMenuBarIcon", on: menuBarIcon.checked })
   );
 
   const rows = new Map<string, Row>();

@@ -71,6 +71,10 @@ _Avoid_: 最後開啟時間, 最後修改時間, commit 時間
 使用者在 **Home 頁** 左欄加入的根目錄(如 `~/code`),底下的存放庫與它們的 worktree 列進 **最近變更清單**,不必先開啟過，也不因此成為 **Known repository**。更新採混合做法:低頻率的淺層監看([#766](https://github.com/0Miles/vscode-ging-git-view/issues/766)),加上 Home 頁顯示時掃描;深度、間隔與讀不到時的處理見 ADR-0047。刻意不叫「工作目錄」:那是 git 的 working directory / working tree 的中文說法，會和 **Worktree** 混淆，而掃描目錄本身通常不是存放庫。英文 Scan Directories、简体「扫描目录」。桌面 host 專屬([#765](https://github.com/0Miles/vscode-ging-git-view/issues/765))。
 _Avoid_: 工作目錄, 工作區, workspace, working directory, 監看目錄
 
+**選單列圖示**:
+macOS 選單列(螢幕頂端右側)上的 GING 圖示，在設定頁的「macOS」項目開啟，預設關閉。點它看到 **最近變更清單** 的前 8 筆(同一份資料、同一個順序),點一筆就開啟那個 **Worktree**,和從 Home 頁開啟走同一條路;下面是顯示 GING、設定與結束。圖示開著時，關閉主視窗只是把它藏起來，Tab、clone 與正在跑的 git 都留著(ADR-0048)。英文 menu bar icon、简体「菜单栏图标」。程式裡的 `tray*` 來自 Electron 的 `Tray`,只當識別名稱用。桌面 host 專屬，只有 macOS 有([#753](https://github.com/0Miles/vscode-ging-git-view/issues/753))。
+_Avoid_: tray, 系統匣, 狀態列圖示, 通知欄圖示
+
 **Host prompt**:
 宿主替 core 向使用者問的一個問題:從清單挑一列或幾列(pick、pickMany)、在幾個按鈕之間選一個(choose)、或輸入一行字(input),都經過 `Prompts` port。問的是 core 的命令服務與 askpass,不是圖形。VS Code host 用原生的 quick pick、輸入框與 modal;桌面 host 畫在 webview 的 **host prompt overlay** 裡 —— 疊在圖形的對話框之上,一次一個,先來先問,不取代、也不關閉圖形的對話框([#390](https://github.com/0Miles/vscode-ging-git-view/issues/390),ADR-0031)。
 圖形自己的對話框(webview 的 `#dialog`)不是 host prompt:那是圖形為自己的動作問的,只有一格。

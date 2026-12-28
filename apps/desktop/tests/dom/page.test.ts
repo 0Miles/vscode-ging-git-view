@@ -208,6 +208,7 @@ describe("buildDesktopPage for the settings", () => {
   const state = {
     settings: [],
     theme: "dark" as const,
+    macos: null,
     strings: { title: "Settings </script><b>x" } as never
   };
 

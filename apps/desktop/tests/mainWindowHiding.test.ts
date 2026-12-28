@@ -98,10 +98,14 @@ describe("closing the main window", () => {
     expect(t.calls).toEqual([]);
   });
 
-  it("hides it in place of closing", () => {
+  it("hides it in place of closing, till it is shown again", () => {
     const t = setUp();
+    expect(t.hiding.isHidden()).toBe(false);
     expect(t.close()).toBe(true);
     expect(t.calls).toEqual(["hide"]);
+    expect(t.hiding.isHidden()).toBe(true);
+    t.hiding.showIfHidden();
+    expect(t.hiding.isHidden()).toBe(false);
   });
 
   it("hides it once it has left full screen", () => {

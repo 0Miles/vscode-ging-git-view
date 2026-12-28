@@ -140,7 +140,8 @@ describe("the webview harness's desktop pages", () => {
       settings: { get: (key: string) => schema.settings.find((s) => s.key === key)?.default },
       locale: "en",
       l10n: createL10n(english),
-      theme: "system"
+      theme: "system",
+      menuBarIcon: null
     });
 
     expect(pages.settings).toBe(expectedPage({ settings: { state, nonce: "harness" } }));
