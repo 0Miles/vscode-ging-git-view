@@ -51,7 +51,9 @@ export type FrontWindow = {
  *
  *  Back by `app.dock.show()`, not by the policy "regular": that alone leaves an
  *  app in use active without the menu bar. Electron's `show` makes the Dock the
- *  active app and then this one again, for macOS to hand the menu bar over.
+ *  active app and then this one again, for macOS to hand the menu bar over —
+ *  which it does not do every time, the app being left inactive in 1 of 2 tries.
+ *  So `activateIfLost` goes with it: with both, 6 of 6 (ADR-0049).
  *
  *  Out not by `app.dock.hide()`, which does nothing within a second of
  *  `app.dock.show()`. */
@@ -63,8 +65,9 @@ export function setDockHidden(
   else void app.dock?.show();
 }
 
-/** How long after the change the app is looked at. A wait picked, not one
- *  measured: how soon macOS takes the focus is not known. */
+/** How long after the change the app is looked at. A wait picked, enough each
+ *  time it was tried (ADR-0049): how soon macOS takes the focus was not
+ *  measured. */
 const SETTLED_MS = 400;
 
 /** Give `window`, the one in use as GING left the Dock or came back, the focus
