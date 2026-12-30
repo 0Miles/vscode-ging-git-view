@@ -49,6 +49,11 @@ type DesktopPromptsDeps = {
   l10n: L10n;
   logger: Pick<HostLogger, "log">;
   page: PromptPage;
+  /** Show the window the page is in when closing it only hid it (#753), asked
+   *  before each question is: nobody sees one in a hidden window, and the git
+   *  asking for a credential would wait for ever. A window that is not hidden
+   *  stays as it is. The notices do the same by way of `dialogs`. */
+  showWindow: () => void;
   /** Told when a question starts waiting for an answer with none waiting
    *  before (`true`), and when the last one waiting is answered or dropped
    *  (`false`): the tab strip marks a Tab that is asking (#393). */
@@ -83,6 +88,7 @@ export function createDesktopPrompts({
   l10n,
   logger,
   page,
+  showWindow,
   onAsking = () => {}
 }: DesktopPromptsDeps): DesktopPrompts {
   /** Asked and not yet answered, by id, in the order they were asked. */
@@ -115,6 +121,7 @@ export function createDesktopPrompts({
       }
       pending.set(message.id, { message, settle });
       if (pending.size === 1) onAsking(true);
+      showWindow();
       if (listening) page.post(message);
     });
 

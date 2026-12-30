@@ -542,6 +542,9 @@ if (cliArgs !== null) {
   const emptyFocusedNewTab = () => tabWindow?.focusedEmptyNewTab() ?? null;
   /** The window, while it is there to draw in. */
   const liveWindow = () => (win !== null && !win.isDestroyed() ? win : null);
+  /** Before anything is asked in it, in a system dialog or in a Tab's page:
+   *  the window closing hid (#752), shown. */
+  const showHiddenWindow = () => hiding?.showIfHidden();
   /** Electron's dialogs attached to `owner`, the main window, looked up when
    *  called so the E2E can answer in their place (ADR-0032).
    *
@@ -553,7 +556,7 @@ if (cliArgs !== null) {
    *  user then sees behind the question. */
   const dialogsFor = (owner: BrowserWindow): NativeDialogs => {
     const shown = () => {
-      hiding?.showIfHidden();
+      showHiddenWindow();
       return owner;
     };
     return {
@@ -1366,7 +1369,8 @@ if (cliArgs !== null) {
         dialogs: dialogsFor(owner),
         l10n: host.l10n,
         logger,
-        page: { post: sendTo(owner.webContents) }
+        page: { post: sendTo(owner.webContents) },
+        showWindow: showHiddenWindow
       });
     /** The commands that need no graph, asked in the page whose `prompts`
      *  these are, with no repository: Set Git User Details offers every
@@ -1505,6 +1509,7 @@ if (cliArgs !== null) {
         l10n: host.l10n,
         logger,
         page: { post },
+        showWindow: showHiddenWindow,
         onAsking: (asking) => {
           page.asking = asking;
           postWindowState();
@@ -1665,6 +1670,7 @@ if (cliArgs !== null) {
         l10n: host.l10n,
         logger,
         page: { post: send },
+        showWindow: showHiddenWindow,
         onAsking: (asking) => {
           page.asking = asking;
           postWindowState();
