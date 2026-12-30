@@ -29,15 +29,15 @@ export function buildSettingsPageState({
   locale,
   l10n,
   theme,
-  menuBarIcon
+  macos
 }: {
   schema: SettingsSchema;
   settings: Pick<Settings, "get">;
   locale: Locale;
   l10n: L10n;
   theme: ThemeChoice;
-  /** Whether the macOS menu bar icon is on; null off macOS, which has none. */
-  menuBarIcon: boolean | null;
+  /** What only macOS has, as the user chose it; null elsewhere. */
+  macos: SettingsPageState["macos"];
 }): SettingsPageState {
   return {
     settings: schema.settings.map((setting) => ({
@@ -56,7 +56,7 @@ export function buildSettingsPageState({
       value: settings.get(setting.key)
     })),
     theme,
-    macos: menuBarIcon === null ? null : { menuBarIcon },
+    macos,
     strings: {
       title: l10n.t("desktop.settings.title"),
       themeTitle: l10n.t("desktop.settings.theme"),
@@ -66,6 +66,9 @@ export function buildSettingsPageState({
       themeLight: l10n.t("desktop.settings.themeLight"),
       menuBarIconTitle: l10n.t("desktop.settings.menuBarIcon"),
       menuBarIconDescription: l10n.t("desktop.settings.menuBarIconDescription"),
+      menuBarIconKept: l10n.t("desktop.settings.menuBarIconKept"),
+      hideDockTitle: l10n.t("desktop.settings.hideDock"),
+      hideDockDescription: l10n.t("desktop.settings.hideDockDescription"),
       editAsJson: l10n.t("desktop.settings.editAsJson"),
       invalidJson: l10n.t("desktop.settings.invalidJson"),
       notSaved: l10n.t("desktop.settings.notSaved")
@@ -80,9 +83,13 @@ export type SettingsPageDeps = {
   logger: Pick<HostLogger, "log" | "logError">;
   /** Apply and keep the theme the user chose. */
   setTheme: (choice: ThemeChoice) => void;
-  /** Put the icon in the macOS menu bar or take it out, and keep the choice;
-   *  null off macOS, whose page does not offer it. */
-  setMenuBarIcon: ((on: boolean) => void) | null;
+  /** What only macOS has; null elsewhere, whose page does not offer it. */
+  macos: {
+    /** Put the icon in the menu bar or take it out, and keep the choice. */
+    setMenuBarIcon: (on: boolean) => void;
+    /** Take GING out of the Dock or put it back, and keep the choice (#754). */
+    setHideDock: (on: boolean) => void;
+  } | null;
 };
 
 /** Why a write failed, in the user's words; the system's own words, in
@@ -143,13 +150,14 @@ export function createSettingsPageHandler(deps: SettingsPageDeps) {
       deps.setTheme(m.theme);
       return;
     }
-    if (
-      m?.command === "setMenuBarIcon" &&
-      typeof m.on === "boolean" &&
-      deps.setMenuBarIcon !== null
-    ) {
+    if (m?.command === "setMenuBarIcon" && typeof m.on === "boolean" && deps.macos !== null) {
       logger.log(`settings: menu bar icon ${m.on ? "on" : "off"}`);
-      deps.setMenuBarIcon(m.on);
+      deps.macos.setMenuBarIcon(m.on);
+      return;
+    }
+    if (m?.command === "setHideDock" && typeof m.on === "boolean" && deps.macos !== null) {
+      logger.log(`settings: hidden from the Dock ${m.on ? "on" : "off"}`);
+      deps.macos.setHideDock(m.on);
       return;
     }
     logger.log(`settings: ignored a message the page posted: ${JSON.stringify(m?.command)}`);

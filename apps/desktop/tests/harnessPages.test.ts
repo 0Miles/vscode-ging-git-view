@@ -141,7 +141,7 @@ describe("the webview harness's desktop pages", () => {
       locale: "en",
       l10n: createL10n(english),
       theme: "system",
-      menuBarIcon: null
+      macos: null
     });
 
     expect(pages.settings).toBe(expectedPage({ settings: { state, nonce: "harness" } }));

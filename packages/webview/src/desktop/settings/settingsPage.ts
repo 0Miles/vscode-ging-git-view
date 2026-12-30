@@ -1,8 +1,8 @@
 /* The desktop app's settings page (#397): one row per setting the app has,
  * built from the schema the host hands it, and above them the theme and, on
- * macOS, the menu bar icon (#753), which are the desktop app's alone. Each
- * change is sent to the host as it is made; the host writes it and answers
- * with what the setting is now, which the row then shows. */
+ * macOS, the menu bar icon (#753) and the Dock (#754), which are the desktop
+ * app's alone. Each change is sent to the host as it is made; the host writes
+ * it and answers with what the setting is now, which the row then shows. */
 
 import { postToHost } from "@ging/webview/desktop/postToHost";
 import { escapeHtml, fillTemplate } from "@ging/webview/utils/html";
@@ -177,14 +177,43 @@ function themeRowHtml(state: SettingsPageState): string {
 </div>`;
 }
 
-/** What only macOS has, titled as a setting of that category is; nothing on
- *  another platform. */
-function macosRowHtml({ macos, strings }: SettingsPageState): string {
+/** What only macOS has, each titled as a setting of that category is; nothing
+ *  on another platform. */
+function macosRowsHtml({ macos, strings }: SettingsPageState): string {
   if (macos === null) return "";
-  return `<div class="macosRow" id="ging-macos">
-<div class="settingTitle">${titleHtml(`macOS: ${strings.menuBarIconTitle}`)}</div>
-<div class="settingControl"><label><input type="checkbox" id="control:ging-menu-bar-icon"${macos.menuBarIcon ? " checked" : ""}><span class="settingDescription"><p>${escapeHtml(strings.menuBarIconDescription)}</p></span></label></div>
+  const row = (id: string, title: string, description: string, hint = "") =>
+    `<div class="macosRow" id="${id}">
+<div class="settingTitle">${titleHtml(`macOS: ${title}`)}</div>
+<div class="settingControl"><label><input type="checkbox" id="control:${id}"><span class="settingDescription"><p>${escapeHtml(description)}</p></span></label>${hint}</div>
 </div>`;
+  const kept = `<div class="settingHint" id="ging-menu-bar-icon-kept">${escapeHtml(strings.menuBarIconKept)}</div>`;
+  return `<div id="ging-macos">${row("ging-menu-bar-icon", strings.menuBarIconTitle, strings.menuBarIconDescription, kept)}${row("ging-hide-dock", strings.hideDockTitle, strings.hideDockDescription)}</div>`;
+}
+
+/** Wire the macOS section's switches: each change is sent, and the icon's is
+ *  held on, saying why, while GING is not in the Dock. */
+function bindMacosRows(macos: NonNullable<SettingsPageState["macos"]>, root: HTMLElement): void {
+  const icon = root.querySelector<HTMLInputElement>("#ging-menu-bar-icon input")!;
+  const kept = root.querySelector<HTMLElement>("#ging-menu-bar-icon-kept")!;
+  const dock = root.querySelector<HTMLInputElement>("#ging-hide-dock input")!;
+  icon.setAttribute("aria-describedby", kept.id);
+  /** As the user chose it, which it goes back to in the Dock again. */
+  let chosen = macos.menuBarIcon;
+  const show = () => {
+    icon.disabled = dock.checked;
+    icon.checked = dock.checked || chosen;
+    kept.hidden = !dock.checked;
+  };
+  dock.checked = macos.hideDock;
+  show();
+  icon.addEventListener("change", () => {
+    chosen = icon.checked;
+    post({ command: "setMenuBarIcon", on: chosen });
+  });
+  dock.addEventListener("change", () => {
+    show();
+    post({ command: "setHideDock", on: dock.checked });
+  });
 }
 
 /** Build the page from `state` into `root`, and answer the host's replies.
@@ -197,7 +226,7 @@ export function startSettingsPage(state: SettingsPageState, root: HTMLElement): 
   document.body.classList.add("settingsPage");
   document.title = state.strings.title;
 
-  root.innerHTML = `<h1>${escapeHtml(state.strings.title)}</h1>${themeRowHtml(state)}${macosRowHtml(state)}${state.settings
+  root.innerHTML = `<h1>${escapeHtml(state.strings.title)}</h1>${themeRowHtml(state)}${macosRowsHtml(state)}${state.settings
     .map((setting) => rowHtml(setting, state.strings.editAsJson))
     .join("")}`;
 
@@ -206,10 +235,7 @@ export function startSettingsPage(state: SettingsPageState, root: HTMLElement): 
     post({ command: "setTheme", theme: theme.value as ThemeChoice })
   );
 
-  const menuBarIcon = root.querySelector<HTMLInputElement>("#ging-macos input");
-  menuBarIcon?.addEventListener("change", () =>
-    post({ command: "setMenuBarIcon", on: menuBarIcon.checked })
-  );
+  if (state.macos !== null) bindMacosRows(state.macos, root);
 
   const rows = new Map<string, Row>();
   for (const setting of state.settings) {

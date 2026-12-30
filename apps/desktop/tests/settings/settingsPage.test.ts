@@ -29,6 +29,7 @@ function subject({ mac = true } = {}) {
   const changed: string[] = [];
   const themes: ThemeChoice[] = [];
   const icon: boolean[] = [];
+  const dock: boolean[] = [];
   const replies: SettingsResponse[] = [];
   // A graph instance hears of a write as every listener does (#446).
   const following = settings.onDidUpdate((key) => changed.push(key));
@@ -42,10 +43,12 @@ function subject({ mac = true } = {}) {
       logError: (line) => logged.push(`ERROR: ${line}`)
     },
     setTheme: (choice) => themes.push(choice),
-    setMenuBarIcon: mac ? (on) => icon.push(on) : null
+    macos: mac
+      ? { setMenuBarIcon: (on) => icon.push(on), setHideDock: (on) => dock.push(on) }
+      : null
   });
   const post = (message: unknown) => handle(message, (answer) => replies.push(answer));
-  return { dir, settings, config, logged, changed, themes, icon, replies, post };
+  return { dir, settings, config, logged, changed, themes, icon, dock, replies, post };
 }
 
 describe("the settings page's state", () => {
@@ -57,7 +60,7 @@ describe("the settings page's state", () => {
       locale: "zh-tw",
       l10n: createL10n(english),
       theme: "dark",
-      menuBarIcon: null
+      macos: null
     });
 
     expect(state.settings.map((s) => s.key)).toEqual(
@@ -80,18 +83,18 @@ describe("the settings page's state", () => {
   });
 
   it.each([
-    [true, { menuBarIcon: true }],
-    [false, { menuBarIcon: false }],
-    // Off macOS, which has no menu bar icon (#753).
-    [null, null]
-  ])("has a macOS section only there, its icon's switch as it is: %s", (menuBarIcon, macos) => {
+    [{ menuBarIcon: true, hideDock: false }],
+    [{ menuBarIcon: false, hideDock: true }],
+    // Off macOS, which has neither a menu bar icon (#753) nor a Dock (#754).
+    [null]
+  ])("has a macOS section only there, its switches as they are: %o", (macos) => {
     const state = buildSettingsPageState({
       schema: DESKTOP_SETTINGS_SCHEMA,
       settings: subject().settings,
       locale: "en",
       l10n: createL10n(english),
       theme: "dark",
-      menuBarIcon
+      macos
     });
 
     expect(state.macos).toEqual(macos);
@@ -209,9 +212,22 @@ describe("what the host does with the settings page's messages", () => {
     expect(s.replies).toEqual([]);
   });
 
-  it("ignores a word about the menu bar icon off macOS (#753)", async () => {
-    const s = subject({ mac: false });
-    await s.post({ command: "setMenuBarIcon", on: true });
-    expect(s.logged).toEqual([expect.stringContaining("ignored")]);
+  it("hides GING from the Dock and puts it back, and nothing that is neither (#754)", async () => {
+    const s = subject();
+    await s.post({ command: "setHideDock", on: true });
+    await s.post({ command: "setHideDock", on: "yes" });
+    await s.post({ command: "setHideDock", on: false });
+    expect(s.dock).toEqual([true, false]);
+    expect(s.icon).toEqual([]);
+    expect(s.replies).toEqual([]);
   });
+
+  it.each(["setMenuBarIcon", "setHideDock"])(
+    "ignores %s off macOS (#753, #754)",
+    async (command) => {
+      const s = subject({ mac: false });
+      await s.post({ command, on: true });
+      expect(s.logged).toEqual([expect.stringContaining("ignored")]);
+    }
+  );
 });

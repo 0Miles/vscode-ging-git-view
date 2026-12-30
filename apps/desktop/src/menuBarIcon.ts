@@ -2,7 +2,8 @@
  * icon itself, there for as long as they do (#753). The choice is kept in
  * `HostStorage`'s global tier, as the theme choice is (themeChoice.ts): the
  * settings schema is derived from the VS Code extension's manifest, which has
- * no place for a setting of the desktop host's alone (ADR-0048). Electron's
+ * no place for a setting of the desktop host's alone (ADR-0048). With GING not in the Dock the icon is
+ * there whatever was chosen (`menuBarIconShown`, dockHiding.ts). Electron's
  * `Tray` is handed in, so vitest covers this (ADR-0032). */
 
 import type { MenuItemConstructorOptions } from "electron";
@@ -16,7 +17,8 @@ import { listedInTrayMenu, type TrayMenuCommands, trayMenuTemplate } from "./tra
 /** Its key in the global tier: the desktop host's own, beside core's. */
 const KEY = "desktopMenuBarIcon";
 
-/** Off where nothing was chosen, or what is there is not a choice. */
+/** What the user chose: off where nothing was, or what is there is not a
+ *  choice. */
 export function readMenuBarIconOn(store: StateStore): boolean {
   return store.get<unknown>(KEY, false) === true;
 }

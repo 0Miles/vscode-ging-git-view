@@ -62,6 +62,9 @@ const STATE: SettingsPageState = {
     themeLight: "Light",
     menuBarIconTitle: "Show Icon in Menu Bar",
     menuBarIconDescription: "On the menu bar.",
+    menuBarIconKept: "Kept there.",
+    hideDockTitle: "Hide GING from the Dock",
+    hideDockDescription: "Off the Dock.",
     editAsJson: "Edit as JSON.",
     invalidJson: "Not JSON.",
     notSaved: "Not saved. {0}"
@@ -94,6 +97,13 @@ const control = <T extends HTMLElement>(key: string) =>
     .querySelector<T>(".settingControl input, .settingControl select, .settingControl textarea")!;
 
 const change = (element: HTMLElement) => element.dispatchEvent(new Event("change"));
+
+/** The macOS section's switches, and the line saying why the icon's is off. */
+const macosSection = () => ({
+  icon: document.querySelector<HTMLInputElement>("#ging-menu-bar-icon input")!,
+  dock: document.querySelector<HTMLInputElement>("#ging-hide-dock input")!,
+  kept: document.querySelector<HTMLElement>("#ging-menu-bar-icon .settingHint")!
+});
 
 /** The host telling the page to show setting `key`'s row. */
 const reveal = (key: string) =>
@@ -236,7 +246,7 @@ describe("the desktop entry on a settings page", () => {
   });
 
   it("has a macOS section with the menu bar icon's switch, and sends what it is set to (#753)", async () => {
-    const mock = await load({ ...STATE, macos: { menuBarIcon: true } });
+    const mock = await load({ ...STATE, macos: { menuBarIcon: true, hideDock: false } });
     mock.clearMessages(); // past its word that it listens
     const icon = document.querySelector<HTMLInputElement>("#ging-macos input")!;
     expect(icon.checked).toBe(true);
@@ -246,6 +256,55 @@ describe("the desktop entry on a settings page", () => {
     icon.checked = false;
     change(icon);
     expect(mock.sentMessages).toEqual([{ command: "setMenuBarIcon", on: false }]);
+  });
+
+  it("has the Dock's switch in its macOS section, and sends what it is set to (#754)", async () => {
+    const mock = await load({ ...STATE, macos: { menuBarIcon: false, hideDock: false } });
+    mock.clearMessages(); // past its word that it listens
+    const { dock } = macosSection();
+    expect(dock.checked).toBe(false);
+    expect(document.querySelector("#ging-hide-dock .settingTitle")!.textContent).toBe(
+      "macOS: Hide GING from the Dock"
+    );
+    dock.checked = true;
+    change(dock);
+    dock.checked = false;
+    change(dock);
+    expect(mock.sentMessages).toEqual([
+      { command: "setHideDock", on: true },
+      { command: "setHideDock", on: false }
+    ]);
+  });
+
+  it.each([true, false])(
+    "holds the icon's switch on, saying why, while GING is hidden from the Dock; chosen: %s (#754)",
+    async (menuBarIcon) => {
+      await load({ ...STATE, macos: { menuBarIcon, hideDock: true } });
+      const { icon, dock, kept } = macosSection();
+      expect(icon).toMatchObject({ disabled: true, checked: true });
+      expect(kept.hidden).toBe(false);
+      expect(kept.textContent).toBe("Kept there.");
+      expect(icon.getAttribute("aria-describedby")).toBe(kept.id);
+
+      // Back in the Dock: the icon is as the user chose it, theirs to set.
+      dock.checked = false;
+      change(dock);
+      expect(icon).toMatchObject({ disabled: false, checked: menuBarIcon });
+      expect(kept.hidden).toBe(true);
+    }
+  );
+
+  it("goes back to the icon's choice made on this page once GING is in the Dock again (#754)", async () => {
+    await load({ ...STATE, macos: { menuBarIcon: true, hideDock: false } });
+    const { icon, dock } = macosSection();
+    icon.checked = false;
+    change(icon);
+    dock.checked = true;
+    change(dock);
+    expect(icon).toMatchObject({ disabled: true, checked: true });
+    dock.checked = false;
+    change(dock);
+    expect(icon).toMatchObject({ disabled: false, checked: false });
   });
 
   it("has no macOS section on another platform (#753)", async () => {
