@@ -48,6 +48,11 @@ function subject({ active = true, visible = true, destroyed = false } = {}) {
   const state = { active, visible, destroyed };
   const app = {
     setActivationPolicy: (policy: string) => calls.push(`policy ${policy}`),
+    dock: {
+      show: async () => {
+        calls.push("dock.show");
+      }
+    },
     isActive: () => state.active,
     focus: ({ steal }: { steal: boolean }) => calls.push(`app.focus steal=${steal}`)
   };
@@ -73,17 +78,26 @@ function subject({ active = true, visible = true, destroyed = false } = {}) {
 }
 
 describe("hiding GING from the Dock", () => {
-  it("makes it an accessory, and a regular app again", () => {
+  it("makes it an accessory", () => {
     const { app, calls } = subject();
     setDockHidden(app, true);
-    setDockHidden(app, false);
-    expect(calls).toEqual(["policy accessory", "policy regular"]);
+    expect(calls).toEqual(["policy accessory"]);
   });
+
+  // The policy alone left an app in use without the menu bar (review F1).
+  it.each([true, false])(
+    "puts it back by Electron's Dock, which activates an app in use anew; in use: %s",
+    (active) => {
+      const { app, calls } = subject({ active });
+      setDockHidden(app, false);
+      expect(calls).toEqual(["dock.show"]);
+    }
+  );
 
   it("brings the window in use back in front when macOS took the app out of it", () => {
     const { app, window, state, calls, later, settle } = subject();
     activateIfLost(app, window, later);
-    // It is lost some time after the policy changed, not at once.
+    // Looked at once the wait is over, not as the policy changes.
     expect(calls).toEqual([]);
     state.active = false;
     settle();

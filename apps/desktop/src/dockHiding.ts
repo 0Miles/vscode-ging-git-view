@@ -33,7 +33,8 @@ export function menuBarIconShown({
 
 /** What of Electron's `app` this uses, macOS's alone. */
 export type DockApp = {
-  setActivationPolicy(policy: "regular" | "accessory"): void;
+  setActivationPolicy(policy: "accessory"): void;
+  dock?: { show(): Promise<void> };
   isActive(): boolean;
   focus(options: { steal: boolean }): void;
 };
@@ -46,19 +47,29 @@ export type FrontWindow = {
   focus(): void;
 };
 
-/** Take GING out of the Dock, or put it back. Not `app.dock.hide()`, which
- *  does nothing within a second of the call before it. */
-export function setDockHidden(app: Pick<DockApp, "setActivationPolicy">, hidden: boolean): void {
-  app.setActivationPolicy(hidden ? "accessory" : "regular");
+/** Take GING out of the Dock, or put it back.
+ *
+ *  Back by `app.dock.show()`, not by the policy "regular": that alone leaves an
+ *  app in use active without the menu bar. Electron's `show` makes the Dock the
+ *  active app and then this one again, for macOS to hand the menu bar over.
+ *
+ *  Out not by `app.dock.hide()`, which does nothing within a second of
+ *  `app.dock.show()`. */
+export function setDockHidden(
+  app: Pick<DockApp, "setActivationPolicy" | "dock">,
+  hidden: boolean
+): void {
+  if (hidden) app.setActivationPolicy("accessory");
+  else void app.dock?.show();
 }
 
-/** How long after the policy changed the app is looked at: by then it had lost
- *  the focus, where it did, and could be given it back (#754's spike). */
+/** How long after the change the app is looked at. A wait picked, not one
+ *  measured: how soon macOS takes the focus is not known. */
 const SETTLED_MS = 400;
 
-/** Give `window`, the one in use as the policy changed, the focus back if the
- *  change took it: macOS may make another app the active one, some time after.
- *  Left alone while the app is active, and once hidden, minimized or gone. */
+/** Give `window`, the one in use as GING left the Dock or came back, the focus
+ *  back if the change took it: macOS may make another app the active one. Left
+ *  alone while the app is active, and once hidden, minimized or gone. */
 export function activateIfLost(
   app: Pick<DockApp, "isActive" | "focus">,
   window: FrontWindow,
