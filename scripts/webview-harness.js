@@ -419,7 +419,8 @@ function loadSettingsPageState(out) {
     },
     locale: "en",
     l10n: app.createL10n(app.english),
-    theme: "system"
+    theme: "system",
+    menuBarIcon: null
   });
 }
 

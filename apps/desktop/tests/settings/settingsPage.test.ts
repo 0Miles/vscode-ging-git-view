@@ -20,7 +20,7 @@ import { makeTempDir, rmrf } from "@ging/core/tests/helpers";
 // with, and what the host does with what the page posts — over a real
 // settings file in a fresh user data folder.
 
-function subject() {
+function subject({ mac = true } = {}) {
   const dir = makeTempDir("ging-desktop-settings-page-");
   onTestFinished(() => rmrf(dir));
   const settings = openDesktopSettings(dir);
@@ -28,6 +28,7 @@ function subject() {
   const logged: string[] = [];
   const changed: string[] = [];
   const themes: ThemeChoice[] = [];
+  const icon: boolean[] = [];
   const replies: SettingsResponse[] = [];
   // A graph instance hears of a write as every listener does (#446).
   const following = settings.onDidUpdate((key) => changed.push(key));
@@ -40,10 +41,11 @@ function subject() {
       log: (line) => logged.push(line),
       logError: (line) => logged.push(`ERROR: ${line}`)
     },
-    setTheme: (choice) => themes.push(choice)
+    setTheme: (choice) => themes.push(choice),
+    setMenuBarIcon: mac ? (on) => icon.push(on) : null
   });
   const post = (message: unknown) => handle(message, (answer) => replies.push(answer));
-  return { dir, settings, config, logged, changed, themes, replies, post };
+  return { dir, settings, config, logged, changed, themes, icon, replies, post };
 }
 
 describe("the settings page's state", () => {
@@ -54,7 +56,8 @@ describe("the settings page's state", () => {
       settings,
       locale: "zh-tw",
       l10n: createL10n(english),
-      theme: "dark"
+      theme: "dark",
+      menuBarIcon: null
     });
 
     expect(state.settings.map((s) => s.key)).toEqual(
@@ -74,6 +77,24 @@ describe("the settings page's state", () => {
     });
     expect(state.theme).toBe("dark");
     expect(state.strings.title).toBe("Settings");
+  });
+
+  it.each([
+    [true, { menuBarIcon: true }],
+    [false, { menuBarIcon: false }],
+    // Off macOS, which has no menu bar icon (#753).
+    [null, null]
+  ])("has a macOS section only there, its icon's switch as it is: %s", (menuBarIcon, macos) => {
+    const state = buildSettingsPageState({
+      schema: DESKTOP_SETTINGS_SCHEMA,
+      settings: subject().settings,
+      locale: "en",
+      l10n: createL10n(english),
+      theme: "dark",
+      menuBarIcon
+    });
+
+    expect(state.macos).toEqual(macos);
   });
 
   it.each([
@@ -177,5 +198,20 @@ describe("what the host does with the settings page's messages", () => {
     await s.post({ command: "setTheme", theme: "sepia" });
     expect(s.themes).toEqual(["light"]);
     expect(s.replies).toEqual([]);
+  });
+
+  it("turns the menu bar icon on and off, and nothing that is neither (#753)", async () => {
+    const s = subject();
+    await s.post({ command: "setMenuBarIcon", on: true });
+    await s.post({ command: "setMenuBarIcon", on: "yes" });
+    await s.post({ command: "setMenuBarIcon", on: false });
+    expect(s.icon).toEqual([true, false]);
+    expect(s.replies).toEqual([]);
+  });
+
+  it("ignores a word about the menu bar icon off macOS (#753)", async () => {
+    const s = subject({ mac: false });
+    await s.post({ command: "setMenuBarIcon", on: true });
+    expect(s.logged).toEqual([expect.stringContaining("ignored")]);
   });
 });

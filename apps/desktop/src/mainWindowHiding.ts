@@ -37,6 +37,8 @@ export type MainWindowHiding = {
   /** The window's `close` event: hidden in place of closing, when
    *  `closeAction` says so. */
   onClose(event: { preventDefault(): void }): void;
+  /** Closing the window hid it, and nothing has shown it since. */
+  isHidden(): boolean;
   /** Show the window and focus it if closing it hid it; otherwise leave it as
    *  it is — behind another window, minimized, or hidden with the app. */
   showIfHidden(): void;
@@ -80,6 +82,7 @@ export function createMainWindowHiding(
       });
       window.setFullScreen(false);
     },
+    isHidden: () => hidden,
     showIfHidden: () => {
       if (hidden) bringForward();
     },

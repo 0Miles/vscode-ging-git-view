@@ -28,13 +28,16 @@ export function buildSettingsPageState({
   settings,
   locale,
   l10n,
-  theme
+  theme,
+  menuBarIcon
 }: {
   schema: SettingsSchema;
   settings: Pick<Settings, "get">;
   locale: Locale;
   l10n: L10n;
   theme: ThemeChoice;
+  /** Whether the macOS menu bar icon is on; null off macOS, which has none. */
+  menuBarIcon: boolean | null;
 }): SettingsPageState {
   return {
     settings: schema.settings.map((setting) => ({
@@ -53,6 +56,7 @@ export function buildSettingsPageState({
       value: settings.get(setting.key)
     })),
     theme,
+    macos: menuBarIcon === null ? null : { menuBarIcon },
     strings: {
       title: l10n.t("desktop.settings.title"),
       themeTitle: l10n.t("desktop.settings.theme"),
@@ -60,6 +64,8 @@ export function buildSettingsPageState({
       themeSystem: l10n.t("desktop.settings.themeSystem"),
       themeDark: l10n.t("desktop.settings.themeDark"),
       themeLight: l10n.t("desktop.settings.themeLight"),
+      menuBarIconTitle: l10n.t("desktop.settings.menuBarIcon"),
+      menuBarIconDescription: l10n.t("desktop.settings.menuBarIconDescription"),
       editAsJson: l10n.t("desktop.settings.editAsJson"),
       invalidJson: l10n.t("desktop.settings.invalidJson"),
       notSaved: l10n.t("desktop.settings.notSaved")
@@ -74,6 +80,9 @@ export type SettingsPageDeps = {
   logger: Pick<HostLogger, "log" | "logError">;
   /** Apply and keep the theme the user chose. */
   setTheme: (choice: ThemeChoice) => void;
+  /** Put the icon in the macOS menu bar or take it out, and keep the choice;
+   *  null off macOS, whose page does not offer it. */
+  setMenuBarIcon: ((on: boolean) => void) | null;
 };
 
 /** Why a write failed, in the user's words; the system's own words, in
@@ -106,7 +115,13 @@ export function createSettingsPageHandler(deps: SettingsPageDeps) {
 
   /** `reply` answers the page that posted `message`. */
   return async (message: unknown, reply: (answer: SettingsResponse) => void): Promise<void> => {
-    const m = message as { command?: unknown; key?: unknown; value?: unknown; theme?: unknown };
+    const m = message as {
+      command?: unknown;
+      key?: unknown;
+      value?: unknown;
+      theme?: unknown;
+      on?: unknown;
+    };
     if (m?.command === "updateSetting" && typeof m.key === "string") {
       const key = m.key;
       try {
@@ -126,6 +141,15 @@ export function createSettingsPageHandler(deps: SettingsPageDeps) {
     if (m?.command === "setTheme" && isThemeChoice(m.theme)) {
       logger.log(`settings: theme ${m.theme}`);
       deps.setTheme(m.theme);
+      return;
+    }
+    if (
+      m?.command === "setMenuBarIcon" &&
+      typeof m.on === "boolean" &&
+      deps.setMenuBarIcon !== null
+    ) {
+      logger.log(`settings: menu bar icon ${m.on ? "on" : "off"}`);
+      deps.setMenuBarIcon(m.on);
       return;
     }
     logger.log(`settings: ignored a message the page posted: ${JSON.stringify(m?.command)}`);

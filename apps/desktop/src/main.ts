@@ -24,6 +24,7 @@ import {
   net,
   protocol,
   shell,
+  Tray,
   type WebContents,
   webContents,
   WebContentsView
@@ -106,7 +107,13 @@ import {
 } from "./launchArgs";
 import { latestMacRelease, type ReleaseProbe } from "./macRelease";
 import { closeAction, createMainWindowHiding, type MainWindowHiding } from "./mainWindowHiding";
-import { readMenuBarIconOn } from "./menuBarIcon";
+import {
+  createMenuBarIcon,
+  type MenuBarIcon,
+  type MenuBarTray,
+  readMenuBarIconOn,
+  writeMenuBarIconOn
+} from "./menuBarIcon";
 import { buildDesktopPage, type Notice, PAGE_ASSETS, type PageContent } from "./page";
 import { keepPageInPlace } from "./pageGuard";
 import { createRecentChanges, openIfListed, type RecentChanges } from "./recentChanges";
@@ -289,6 +296,24 @@ const systemOs: OsShell = {
       terminalLaunches(process.platform, process.env, cwd, title)
     )
 };
+
+/** GING's icon in the macOS menu bar (#753), the image esbuild.js puts beside
+ *  this bundle. */
+function makeMenuBarTray(): MenuBarTray {
+  const tray = new Tray(path.join(__dirname, "menuBarTemplate.png"));
+  tray.setToolTip("GING");
+  // Every click its own: two quick ones are no double click.
+  tray.setIgnoreDoubleClickEvents(true);
+  return {
+    onClick: (listener) => {
+      tray.on("click", listener);
+      tray.on("right-click", listener);
+    },
+    // Not `setContextMenu`, whose menu would be made before it is asked for.
+    popUp: (template) => tray.popUpContextMenu(Menu.buildFromTemplate(template)),
+    destroy: () => tray.destroy()
+  };
+}
 
 /** The version the user said Skip This Version to (ADR-0040), in the global
  *  tier of `HostStorage`: the desktop host's own key, beside core's. */
@@ -490,6 +515,9 @@ if (cliArgs !== null) {
   let scanDirWatch: ScanDirWatch | null = null;
   /** The worktrees of both, by when each last changed (#763). */
   let recentChanges: RecentChanges | null = null;
+  /** GING's icon in the menu bar (#753), once the window is there; none off
+   *  macOS. */
+  let menuBarIcon: MenuBarIcon | null = null;
   /** The menu's Open Folder and Open Recent (#394), once the window is there
    *  to ask in: a new tab's own are its (`WelcomeTab.opening`). */
   let menuOpening: RepoOpening | null = null;
@@ -514,6 +542,9 @@ if (cliArgs !== null) {
   const emptyFocusedNewTab = () => tabWindow?.focusedEmptyNewTab() ?? null;
   /** The window, while it is there to draw in. */
   const liveWindow = () => (win !== null && !win.isDestroyed() ? win : null);
+  /** Before anything is asked in it, in a system dialog or in a Tab's page:
+   *  the window closing hid (#752), shown. */
+  const showHiddenWindow = () => hiding?.showIfHidden();
   /** Electron's dialogs attached to `owner`, the main window, looked up when
    *  called so the E2E can answer in their place (ADR-0032).
    *
@@ -525,7 +556,7 @@ if (cliArgs !== null) {
    *  user then sees behind the question. */
   const dialogsFor = (owner: BrowserWindow): NativeDialogs => {
     const shown = () => {
-      hiding?.showIfHidden();
+      showHiddenWindow();
       return owner;
     };
     return {
@@ -817,6 +848,11 @@ if (cliArgs !== null) {
   const checkRecentWhileShown = () => {
     const focused = focusedTab();
     if (focused === null || !isNewTab(focused)) return;
+    checkRecent();
+  };
+
+  /** The same whatever is in front: for the menu bar icon's menu (#753). */
+  const checkRecent = () => {
     recent?.check();
     scanDirectories?.check();
     recentChanges?.check();
@@ -1010,6 +1046,7 @@ if (cliArgs !== null) {
     scanDirectories?.dispose();
     scanDirWatch?.dispose();
     recentChanges?.dispose();
+    menuBarIcon?.dispose();
   };
 
   const launch = parseLaunchArgs(thisLaunch, runtime);
@@ -1213,7 +1250,19 @@ if (cliArgs !== null) {
       setTheme: (choice) => {
         nativeTheme.themeSource = choice;
         void writeThemeChoice(host.storage.global, choice);
-      }
+      },
+      setMenuBarIcon:
+        process.platform === "darwin"
+          ? (on) => {
+              void writeMenuBarIconOn(host.storage.global, on);
+              menuBarIcon?.set(on);
+              if (on || hiding?.isHidden() !== true) return;
+              // The window is only ever hidden with the icon there to bring it
+              // back: shown again, behind the settings this was asked in.
+              hiding.showIfHidden();
+              settingsWindow?.open();
+            }
+          : null
     });
     settingsWindow = createSettingsWindow({
       url: `${PAGE_URL}${SETTINGS_PATH.slice(1)}`,
@@ -1251,7 +1300,8 @@ if (cliArgs !== null) {
           settings: host.settings,
           locale: schemaLocale(app.getLocale()),
           l10n: host.l10n,
-          theme: readThemeChoice(host.storage.global)
+          theme: readThemeChoice(host.storage.global),
+          menuBarIcon: process.platform === "darwin" ? readMenuBarIconOn(host.storage.global) : null
         }),
         nonce: getNonce()
       }
@@ -1319,7 +1369,8 @@ if (cliArgs !== null) {
         dialogs: dialogsFor(owner),
         l10n: host.l10n,
         logger,
-        page: { post: sendTo(owner.webContents) }
+        page: { post: sendTo(owner.webContents) },
+        showWindow: showHiddenWindow
       });
     /** The commands that need no graph, asked in the page whose `prompts`
      *  these are, with no repository: Set Git User Details offers every
@@ -1458,6 +1509,7 @@ if (cliArgs !== null) {
         l10n: host.l10n,
         logger,
         page: { post },
+        showWindow: showHiddenWindow,
         onAsking: (asking) => {
           page.asking = asking;
           postWindowState();
@@ -1618,6 +1670,7 @@ if (cliArgs !== null) {
         l10n: host.l10n,
         logger,
         page: { post: send },
+        showWindow: showHiddenWindow,
         onAsking: (asking) => {
           page.asking = asking;
           postWindowState();
@@ -1905,6 +1958,37 @@ if (cliArgs !== null) {
     // meanwhile is theirs (#502). Asked with no page: in system dialogs.
     menuOpening = repoOpening(dialogsOnly(), () => askOpen(emptyFocusedNewTab()?.id));
 
+    if (process.platform === "darwin") {
+      /** Make GING the active app: a click on its icon leaves the app the user
+       *  was in active, and a window shown behind that one's. */
+      const activate = () => app.focus({ steal: true });
+      menuBarIcon = createMenuBarIcon({
+        makeTray: makeMenuBarTray,
+        l10n: host.l10n,
+        platform: process.platform,
+        changed: () => recentChanges?.list() ?? null,
+        check: checkRecent,
+        commands: {
+          // As the menu's Open Recent opens one: in the Tab showing it, an
+          // empty new tab in front, or a Tab of its own.
+          openWorktree: (worktree) => {
+            activate();
+            hiding?.bringForward();
+            openInTab(worktree, emptyFocusedNewTab()?.id);
+          },
+          show: () => {
+            activate();
+            hiding?.bringForward();
+          },
+          openSettings: () => {
+            activate();
+            settingsWindow?.open();
+          }
+        },
+        logger
+      });
+    }
+
     // The window's page starting to load, the first time or again (a reload):
     // until it says it listens, nothing is sent into it.
     owner.webContents.on("did-start-navigation", (details) => {
@@ -1926,6 +2010,8 @@ if (cliArgs !== null) {
     await tabWindow
       .restore()
       .catch((e: unknown) => logger.logError(`tabs: restoring failed: ${String(e)}`));
+    // After the Tabs, whose gits come before those of the icon's list.
+    menuBarIcon?.set(readMenuBarIconOn(host.storage.global));
     void open(await launchTarget);
   });
 } else if (started === "later") {

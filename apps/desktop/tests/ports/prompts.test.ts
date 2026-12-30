@@ -31,7 +31,7 @@ function fakeDialogs(answers: { button?: number; savedTo?: string } = {}) {
 
 const l10n = { t: (key: string) => `<${key}>` };
 
-function make(answers?: { button?: number; savedTo?: string }) {
+function make(answers?: { button?: number; savedTo?: string }, showWindow: () => void = () => {}) {
   const fake = fakeDialogs(answers);
   const logged: string[] = [];
   const posted: HostPromptMessage[] = [];
@@ -39,7 +39,8 @@ function make(answers?: { button?: number; savedTo?: string }) {
     dialogs: fake.dialogs,
     l10n,
     logger: { log: (line: string) => logged.push(line) },
-    page: { post: (message) => posted.push(message) }
+    page: { post: (message) => posted.push(message) },
+    showWindow
   });
   /** The page loaded and listening, as the desktop entry says it is. */
   const listen = () => prompts.receive({ command: "hostPromptReady" });
@@ -339,6 +340,46 @@ describe("the desktop prompts' questions, asked in the page", () => {
       { prompt: "asked while it loads" }
     ]);
     expect(posted[1].id).toBe(posted[0].id);
+  });
+
+  // Closing the window hides it with the menu bar icon on (#753), and a git
+  // still running in it may ask for a credential then.
+  it("has the window shown before each question, whatever its kind, one already waiting included", () => {
+    const steps: string[] = [];
+    const { prompts, posted, listen } = make(undefined, () =>
+      steps.push(`shown, ${posted.length} asked`)
+    );
+    listen();
+
+    void prompts.input({ prompt: "Password for 'https://git.example.com':", password: true });
+    void prompts.choose("Are you sure you want to continue connecting?", {
+      actions: [{ label: "yes", value: "yes" }]
+    });
+    void prompts.pick([{ label: "origin", value: "origin" }]);
+
+    expect(steps).toEqual(["shown, 0 asked", "shown, 1 asked", "shown, 2 asked"]);
+    expect(posted).toHaveLength(3);
+  });
+
+  it("has the window shown for a question its page does not listen for yet", () => {
+    let shown = 0;
+    const { prompts, posted } = make(undefined, () => shown++);
+
+    void prompts.input({ prompt: "Username" });
+
+    expect(shown).toBe(1);
+    expect(posted).toEqual([]);
+  });
+
+  it("leaves the window hidden for a question asked once disposed", async () => {
+    let shown = 0;
+    const { prompts, listen } = make(undefined, () => shown++);
+    listen();
+    prompts.dispose();
+
+    expect(await prompts.input({ prompt: "Username" })).toBeUndefined();
+
+    expect(shown).toBe(0);
   });
 
   it("answers what is still asked as dismissed once disposed, and asks nothing more", async () => {

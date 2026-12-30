@@ -52,6 +52,7 @@ const STATE: SettingsPageState = {
     }
   ],
   theme: "system",
+  macos: null,
   strings: {
     title: "Settings",
     themeTitle: "Theme",
@@ -59,6 +60,8 @@ const STATE: SettingsPageState = {
     themeSystem: "Follow System",
     themeDark: "Dark",
     themeLight: "Light",
+    menuBarIconTitle: "Show Icon in Menu Bar",
+    menuBarIconDescription: "On the menu bar.",
     editAsJson: "Edit as JSON.",
     invalidJson: "Not JSON.",
     notSaved: "Not saved. {0}"
@@ -230,6 +233,24 @@ describe("the desktop entry on a settings page", () => {
     theme.value = "light";
     change(theme);
     expect(mock.sentMessages).toEqual([{ command: "setTheme", theme: "light" }]);
+  });
+
+  it("has a macOS section with the menu bar icon's switch, and sends what it is set to (#753)", async () => {
+    const mock = await load({ ...STATE, macos: { menuBarIcon: true } });
+    mock.clearMessages(); // past its word that it listens
+    const icon = document.querySelector<HTMLInputElement>("#ging-macos input")!;
+    expect(icon.checked).toBe(true);
+    expect(document.querySelector("#ging-macos .settingTitle")!.textContent).toBe(
+      "macOS: Show Icon in Menu Bar"
+    );
+    icon.checked = false;
+    change(icon);
+    expect(mock.sentMessages).toEqual([{ command: "setMenuBarIcon", on: false }]);
+  });
+
+  it("has no macOS section on another platform (#753)", async () => {
+    await load(STATE);
+    expect(document.getElementById("ging-macos")).toBeNull();
   });
 
   it("tells the host it listens, once it does (#524)", async () => {
