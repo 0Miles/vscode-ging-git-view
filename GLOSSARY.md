@@ -72,7 +72,7 @@ _Avoid_: 最後開啟時間, 最後修改時間, commit 時間
 _Avoid_: 工作目錄, 工作區, workspace, working directory, 監看目錄
 
 **選單列圖示**:
-macOS 選單列(螢幕頂端右側)上的 GING 圖示，在設定頁的「macOS」項目開啟，預設關閉。點它看到 **最近變更清單** 的前 8 筆(同一份資料、同一個順序),點一筆就開啟那個 **Worktree**,和從 Home 頁開啟走同一條路;下面是顯示 GING、設定與結束。圖示開著時，關閉主視窗只是把它藏起來，Tab、clone 與正在跑的 git 都留著(ADR-0048)。英文 menu bar icon、简体「菜单栏图标」。程式裡的 `tray*` 來自 Electron 的 `Tray`,只當識別名稱用。桌面 host 專屬，只有 macOS 有([#753](https://github.com/0Miles/vscode-ging-git-view/issues/753))。
+macOS 選單列(螢幕頂端右側)上的 GING 圖示，在設定頁的「macOS」項目開啟，預設關閉。點它看到 **最近變更清單** 的前 8 筆(同一份資料、同一個順序),點一筆就開啟那個 **Worktree**,和從 Home 頁開啟走同一條路;下面是顯示 GING、設定與結束。圖示開著時，關閉主視窗只是把它藏起來，Tab、clone 與正在跑的 git 都留著(ADR-0048)。同一處的「不在 Dock 上顯示 GING」打開時，它一定顯示，是回到 GING 的入口(ADR-0049)。英文 menu bar icon、简体「菜单栏图标」。程式裡的 `tray*` 來自 Electron 的 `Tray`,只當識別名稱用。桌面 host 專屬，只有 macOS 有([#753](https://github.com/0Miles/vscode-ging-git-view/issues/753))。
 _Avoid_: tray, 系統匣, 狀態列圖示, 通知欄圖示
 
 **Host prompt**:

@@ -95,6 +95,13 @@ import {
   osascriptElevate
 } from "./cliInstall";
 import { cliLaunchArgs, startDetached } from "./cliShim";
+import {
+  activateIfLost,
+  menuBarIconShown,
+  readDockHidden,
+  setDockHidden,
+  writeDockHidden
+} from "./dockHiding";
 import { createGraphInstance, type GraphInstance, type InstanceCommands } from "./graphInstance";
 import { desktopHelperLaunch, runHelper, startMainProcess } from "./helperMode";
 import { handleLaterLaunches, tabTook } from "./laterLaunches";
@@ -1241,6 +1248,28 @@ if (cliArgs !== null) {
      *  a web address (`openWebUrl`), and nowhere else (#391). */
     const linksOut = { openExternalUrl: (url: string) => openWebUrl(host.os, logger, url) };
     nativeTheme.themeSource = readThemeChoice(host.storage.global);
+    const mac = process.platform === "darwin";
+    // Before the window too: GING is in the Dock only until here (ADR-0049).
+    const startsOutOfDock = mac && readDockHidden(host.storage.global);
+    if (startsOutOfDock) setDockHidden(app, true);
+
+    /** Whether the menu bar icon is there, on macOS: chosen, or needed with
+     *  GING not in the Dock (#754). */
+    const iconShown = () =>
+      menuBarIconShown({
+        chosen: readMenuBarIconOn(host.storage.global),
+        dockHidden: readDockHidden(host.storage.global)
+      });
+    /** Put the icon in the menu bar or take it out, as it now is to be. */
+    const syncMenuBarIcon = () => {
+      const on = iconShown();
+      menuBarIcon?.set(on);
+      if (on || hiding?.isHidden() !== true) return;
+      // The window is only ever hidden with the icon there to bring it back:
+      // shown again, behind the settings this was asked in.
+      hiding.showIfHidden();
+      settingsWindow?.open();
+    };
 
     const handleSettings = createSettingsPageHandler({
       config: host.config,
@@ -1251,18 +1280,22 @@ if (cliArgs !== null) {
         nativeTheme.themeSource = choice;
         void writeThemeChoice(host.storage.global, choice);
       },
-      setMenuBarIcon:
-        process.platform === "darwin"
-          ? (on) => {
+      macos: mac
+        ? {
+            setMenuBarIcon: (on) => {
               void writeMenuBarIconOn(host.storage.global, on);
-              menuBarIcon?.set(on);
-              if (on || hiding?.isHidden() !== true) return;
-              // The window is only ever hidden with the icon there to bring it
-              // back: shown again, behind the settings this was asked in.
-              hiding.showIfHidden();
-              settingsWindow?.open();
+              syncMenuBarIcon();
+            },
+            setHideDock: (on) => {
+              void writeDockHidden(host.storage.global, on);
+              // The icon first: GING is never out of the Dock without it.
+              syncMenuBarIcon();
+              const inUse = BrowserWindow.getFocusedWindow();
+              setDockHidden(app, on);
+              if (inUse !== null) activateIfLost(app, inUse);
             }
-          : null
+          }
+        : null
     });
     settingsWindow = createSettingsWindow({
       url: `${PAGE_URL}${SETTINGS_PATH.slice(1)}`,
@@ -1301,7 +1334,12 @@ if (cliArgs !== null) {
           locale: schemaLocale(app.getLocale()),
           l10n: host.l10n,
           theme: readThemeChoice(host.storage.global),
-          menuBarIcon: process.platform === "darwin" ? readMenuBarIconOn(host.storage.global) : null
+          macos: mac
+            ? {
+                menuBarIcon: readMenuBarIconOn(host.storage.global),
+                hideDock: readDockHidden(host.storage.global)
+              }
+            : null
         }),
         nonce: getNonce()
       }
@@ -1353,10 +1391,11 @@ if (cliArgs !== null) {
     keepPageInPlace(owner.webContents, linksOut);
     owner.webContents.on("before-input-event", switchTabOnKey);
     win = owner;
+    if (startsOutOfDock) activateIfLost(app, owner);
     const ownHiding = createMainWindowHiding(owner, () =>
       closeAction({
         platform: process.platform,
-        menuBarIconOn: readMenuBarIconOn(host.storage.global),
+        menuBarIconOn: iconShown(),
         quitting
       })
     );
@@ -1958,7 +1997,7 @@ if (cliArgs !== null) {
     // meanwhile is theirs (#502). Asked with no page: in system dialogs.
     menuOpening = repoOpening(dialogsOnly(), () => askOpen(emptyFocusedNewTab()?.id));
 
-    if (process.platform === "darwin") {
+    if (mac) {
       /** Make GING the active app: a click on its icon leaves the app the user
        *  was in active, and a window shown behind that one's. */
       const activate = () => app.focus({ steal: true });
@@ -2011,7 +2050,7 @@ if (cliArgs !== null) {
       .restore()
       .catch((e: unknown) => logger.logError(`tabs: restoring failed: ${String(e)}`));
     // After the Tabs, whose gits come before those of the icon's list.
-    menuBarIcon?.set(readMenuBarIconOn(host.storage.global));
+    menuBarIcon?.set(iconShown());
     void open(await launchTarget);
   });
 } else if (started === "later") {

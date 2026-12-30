@@ -43,6 +43,10 @@ export type SettingsPageStrings = {
   /** The macOS section's: read only where there is one. */
   menuBarIconTitle: string;
   menuBarIconDescription: string;
+  /** Why the icon's switch is off limits while GING is not in the Dock. */
+  menuBarIconKept: string;
+  hideDockTitle: string;
+  hideDockDescription: string;
   /** The line under a list or object setting, edited as JSON. */
   editAsJson: string;
   /** A JSON edit that does not parse. */
@@ -55,9 +59,11 @@ export type SettingsPageStrings = {
 export type SettingsPageState = {
   settings: SettingsPageSetting[];
   theme: ThemeChoice;
-  /** What only macOS has (#753): whether GING's icon is in the menu bar. Null
-   *  on another platform, whose page has no such section. */
-  macos: { menuBarIcon: boolean } | null;
+  /** What only macOS has, as the user chose it: GING's icon in the menu bar
+   *  (#753), and GING kept out of the Dock (#754), with which the icon is there
+   *  whatever was chosen. Null on another platform, whose page has no such
+   *  section. */
+  macos: { menuBarIcon: boolean; hideDock: boolean } | null;
   strings: SettingsPageStrings;
 };
 
@@ -77,7 +83,8 @@ export type SettingsRequest =
   | { command: "updateSetting"; key: string; value: unknown }
   | { command: "setTheme"; theme: ThemeChoice }
   /** From a page with a macOS section only. */
-  | { command: "setMenuBarIcon"; on: boolean };
+  | { command: "setMenuBarIcon"; on: boolean }
+  | { command: "setHideDock"; on: boolean };
 
 /** The value the app holds for `key` now, and `error` — why it was not saved —
  *  or null when it was. The host sends it for every write that lands, the

@@ -44,7 +44,7 @@ function subject() {
     l10n,
     logger: { log: () => {}, logError: () => {} },
     setTheme: () => {},
-    setMenuBarIcon: null
+    macos: null
   });
   /** The page's messages being handled, to wait for. */
   const handling: Promise<void>[] = [];
@@ -142,7 +142,7 @@ describe("a setting written elsewhere, with no settings window open", () => {
       locale: "en",
       l10n: s.l10n,
       theme: "system",
-      menuBarIcon: null
+      macos: null
     });
     expect(state.settings.find((row) => row.key === PROVIDERS)?.value).toEqual(PROVIDER);
   });
