@@ -297,6 +297,8 @@ test("a worktree with a submodule initialised is not ticked, says the submodule 
 
 test("Clean Up is off with no linked worktree, and says so natively when none can go", async () => {
   const page = await launch();
+  // Closed, its buttons with it, while there is no linked worktree to go to.
+  await page.locator("#worktreesView .sideViewTitle").click();
   await expect(await cleanUp(page)).toHaveAttribute("aria-disabled", "true");
   await page.keyboard.press("Escape");
 
