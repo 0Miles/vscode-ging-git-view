@@ -80,6 +80,10 @@ _Avoid_: tray, 系統匣, 狀態列圖示, 通知欄圖示
 圖形自己的對話框(webview 的 `#dialog`)不是 host prompt:那是圖形為自己的動作問的,只有一格。
 _Avoid_: dialog, 對話框(這兩個詞留給 `#dialog`)
 
+**指令選單**:
+桌面 host 上按 `Ctrl/Cmd+P`(或加 Shift)開啟、打字尋找並執行命令的清單，操作方式比照 VS Code 的 command palette。列的就是應用程式選單裡現在能執行的項目，畫在聚焦 **Tab** 的 **host prompt** overlay 裡，但不是問題:點外面就關閉，也不會把 Tab 標成等待回答(ADR-0051)。介面文字沿用 VS Code 的譯名:「命令選擇區」、简体「命令面板」、英文 Command Palette。桌面 host 專屬。
+_Avoid_: quick open, 快速開啟
+
 **Working tree panel**:
 桌面 host 上每個 **Tab** 的側檢視欄最上面的「變更」(Changes)檢視,與 VS Code 的「變更」檢視在原始檔控制側邊欄的位置相同(ADR-0042):列出 current repository 已暫存(staged)、未暫存(unstaged,含未追蹤)與衝突中的檔案,整檔 stage / unstage、捨棄未暫存的變更(先問;未追蹤的檔案會被刪除),清單或依資料夾的樹狀顯示，資料夾可以整個處理,並 commit 已暫存的內容([#403](https://github.com/0Miles/vscode-ging-git-view/issues/403),ADR-0031),或 amend 上一個 commit,可選擇 sign off([#407](https://github.com/0Miles/vscode-ging-git-view/issues/407))。它是桌面 host 的「原始檔控制檢視」:圖形的 Open Source Control View 在 VS Code host 打開 VS Code 的原始檔控制檢視,在桌面 host 打開它。點 staged 或 unstaged 的檔案列,在 diff viewer 打開它的改變(#460),在那裡一個一個 stage 或 unstage 它的 **hunk**([#406](https://github.com/0Miles/vscode-ging-git-view/issues/406));行級不做。
 衝突中([#410](https://github.com/0Miles/vscode-ging-git-view/issues/410)),衝突檔可以用 **merge tool** 或 **merge editor** 開啟(按鈕照預設規則，右鍵選單兩種都列,[#411](https://github.com/0Miles/vscode-ging-git-view/issues/411)),或直接標記為已解決(整檔 stage,檔案裡還有衝突標記時先問);進行中的 merge、rebase、cherry-pick、revert 可以在這裡 Continue 或 Abort。中文寫作「working tree 面板」。桌面 host 專屬。

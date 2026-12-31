@@ -11,6 +11,7 @@ import type { HostLogger, L10n, Prompts } from "@ging/core/host/ports";
 import type {
   HostPrompt,
   HostPromptAnswer,
+  HostPromptItem,
   HostPromptMessage,
   HostPromptReply
 } from "@ging/webview/desktop/hostPrompt";
@@ -62,6 +63,11 @@ type DesktopPromptsDeps = {
 
 /** The instance's `Prompts`, and what the main process tells it of its page. */
 export type DesktopPrompts = Prompts & {
+  /** The command palette (ADR-0051) over `commands`; resolves to the index of
+   *  the one chosen, `undefined` when dismissed. Not opened — `undefined` at
+   *  once — while anything is asked in the page, itself included. Not a
+   *  question: `onAsking` does not hear of it. */
+  pickCommand(commands: readonly HostPromptItem[]): Promise<number | undefined>;
   /** A reply the page posted: that it is listening, or an answer. */
   receive(reply: HostPromptReply): void;
   /** The page is loading anew: until it says it is listening, prompts wait.
@@ -83,6 +89,8 @@ function at<T>(list: readonly T[], index: HostPromptAnswer): T | undefined {
     : undefined;
 }
 
+const isQuestion = (prompt: HostPrompt): boolean => prompt.kind !== "commands";
+
 export function createDesktopPrompts({
   dialogs,
   l10n,
@@ -99,6 +107,9 @@ export function createDesktopPrompts({
   let nextId = 0;
   let listening = false;
   let disposed = false;
+
+  /** Whether a question waits, the command palette not being one. */
+  const asking = () => [...pending.values()].some(({ message }) => isQuestion(message.prompt));
 
   /** Ask `prompt` in the page, now or once it listens; resolves to the
    *  page's answer, `null` when dismissed. Once disposed, `null` at once, the
@@ -119,8 +130,9 @@ export function createDesktopPrompts({
         settle(null);
         return;
       }
+      const askedAlready = asking();
       pending.set(message.id, { message, settle });
-      if (pending.size === 1) onAsking(true);
+      if (!askedAlready && isQuestion(prompt)) onAsking(true);
       showWindow();
       if (listening) page.post(message);
     });
@@ -225,6 +237,16 @@ export function createDesktopPrompts({
     },
     input: ({ prompt, placeholder, password = false, value, validate }) =>
       askInput({ kind: "input", prompt, placeholder, password, value }, validate),
+    pickCommand: async (commands) => {
+      if (pending.size > 0) return undefined;
+      const answer = await ask({
+        kind: "commands",
+        items: [...commands],
+        placeholder: l10n.t("desktop.palette.placeholder"),
+        noMatches: l10n.t("desktop.palette.noMatches")
+      });
+      return at(commands, answer) === undefined ? undefined : (answer as number);
+    },
 
     receive: (reply) => {
       if (reply.command === "hostPromptReady") {
@@ -243,7 +265,7 @@ export function createDesktopPrompts({
         return;
       }
       pending.delete(reply.id);
-      if (pending.size === 0) onAsking(false);
+      if (isQuestion(asked.message.prompt) && !asking()) onAsking(false);
       asked.settle(reply.answer);
     },
     pageLoading: () => {
@@ -252,10 +274,10 @@ export function createDesktopPrompts({
     dispose: () => {
       disposed = true;
       listening = false;
-      const asking = pending.size > 0;
+      const wasAsking = asking();
       for (const { settle } of pending.values()) settle(null);
       pending.clear();
-      if (asking) onAsking(false);
+      if (wasAsking) onAsking(false);
     }
   };
 }

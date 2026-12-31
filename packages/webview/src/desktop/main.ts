@@ -193,8 +193,8 @@ export type DesktopEntryDeps = {
 /**
  * Start what the page shows. The desktop host states which kind of page it
  * served (#388): a graph, the settings (#397), the window's own page (#393),
- * a new tab's Welcome page (#501), or a notice in place of a graph, which has
- * nothing to start. Once per page.
+ * a new tab's Welcome page (#501), or a notice in place of a graph, which only
+ * listens for the command palette (ADR-0051). Once per page.
  */
 export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
   // Every page's scrollbars, as VS Code would have drawn them (#500).
@@ -219,8 +219,8 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
         );
         // The worktree cleanup dialog the Worktrees view opens (#759).
         startWorktreeCleanupDialog(graph, postToHost);
-        // A graph page is one with a host instance behind it, and the instance
-        // is what asks (#390). The settings page has none, so asks nothing.
+        // The graph's host instance asks here (#390), and the command palette
+        // opens here, as on every Tab's page (ADR-0051).
         listenForHostPrompts();
         // The column's Changes view, on the graph's repository (#403), asking
         // in the graph's own dialog before it rewrites pushed history (#407).
@@ -252,9 +252,15 @@ export function startDesktopEntry({ editors }: DesktopEntryDeps): void {
       const state = (globalThis as { settingsPage?: SettingsPageState }).settingsPage;
       const root = document.getElementById("settings");
       if (state === undefined || root === null) reportMissing("settings page without its settings");
-      else startSettingsPage(state, root);
+      else {
+        startSettingsPage(state, root);
+        listenForHostPrompts();
+      }
       break;
     }
+    case "notice":
+      listenForHostPrompts();
+      break;
     case "window": {
       const strip = document.getElementById("tabStrip");
       if (strip === null) reportMissing("window page without its tab strip");

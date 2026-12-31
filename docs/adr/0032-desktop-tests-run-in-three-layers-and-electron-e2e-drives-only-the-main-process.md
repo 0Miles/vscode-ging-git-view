@@ -112,7 +112,7 @@ GING 有了第二個宿主([#291](https://github.com/0Miles/vscode-ging-git-view
 
 ## 補記(2026-11-17,#396)
 
-**應用程式選單長成 desktop 上 core 命令服務的完整入口(不做 command palette)。** [appMenu.ts](../../apps/desktop/src/appMenu.ts) 的 template 仍是純資料:(macOS 才有的)app 選單、File(#394 的三項、設定…、Close / Quit)、Edit、Repository、View、Window、Help。Repository 底下是 Fetch、Fetch 特定 remote、Manage Remotes、Show/Hide Remote Branches、Manage Pull Request Providers、View Reflog、Show Statistics、Set Git User Details、Open in Terminal;Help 底下是 Version Information。
+**應用程式選單長成 desktop 上 core 命令服務的完整入口(不做 command palette)。** (「不做 command palette」已由 ADR-0051 取代。) [appMenu.ts](../../apps/desktop/src/appMenu.ts) 的 template 仍是純資料:(macOS 才有的)app 選單、File(#394 的三項、設定…、Close / Quit)、Edit、Repository、View、Window、Help。Repository 底下是 Fetch、Fetch 特定 remote、Manage Remotes、Show/Hide Remote Branches、Manage Pull Request Providers、View Reflog、Show Statistics、Set Git User Details、Open in Terminal;Help 底下是 Version Information。
 
 - **四條規則的落點。** 一、每個 GING 自己的項目(含 app / File / Repository / View / Help 這幾個子選單)都有穩定的 `id`,列在 `MENU_IDS`;Electron 的 role 項目與分隔線沒有。二、命令不收 click 傳進來的 window(`MenuItem.click()` 什麼都不傳),而是在被按下的那一刻自己找目標:main process 的 `menuCommands`。三、E2E 用 `getMenuItemById(id).click()` 觸發，旁邊另外讀 `enabled`([appMenu.spec.ts](../../apps/desktop/e2e/appMenu.spec.ts))。四、每個 `id` 的 label key、accelerator、在哪幾種焦點下 enabled,由 [appMenu.test.ts](../../apps/desktop/tests/appMenu.test.ts) 以一張表逐項驗。
 - **「目前聚焦的分頁」不經過 `BrowserWindow.getFocusedWindow()`。** 票面的規則(聚焦的視窗 → 最後聚焦的 → Welcome page)寫在 #393 之前，那時假設一個視窗一個圖形。#393 之後 app 只有一個帶分頁的主視窗，設定與統計視窗都不是圖形視窗，所以不論鍵盤在哪個視窗，目標都是主視窗聚焦的 Tab;沒有 Tab 時是 Welcome page。這等於票面規則在單一主視窗下的結果，少了一層會指向設定視窗的查詢。之後若有第二個主視窗，再把「最後聚焦的主視窗」加回這裡。

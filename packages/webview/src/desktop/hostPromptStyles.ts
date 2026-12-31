@@ -120,6 +120,30 @@ export const HOST_PROMPT_STYLES = `
   margin-top: 0;
   border-top: 0;
 }
+/* The command palette (ADR-0051), where VS Code has its own: at the top of the
+   page, which it does not dim. */
+#hostPrompt[data-kind="commands"] {
+  width: min(600px, calc(100vw - 32px));
+  margin-top: 8px;
+  padding: 8px;
+}
+#hostPrompt[data-kind="commands"]::backdrop {
+  background-color: transparent;
+}
+#hostPrompt .hostPromptMatch {
+  font-weight: bold;
+}
+#hostPrompt .hostPromptItemKeybinding {
+  margin-left: auto;
+  padding: 1px 5px;
+  border: 1px solid var(--vscode-editorWidget-border);
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 0.85em;
+}
+#hostPrompt .hostPromptNoMatches {
+  padding: 3px 6px;
+}
 #hostPrompt .hostPromptError {
   padding: 4px 6px;
   border: 1px solid var(--vscode-errorForeground);

@@ -1,5 +1,5 @@
 /* The host prompt overlay (#390): the desktop host's questions — pick,
- * pickMany, choose, input — drawn over everything else on the page, the
+ * pickMany, choose, input — and its command palette (ADR-0051), drawn over everything else on the page, the
  * graph's own `#dialog` included, which it neither replaces nor closes.
  *
  * Why not `#dialog`: it has one slot, which a progress dialog holds for as long
@@ -27,6 +27,7 @@ import {
   type HostPromptItem,
   type HostPromptLabels,
   type HostPromptMessage,
+  matchCommand,
   matchingItems
 } from "./hostPrompt";
 import { HOST_PROMPT_STYLES } from "./hostPromptStyles";
@@ -46,6 +47,12 @@ type Drawn = {
 };
 
 type Settle = (answer: HostPromptAnswer) => void;
+
+/** The prompts drawn as rows under a filter box. */
+type ListPrompt = Extract<HostPrompt, { kind: "pick" | "pickMany" | "commands" }>;
+
+/** How many rows Page Up and Page Down move by. */
+const PAGE_ROWS = 10;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -169,8 +176,43 @@ function itemRow(item: HostPromptItem, index: number): HTMLLIElement {
   if (item.description !== undefined) {
     row.append(el("span", "hostPromptItemDescription", item.description));
   }
+  if (item.keybinding !== undefined) {
+    row.append(el("kbd", "hostPromptItemKeybinding", item.keybinding));
+  }
   if (item.detail !== undefined) row.append(el("span", "hostPromptItemDetail", item.detail));
   return row;
+}
+
+/** Write `text` in `target` with the characters at `matched` marked. */
+function writeMatched(target: Element | null, text: string, matched: readonly number[]): void {
+  if (target === null) return;
+  const marked = new Set(matched);
+  const parts: (string | HTMLElement)[] = [];
+  for (let from = 0; from < text.length; ) {
+    let to = from + 1;
+    while (to < text.length && marked.has(to) === marked.has(from)) to++;
+    const part = text.slice(from, to);
+    parts.push(marked.has(from) ? el("span", "hostPromptMatch", part) : part);
+    from = to;
+  }
+  target.replaceChildren(...parts);
+}
+
+/** The rows of `items` that `query` matches as commands, by index, each with
+ *  what it matched marked in its label and its detail. */
+function matchCommands(
+  items: readonly HostPromptItem[],
+  rows: readonly HTMLElement[],
+  query: string
+): number[] {
+  return items.flatMap(({ label, detail = "" }, index) => {
+    const inLabel = matchCommand(label, query);
+    const inDetail = detail === "" ? null : matchCommand(detail, query);
+    if (inLabel === null && inDetail === null) return [];
+    writeMatched(rows[index].querySelector(".hostPromptItemLabel"), label, inLabel ?? []);
+    writeMatched(rows[index].querySelector(".hostPromptItemDetail"), detail, inDetail ?? []);
+    return [index];
+  });
 }
 
 /** A named group's heading: its rule, and its name on it. */
@@ -220,7 +262,7 @@ function markFirstShown(list: HTMLElement): void {
  *  matches, and the name of a group none of whose rows match, and `onFilter`
  *  hears which rows still show. */
 function filterOver(
-  prompt: Extract<HostPrompt, { kind: "pick" | "pickMany" }>,
+  prompt: ListPrompt,
   list: HTMLElement,
   rows: HTMLElement[],
   names: readonly GroupName[],
@@ -231,7 +273,10 @@ function filterOver(
   // Named by what it asks, the placeholder being all there is to read.
   if (prompt.placeholder !== undefined) filter.setAttribute("aria-label", prompt.placeholder);
   filter.addEventListener("input", () => {
-    const visible = matchingItems(prompt.items, filter.value, prompt.matchOnDescription);
+    const visible =
+      prompt.kind === "commands"
+        ? matchCommands(prompt.items, rows, filter.value)
+        : matchingItems(prompt.items, filter.value, prompt.matchOnDescription);
     const shown = new Set(visible);
     rows.forEach((row, index) => {
       row.hidden = !shown.has(index);
@@ -245,11 +290,7 @@ function filterOver(
   return filter;
 }
 
-function drawPick(
-  root: HTMLElement,
-  prompt: Extract<HostPrompt, { kind: "pick" | "pickMany" }>,
-  settle: Settle
-): Drawn {
+function drawPick(root: HTMLElement, prompt: ListPrompt, settle: Settle): Drawn {
   const list = el("ul", "hostPromptList");
   list.id = "hostPromptList";
   list.setAttribute("role", "listbox");
@@ -260,12 +301,20 @@ function drawPick(
     return row;
   });
   const names = listRows(list, prompt.items, rows);
+  const nothing = el(
+    "div",
+    "hostPromptNoMatches",
+    prompt.kind === "commands" ? prompt.noMatches : undefined
+  );
+  nothing.setAttribute("role", "status");
+  nothing.hidden = true;
 
   // The row Enter would choose: the first that shows, moved by the arrows.
   let visible = prompt.items.map((_, index) => index);
   let active = -1;
   const filter = filterOver(prompt, list, rows, names, (shown) => {
     visible = shown;
+    nothing.hidden = prompt.kind !== "commands" || shown.length > 0;
     activate(shown[0] ?? -1);
   });
   // Focus stays in the filter while the arrows move through the rows, so the
@@ -289,11 +338,17 @@ function drawPick(
     row.scrollIntoView({ block: "nearest" });
   }
   activate(visible[0] ?? -1);
-  root.append(filter, list);
+  root.append(filter, list, nothing);
 
   return {
     keydown: (e) => {
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (e.key === "PageDown" || e.key === "PageUp") {
+        e.preventDefault();
+        if (visible.length === 0) return;
+        // Stops at either end, where the arrows go round.
+        const to = visible.indexOf(active) + (e.key === "PageDown" ? PAGE_ROWS : -PAGE_ROWS);
+        activate(visible[Math.min(Math.max(to, 0), visible.length - 1)]);
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         if (visible.length === 0) return;
         const at = visible.indexOf(active);
@@ -359,7 +414,7 @@ export function createHostPromptOverlay(
   answer: (id: number, answer: HostPromptAnswer) => void
 ): HostPromptOverlay {
   const queue: HostPromptMessage[] = [];
-  let shown: { id: number; drawn: Drawn } | null = null;
+  let shown: { id: number; kind: HostPrompt["kind"]; drawn: Drawn } | null = null;
   let layer: HTMLDialogElement | null = null;
   /** What held focus when the overlay opened, to get it back when it closes. */
   let returnFocusTo: Element | null = null;
@@ -406,6 +461,24 @@ export function createHostPromptOverlay(
     dialog.addEventListener("focusin", (e) => e.stopPropagation());
     // Closing is the overlay's to do, when the last prompt is answered.
     dialog.addEventListener("cancel", (e) => e.preventDefault());
+    // The command palette alone goes when the user turns elsewhere, as VS
+    // Code's does: it asks nothing anyone waits on. A click on the backdrop is
+    // the dialog's own, outside its box.
+    dialog.addEventListener("mousedown", (e) => {
+      if (shown?.kind !== "commands" || e.target !== dialog) return;
+      const box = dialog.getBoundingClientRect();
+      const inside =
+        e.clientX >= box.left &&
+        e.clientX <= box.right &&
+        e.clientY >= box.top &&
+        e.clientY <= box.bottom;
+      if (inside) return;
+      e.preventDefault();
+      settle(null);
+    });
+    window.addEventListener("blur", () => {
+      if (shown?.kind === "commands") settle(null);
+    });
     return dialog;
   };
 
@@ -444,9 +517,9 @@ export function createHostPromptOverlay(
         ? drawInput(target, prompt, labels, settle)
         : prompt.kind === "choose"
           ? drawChoose(target, prompt, labels, settle)
-          : prompt.kind === "pick"
-            ? drawPick(target, prompt, settle)
-            : drawPickMany(target, prompt, labels, settle);
+          : prompt.kind === "pickMany"
+            ? drawPickMany(target, prompt, labels, settle)
+            : drawPick(target, prompt, settle);
     target.dataset.kind = prompt.kind;
     // Named by its question; a pick, which has none, by its filter's words.
     if (drawn.title !== undefined) {
@@ -461,7 +534,7 @@ export function createHostPromptOverlay(
     } else {
       target.removeAttribute("aria-label");
     }
-    shown = { id: next.id, drawn };
+    shown = { id: next.id, kind: prompt.kind, drawn };
     if (!target.open) {
       returnFocusTo = document.activeElement;
       target.showModal();

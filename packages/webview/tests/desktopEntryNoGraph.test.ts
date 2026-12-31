@@ -30,9 +30,9 @@ describe("the desktop entry on a notice page", () => {
     expect(document.documentElement.dataset.gingEntry).toBe("ging-desktop-entry");
   });
 
-  it("starts no graph: asks the host nothing and leaves the page as served", async () => {
+  it("starts no graph: only listens for the command palette and leaves the page as served", async () => {
     const mock = await load("notice");
-    expect(mock.sentMessages).toEqual([]);
+    expect(mock.sentMessages).toEqual([{ command: "hostPromptReady" }]);
     expect(document.body.innerHTML).toBe("<h2>Unable to load GING</h2>");
   });
 });

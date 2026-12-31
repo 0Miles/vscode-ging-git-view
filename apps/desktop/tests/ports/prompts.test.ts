@@ -446,3 +446,63 @@ describe("the desktop prompts' questions, asked in the page", () => {
     expect(logged).toEqual([expect.stringContaining("nobody is waiting for")]);
   });
 });
+
+describe("the command palette", () => {
+  const rows = [{ label: "File: New Tab", keybinding: "Ctrl+T" }, { label: "View: Side Views" }];
+
+  it("shows the commands with the host's words, and answers the index of the one chosen", async () => {
+    const { prompts, posted, listen, answerLast } = make();
+    listen();
+
+    const chosen = prompts.pickCommand(rows);
+    expect(posted.at(-1)?.prompt).toEqual({
+      kind: "commands",
+      items: rows,
+      placeholder: "<desktop.palette.placeholder>",
+      noMatches: "<desktop.palette.noMatches>"
+    });
+    answerLast(1);
+    expect(await chosen).toBe(1);
+
+    const dismissed = prompts.pickCommand(rows);
+    answerLast(null);
+    expect(await dismissed).toBeUndefined();
+    const noRow = prompts.pickCommand(rows);
+    answerLast(2);
+    expect(await noRow).toBeUndefined();
+  });
+
+  it("does not open while anything is asked, itself included", async () => {
+    const { prompts, posted, listen } = make();
+    listen();
+
+    void prompts.pickCommand(rows);
+    expect(await prompts.pickCommand(rows)).toBeUndefined();
+    expect(posted).toHaveLength(1);
+  });
+
+  it("is no question of the Tab's, though one asked behind it is", async () => {
+    const asking: boolean[] = [];
+    const posted: HostPromptMessage[] = [];
+    const prompts = createDesktopPrompts({
+      dialogs: fakeDialogs().dialogs,
+      l10n,
+      logger: { log: () => {} },
+      page: { post: (message) => posted.push(message) },
+      showWindow: () => {},
+      onAsking: (now) => asking.push(now)
+    });
+    prompts.receive({ command: "hostPromptReady" });
+    const answer = (index: number, value: HostPromptAnswer) =>
+      prompts.receive({ command: "hostPromptAnswer", id: posted[index].id, answer: value });
+
+    void prompts.pickCommand(rows);
+    expect(asking).toEqual([]);
+    void prompts.input({ prompt: "Password" });
+    expect(asking).toEqual([true]);
+    answer(0, null);
+    expect(asking).toEqual([true]);
+    answer(1, "secret");
+    expect(asking).toEqual([true, false]);
+  });
+});
