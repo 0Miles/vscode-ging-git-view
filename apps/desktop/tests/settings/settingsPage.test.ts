@@ -123,7 +123,7 @@ describe("what the host does with the settings page's messages", () => {
 
     expect(s.config.autoFetchIntervalMinutes()).toBe(1);
     expect(s.changed).toEqual(["ging-git-view.autoFetch.intervalMinutes"]);
-    // The settings window is pushed every write that lands, this one included
+    // The settings page is pushed every write that lands, this one included
     // (#446); a reply as well would show the page the same value twice (#524).
     expect(s.replies).toEqual([]);
   });

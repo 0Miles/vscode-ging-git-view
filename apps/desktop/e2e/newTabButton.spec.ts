@@ -10,6 +10,7 @@ import { answerFolderDialog, clickMenu, openSettings, settingRow } from "./mainP
 import {
   focusedNewTabPage,
   focusedTabPage,
+  focusTab,
   forgetKeyboard,
   keyboardInTab,
   noteKeyboard,
@@ -188,7 +189,7 @@ const newTabAccelerator = (electronApp: ElectronApplication) =>
     ({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("ging.newTab")?.accelerator || null
   );
 
-test("New Tab brings the window forward with the keyboard in the new tab, one in front already and from the settings window alike (#588)", async () => {
+test("New Tab brings the window forward with the keyboard in the new tab, one in front already and from the settings' Tab alike (#588)", async () => {
   const repo = fixtureRepo();
   const electronApp = await launch("--repo", repo.path);
   const window = await windowOnGraph(electronApp, repo);
@@ -213,15 +214,17 @@ test("New Tab brings the window forward with the keyboard in the new tab, one in
   ];
   expect(await stripTabs(window)).toEqual(strip);
 
-  // From the settings window, where CmdOrCtrl+T is the menu's New Tab too:
-  // the window behind it comes forward, the keyboard in the new tab.
+  // From the settings' Tab, where CmdOrCtrl+T is the menu's New Tab too: the
+  // new tab there is comes in front of it, the keyboard in it.
   await openSettings(electronApp);
+  const [, , settingsTab] = await stripTabs(window);
+  expect(settingsTab).toMatchObject({ title: "Settings", focused: true });
   const before = await windowForward(electronApp);
   await forgetKeyboard(electronApp);
   expect(await clickMenu(electronApp, "ging.newTab")).toBe(true);
   await expect.poll(() => windowForward(electronApp)).toBeGreaterThan(before);
   await expect.poll(() => keyboardInTab(electronApp, blank.id)).toBe(true);
-  expect(await stripTabs(window)).toEqual(strip);
+  expect(await stripTabs(window)).toEqual([...strip, { ...settingsTab, focused: false }]);
   expect(await closeAndReadLog()).not.toContain("ERROR:");
 });
 
@@ -237,12 +240,15 @@ test("a graph shortcut set to CTRL/CMD + T takes the key from the menu's New Tab
   await expect.poll(() => newTabAccelerator(electronApp)).toBeNull();
 
   expect(await clickMenu(electronApp, "ging.newTab")).toBe(true);
-  await focusedNewTabPage(electronApp, 2);
-  expect((await stripTabs(window)).map(({ title }) => title)).toEqual([
+  await focusedNewTabPage(electronApp, 3);
+  const strip = await stripTabs(window);
+  expect(strip.map(({ title }) => title)).toEqual([
     path.basename(repo.path),
+    "Settings",
     "New Tab"
   ]);
 
+  await focusTab(window, strip[1].id);
   await find.selectOption({ label: "CTRL/CMD + F" });
   await expect.poll(() => newTabAccelerator(electronApp)).toBe("CmdOrCtrl+T");
   expect(await closeAndReadLog()).not.toContain("ERROR:");

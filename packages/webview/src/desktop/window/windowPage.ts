@@ -115,12 +115,13 @@ function tabEntry(existing: HTMLElement | undefined, tab: TabStripEntry, closeTa
   entry.classList.toggle("newTab", tab.newTab);
   entry.title = tab.tooltip;
   entry.querySelector(".tabTitle")!.textContent = tab.title;
-  // A standalone worktree Tab, told apart from a repository's (#516).
+  entry.classList.toggle("settings", tab.settings);
+  // A standalone worktree Tab, told apart from a repository's (#516), and the
+  // settings': what a Tab is of these it stays, so its icon is drawn once.
   const icon = entry.querySelector(".tabIcon");
-  if (tab.standalone && icon === null) {
-    entry.prepend(elementOf(`<span class="tabIcon">${svgIcons.worktree}</span>`));
-  }
-  if (!tab.standalone) icon?.remove();
+  const wanted = tab.settings ? svgIcons.settings : tab.standalone ? svgIcons.worktree : null;
+  if (wanted === null) icon?.remove();
+  else if (icon === null) entry.prepend(elementOf(`<span class="tabIcon">${wanted}</span>`));
   const close = entry.querySelector(".tabClose")!;
   close.setAttribute("title", closeTab);
   close.setAttribute("aria-label", closeTab);

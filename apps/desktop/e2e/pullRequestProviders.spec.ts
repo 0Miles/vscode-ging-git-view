@@ -8,7 +8,7 @@ import { type ElectronApplication, expect, type Page, test } from "@playwright/t
 import { isolatedGitEnv, makeFixtureRepo } from "./fixtureRepo";
 import { APP_DIR, launchApp } from "./launch";
 import { answerMessageBoxes, messageBoxes, openSettings, settingRow } from "./mainProcess";
-import { firstGraphDrawn, focusedTabPage } from "./tabPages";
+import { firstGraphDrawn, focusedTabPage, focusTab, stripTabs, windowPage } from "./tabPages";
 
 // Manage Pull Request Providers on the desktop host (#398): core's flow, run
 // in the main process from a failed Create Pull Request. Its notices are the
@@ -123,7 +123,6 @@ test("a provider configured from a failed Create Pull Request is asked in the pa
 
   const settings = await settingsOpened;
   await expect(settings.locator("html")).toHaveAttribute("data-ging-page", "settings");
-  expect(new URL(settings.url()).searchParams.get("setting")).toBe(KEY);
   const row = settingRow(settings, KEY);
   await expect(row).toBeInViewport();
   const saved = [
@@ -155,7 +154,7 @@ test("a provider configured from a failed Create Pull Request is asked in the pa
   expect(logged).not.toMatch(/ERROR:|"reportError"/);
 });
 
-test("a settings window already open shows the provider as soon as it is saved, without Show Setting (#446)", async () => {
+test("a settings Tab already open shows the provider as soon as it is saved, without Show Setting (#446)", async () => {
   const repo = makeFixtureRepo(env);
   cleanUp.push(repo.path);
   execFileSync("git", ["remote", "add", "origin", "https://git.example.com/owner/repo.git"], {
@@ -177,7 +176,9 @@ test("a settings window already open shows the provider as soon as it is saved, 
 
   // "Configure a Provider...", then Cancel where "Show Setting" is offered.
   await answerMessageBoxes(electronApp, [0, 1]);
-  await page.bringToFront();
+  // Asked in the graph's page: its Tab in front again, the settings' behind.
+  const window = await windowPage(electronApp);
+  await focusTab(window, (await stripTabs(window))[0].id);
   await requestCreatePullRequest(page, repo.path);
 
   const overlay = page.locator("#hostPrompt");
@@ -202,7 +203,7 @@ test("a settings window already open shows the provider as soon as it is saved, 
   expect(await settings.evaluate(() => (globalThis as Record<string, unknown>).notReloaded)).toBe(
     true
   );
-  // No other window opened for it: the window's, the Tab's and the settings'.
+  // No other page opened for it: the window's, the Tab's and the settings'.
   expect(electronApp.windows()).toHaveLength(3);
   expect(await messageBoxes(electronApp)).toEqual([
     expect.objectContaining({ buttons: ["Configure a Provider...", "Cancel"] }),

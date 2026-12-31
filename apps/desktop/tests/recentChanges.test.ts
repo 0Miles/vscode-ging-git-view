@@ -1458,7 +1458,7 @@ const entry = (folder: string): RecentChangeEntry => ({
 
 describe("openIfListed", () => {
   const ask = (sent: RecentChangeEntry[] | null, folder: string) => {
-    const open = vi.fn<(worktree: string) => void>();
+    const open = vi.fn<(entry: RecentChangeEntry) => void>();
     const log = vi.fn<(message: string) => void>();
     openIfListed(sent, folder, open, { log });
     return { opened: open.mock.calls, logged: log.mock.calls };
@@ -1466,7 +1466,7 @@ describe("openIfListed", () => {
 
   it("opens a worktree of the list the page was sent", () => {
     expect(ask([entry("/r/app"), entry("/r/app-fix")], "/r/app-fix").opened).toEqual([
-      ["/r/app-fix"]
+      [entry("/r/app-fix")]
     ]);
   });
 

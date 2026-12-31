@@ -151,7 +151,7 @@ import {
   createSettingsPageHandler,
   schemaLocale
 } from "./settings/settingsPage";
-import { createSettingsWindow, type SettingsWindow } from "./settingsWindow";
+import { createSettingsTab, type SettingsTabHost } from "./settingsTab";
 import { tellOfSettingWrites } from "./settingWrites";
 import { createSharedServices, desktopGitPath, type SharedServices } from "./sharedServices";
 import {
@@ -166,6 +166,7 @@ import {
 import { createStatisticsWindow, type StatisticsWindow } from "./statisticsWindow";
 import { tabMenuTemplate } from "./tabMenu";
 import { createTabsShowing } from "./tabsShowing";
+import { createTabTitles } from "./tabTitles";
 import {
   type AskedOpen,
   createTabTooltips,
@@ -185,6 +186,7 @@ import { type Theme, themeFor } from "./theme";
 import { readThemeChoice, writeThemeChoice } from "./themeChoice";
 import { createUpdateController, type UpdateController, updateKind } from "./updates";
 import { createWorktreeCleanupTab, type WorktreeCleanupTab } from "./worktreeCleanupTab";
+import { refusedMessage } from "./worktreeRefused";
 import { createWorktreeRemover } from "./worktreeRemoval";
 
 /**
@@ -201,8 +203,6 @@ const QUIT_WAITS_FOR_GIT_MS = 5_000;
 const SCHEME = "ging";
 const HOST = "app";
 const PAGE_URL = `${SCHEME}://${HOST}/`;
-/** The settings page's path (#397), in a window of its own. */
-const SETTINGS_PATH = "/settings";
 /** The Statistics page's path (#396), in a window of its own. */
 const STATISTICS_PATH = "/statistics";
 /** A Tab's page's path, the Tab's id in `TAB_ID_PARAM` (#393). */
@@ -251,8 +251,8 @@ type WelcomeTab = {
   opening: RepoOpening;
 };
 
-/** What a Tab's view shows: a graph, a notice in its place, or a new tab's
- *  Welcome page (`WelcomePage`, #501). Its page is built anew at each load of
+/** What a Tab's view shows: a graph, a notice in its place, a new tab's
+ *  Welcome page (`WelcomePage`, #501), or the settings (#397). Its page is built anew at each load of
  *  the view. */
 type TabPage = TabPageLike & {
   page: () => PageContent;
@@ -261,7 +261,7 @@ type TabPage = TabPageLike & {
   /** Its prompts, asked in its page: a graph's instance's, a new tab's own. */
   prompts: DesktopPrompts | null;
   /** The menu's commands that need no graph, as they run here: asked in its
-   *  page. None on a notice, which has no listener to ask on. */
+   *  page. None on a notice or the settings, which have no listener to ask on. */
   commands: AppCommands | null;
   /** Hand it a message its page posted. */
   deliver: (message: PageMessage) => void;
@@ -498,12 +498,12 @@ if (cliArgs !== null) {
   let hiding: MainWindowHiding | null = null;
   /** The app is quitting: its windows close, the main one never hidden. */
   let quitting = false;
-  let settingsWindow: SettingsWindow | null = null;
+  let settingsTab: SettingsTabHost | null = null;
   let statisticsWindow: StatisticsWindow | null = null;
   /** The window's Tabs (tabWindow.ts), once the window is there. */
   let tabWindow: TabWindow<WebContentsView, TabPage, WelcomePage> | null = null;
   /** The window was there and has gone: the app is quitting, or quits once
-   *  the Settings or Statistics window left open closes. Hidden (#752), it has
+   *  the Statistics window left open closes. Hidden (#752), it has
    *  not gone. */
   let windowGone = false;
   /** The window's page has said it listens, since it last started loading. */
@@ -581,6 +581,8 @@ if (cliArgs !== null) {
       loadWorktrees(createRepoGitClients({ gitPath: desktopGitPath }).gitClientFor(worktree)),
     onLearned: () => postWindowState()
   });
+  /** What the strip calls each repository's Tab. */
+  const tabTitles = createTabTitles();
   /** Which Tab shows a worktree, as the Worktrees views mark it on every
    *  send (#516): by the folders' real paths learned off this thread, once
    *  each, never the disk as they send (#613). */
@@ -596,7 +598,7 @@ if (cliArgs !== null) {
   /** The application menu's commands. Each looks up where it runs when it is
    *  clicked, not when the menu was built, and never from the window a click
    *  hands it — `MenuItem.click()` hands none (#396). The app has one window
-   *  with Tabs (#393), so whichever window has the keyboard — a settings or
+   *  with Tabs (#393), so whichever window has the keyboard — a
    *  statistics window included — the target is that window's focused Tab, a
    *  new tab's Welcome page included (#501). The template enables only what
    *  has a target; one that is gone by the click does nothing.
@@ -618,7 +620,7 @@ if (cliArgs !== null) {
         if (commands) void run(commands);
       });
     /** `run` where it can ask: the focused Tab's instance, or a new tab's
-     *  Welcome page. A Tab with a notice has neither. */
+     *  Welcome page. A Tab with a notice has neither, nor the settings'. */
     const asking = (run: (commands: AppCommands) => unknown): (() => void) =>
       inWindow(() => {
         const commands = focusedTab()?.content.page.commands;
@@ -638,7 +640,7 @@ if (cliArgs !== null) {
         });
       };
     return {
-      openSettings: () => settingsWindow?.open(),
+      openSettings: () => settingsTab?.open(),
       newTab: () => openNewTab(),
       nextTab: inWindow(() => switchTab(1)),
       previousTab: inWindow(() => switchTab(-1)),
@@ -718,7 +720,7 @@ if (cliArgs !== null) {
     const focused = focusedTab();
     const template = appMenuTemplate(shared.l10n, menuCommands, process.platform, {
       // A new tab's Welcome page, as `null` (#501).
-      focus: menuFocus(focused === null || !isRepoTab(focused) ? null : focused.content.page),
+      focus: menuFocus(focused === null || isNewTab(focused) ? null : focused.content.page),
       // Open Recent's entries: the Welcome page's list, as it stands.
       recentRepos: recent?.list().map((entry) => entry.path) ?? [],
       sideViewsShown: shared.sideViewLayout.get().shown,
@@ -772,7 +774,18 @@ if (cliArgs !== null) {
     if (shared === null) return;
     const repos = shared.repoSource.getRepos();
     const { l10n } = shared;
-    const newTab = l10n.t("desktop.tab.newTab");
+    const list = tabWindow?.tabs.list() ?? [];
+    // A repository's Tab by its repository, and by the branch of a linked
+    // worktree it shows; a standalone worktree Tab by its folder (#516). A new
+    // tab says what it is (#501), and so do the settings.
+    const repoTabs = list.filter(isRepoTab);
+    const named = tabTitles.of(
+      repoTabs.map((tab) => tab.content),
+      (repo) => repos[repo]?.customName ?? undefined
+    );
+    const titles = new Map(repoTabs.map((tab, i) => [tab.id, named[i]]));
+    const ownTitle = (tab: { settings: boolean }) =>
+      l10n.t(tab.settings ? "desktop.settings.title" : "desktop.tab.newTab");
     const message: WindowStateMessage = {
       command: "windowState",
       tabs:
@@ -780,17 +793,11 @@ if (cliArgs !== null) {
           ? []
           : tabStripEntries(
               tabWindow.tabs,
-              // Its current worktree's: what its graph shows (#506). A
-              // standalone worktree Tab's is its folder's name, and its
-              // tooltip names its repository too (#516). A new tab says
-              // what it is (#501).
-              (tab) =>
-                isRepoTab(tab)
-                  ? (!tab.content.standalone && repos[tab.content.worktree]?.customName) ||
-                    path.basename(tab.content.worktree)
-                  : newTab,
+              (tab) => titles.get(tab.id) ?? ownTitle(tab),
               (tab) => tab.content.page.asking,
-              (tab) => (isRepoTab(tab) ? tabTooltips.tooltip(l10n, tab.content) : newTab),
+              // Its current worktree's: what its graph shows (#506); a
+              // standalone worktree Tab's names its repository too (#516).
+              (tab) => (isRepoTab(tab) ? tabTooltips.tooltip(l10n, tab.content) : ownTitle(tab)),
               (tab) => isRepoTab(tab) && tab.content.standalone
             ),
       strings: {
@@ -1087,8 +1094,6 @@ if (cliArgs !== null) {
   ipcMain.on(
     CHANNELS.webviewMessage,
     (event, message: RequestMessage | HostPromptReply | SideViewRequest | SideViewUiReport) => {
-      // The settings window's page talks to the settings, never to an instance.
-      if (settingsWindow?.deliver(event.sender, message)) return;
       if (win !== null && event.sender === win.webContents) {
         fromWindowPage(message);
         return;
@@ -1265,10 +1270,8 @@ if (cliArgs !== null) {
       const on = iconShown();
       menuBarIcon?.set(on);
       if (on || hiding?.isHidden() !== true) return;
-      // The window is only ever hidden with the icon there to bring it back:
-      // shown again, behind the settings this was asked in.
+      // The window is only ever hidden with the icon there to bring it back.
       hiding.showIfHidden();
-      settingsWindow?.open();
     };
 
     const handleSettings = createSettingsPageHandler({
@@ -1297,20 +1300,22 @@ if (cliArgs !== null) {
           }
         : null
     });
-    settingsWindow = createSettingsWindow({
-      url: `${PAGE_URL}${SETTINGS_PATH.slice(1)}`,
-      createWindow,
+    const settingsHost = createSettingsTab({
+      openTab: () => {
+        if (tabWindow === null || tabWindow.tabs.disposed()) return;
+        tabWindow.openSettings();
+      },
       handle: handleSettings,
-      opener: linksOut,
       logger,
       // Only ever a key the app has: the one Show Setting names.
       valueOf: (key) => host.settings.get(key)
     });
-    // Every write, whoever made it, reaches the settings window and each
+    settingsTab = settingsHost;
+    // Every write, whoever made it, reaches the settings' Tab and each
     // graph instance (#446), for as long as the app runs, as its settings do.
     tellOfSettingWrites({
       settings: host.settings,
-      settingsWindow,
+      settingsTab: settingsHost,
       instances: () =>
         tabList().flatMap((tab) => (tab.content.page.instance ? [tab.content.page.instance] : []))
     });
@@ -1324,7 +1329,7 @@ if (cliArgs !== null) {
       l10n: host.l10n,
       opener: linksOut
     });
-    // Its Settings… entry (CmdOrCtrl+,) opens the window above.
+    // Its Settings… entry (CmdOrCtrl+,) opens the Tab above.
     syncMenu();
     const settingsPage = (): PageContent => ({
       settings: {
@@ -1347,7 +1352,6 @@ if (cliArgs !== null) {
 
     serveApp((url) => {
       if (url.pathname === "/") return { window: true };
-      if (url.pathname === SETTINGS_PATH) return settingsPage();
       if (url.pathname === STATISTICS_PATH) {
         const document = statisticsWindow?.document(currentTheme()) ?? null;
         return document === null ? null : { document };
@@ -1419,7 +1423,7 @@ if (cliArgs !== null) {
         prompts,
         currentRepo: () => null,
         gitClientFor: createRepoGitClients({ gitPath: host.gitPath }).gitClientFor,
-        revealSetting: (key) => settingsWindow?.reveal(key)
+        revealSetting: (key) => settingsTab?.reveal(key)
       });
     // Only Version Information, which asks in a system dialog, runs here.
     windowCommands = commandsWithoutRepo(dialogsOnly());
@@ -1595,7 +1599,11 @@ if (cliArgs !== null) {
               // As the remover asks it (#620), by spellings learned off this
               // thread: asked of every row the view sends (#613).
               asking: (worktree) => tabsShowing.asking(worktree, tabAsks),
-              listed: (paths) => void tabsShowing.learn(paths),
+              listed: (entries) => {
+                void tabsShowing.learn(entries.map((entry) => entry.path));
+                // The branch the Tab is titled by, a checkout there since too.
+                if (tabTitles.listed(repo, entries)) postWindowState();
+              },
               cleanup: cleanupOf(view)
             },
         // In front, its own Tab kept: a standalone worktree Tab's added
@@ -1605,7 +1613,7 @@ if (cliArgs !== null) {
         prompts,
         postSideView: post,
         extensionState: state,
-        revealSetting: (key) => settingsWindow?.reveal(key),
+        revealSetting: (key) => settingsTab?.reveal(key),
         postDiff: post,
         // The application menu's File History… (#408) and Blame File…
         // (#409): a file of the Tab's repository, in the system's dialog
@@ -1785,7 +1793,7 @@ if (cliArgs !== null) {
             forgetRecent(message.path);
             break;
           case "openChangedWorktree":
-            openIfListed(sentChanges, message.path, openHere, logger);
+            openIfListed(sentChanges, message.path, (entry) => openHere(entry.path), logger);
             break;
           case "addScanDirectory":
             void pickFolders(dialogsFor(owner), host.l10n.t("desktop.folderDialog.scan")).then(
@@ -1906,6 +1914,21 @@ if (cliArgs !== null) {
         };
       },
       welcomePage,
+      settingsPage: (view) => {
+        const { deliver, pageLoading, dispose } = settingsHost.page(sendTo(view.webContents));
+        return {
+          graph: false,
+          page: settingsPage,
+          instance: null,
+          prompts: null,
+          commands: null,
+          deliver,
+          pageLoading,
+          asking: false,
+          busy: () => false,
+          dispose
+        };
+      },
       load: (view, id) =>
         void view.webContents.loadURL(`${PAGE_URL}${TAB_PATH.slice(1)}?${TAB_ID_PARAM}=${id}`),
       disposeView: (view) => {
@@ -1916,8 +1939,8 @@ if (cliArgs !== null) {
         }
         if (!view.webContents.isDestroyed()) view.webContents.close();
       },
-      // New Tab, or the menu's Clone or Init, asked in any of the app's
-      // windows — the settings or statistics window's too — brings this one
+      // New Tab, the settings, or the menu's Clone or Init, asked in any of the
+      // app's windows — the statistics window's too — brings this one
       // forward, the keyboard in the Tab asked for: off the strip's + button
       // when it was in front already, which moved nothing (#588).
       reveal: (tab) => {
@@ -1997,6 +2020,34 @@ if (cliArgs !== null) {
     // meanwhile is theirs (#502). Asked with no page: in system dialogs.
     menuOpening = repoOpening(dialogsOnly(), () => askOpen(emptyFocusedNewTab()?.id));
 
+    /** Open `worktree`, one of `repository`'s, as the menu bar icon's menu
+     *  lists both: in the Tab showing it, or else a linked worktree in a
+     *  standalone worktree Tab of its own and the main one in its repository's
+     *  Tab — an empty new tab in front becoming that Tab. */
+    const openListed = async (worktree: string, repository: string): Promise<void> => {
+      const window = tabWindow;
+      if (window === null || window.tabs.disposed()) return;
+      const into = emptyFocusedNewTab()?.id;
+      try {
+        const [shown, of] = [window.resolve(worktree), window.resolve(repository)];
+        const tab = await window.openListed(shown, of, { into });
+        if (isRefusal(tab)) {
+          await dialogsFor(owner).showMessageBox({
+            type: "error",
+            message: refusedMessage(host.l10n, worktree, tab, "open")
+          });
+          return;
+        }
+        // Known from now on, and first on the recent list, as any repository
+        // opened is (`openAsked`): a scan may have found it.
+        host.repoSource.addRepo(tab.content.repository);
+        recent?.opened(tab.content.repository, tab.content.repositoryKey ?? undefined);
+        syncMenu();
+      } catch (e: unknown) {
+        logger.logError(`tabs: opening ${worktree} failed: ${String(e)}`);
+      }
+    };
+
     if (mac) {
       /** Make GING the active app: a click on its icon leaves the app the user
        *  was in active, and a window shown behind that one's. */
@@ -2008,12 +2059,10 @@ if (cliArgs !== null) {
         changed: () => recentChanges?.list() ?? null,
         check: checkRecent,
         commands: {
-          // As the menu's Open Recent opens one: in the Tab showing it, an
-          // empty new tab in front, or a Tab of its own.
-          openWorktree: (worktree) => {
+          openWorktree: ({ path: worktree, repo }) => {
             activate();
             hiding?.bringForward();
-            openInTab(worktree, emptyFocusedNewTab()?.id);
+            void openListed(worktree, repo);
           },
           show: () => {
             activate();
@@ -2021,7 +2070,7 @@ if (cliArgs !== null) {
           },
           openSettings: () => {
             activate();
-            settingsWindow?.open();
+            settingsTab?.open();
           }
         },
         logger

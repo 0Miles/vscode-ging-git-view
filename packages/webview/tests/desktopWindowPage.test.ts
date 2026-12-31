@@ -31,7 +31,8 @@ const STATE: WindowStateMessage = {
       focused: false,
       asking: true,
       standalone: false,
-      newTab: false
+      newTab: false,
+      settings: false
     },
     {
       id: 7,
@@ -40,7 +41,8 @@ const STATE: WindowStateMessage = {
       focused: true,
       asking: false,
       standalone: false,
-      newTab: false
+      newTab: false,
+      settings: false
     }
   ],
   strings: { closeTab: "Close Tab", newTab: "New Tab" }
@@ -93,7 +95,8 @@ describe("the desktop entry on the window's page", () => {
       focused: false,
       asking: false,
       standalone: true,
-      newTab: false
+      newTab: false,
+      settings: false
     };
     hear({ ...STATE, tabs: [...STATE.tabs, worktreeTab] });
 
@@ -105,6 +108,20 @@ describe("the desktop entry on the window's page", () => {
     // Drawn in place again, it keeps the one icon.
     hear({ ...STATE, tabs: [...STATE.tabs, { ...worktreeTab, focused: true }] });
     expect(tabs()[2].querySelectorAll(".tabIcon")).toHaveLength(1);
+  });
+
+  it("marks the settings' Tab with a gear, drawn once", async () => {
+    await load();
+    const settingsTab = { ...STATE.tabs[0], id: 9, title: "Settings", settings: true };
+    hear({ ...STATE, tabs: [...STATE.tabs, settingsTab] });
+    hear({ ...STATE, tabs: [...STATE.tabs, { ...settingsTab, focused: true }] });
+
+    expect(tabs()[2].classList.contains("settings")).toBe(true);
+    expect(tabs()[2].querySelectorAll(".tabIcon")).toHaveLength(1);
+    const drawn = document.createElement("div");
+    drawn.innerHTML = svgIcons.settings;
+    expect(tabs()[2].querySelector(".tabIcon")!.innerHTML).toBe(drawn.innerHTML);
+    expect(tabs()[0].classList.contains("settings")).toBe(false);
   });
 
   it("asks the host to focus a Tab clicked, and to close one whose close button is", async () => {
@@ -136,7 +153,8 @@ describe("the desktop entry on the window's page", () => {
       focused: false,
       asking: true,
       standalone: false,
-      newTab: true
+      newTab: true,
+      settings: false
     };
     hear({ ...STATE, tabs: [...STATE.tabs, newTab] });
 
@@ -176,7 +194,8 @@ describe("the desktop entry on the window's page", () => {
           focused: true,
           asking: false,
           standalone: false,
-          newTab: false
+          newTab: false,
+          settings: false
         },
         { ...STATE.tabs[0], asking: false }
       ]

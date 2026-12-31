@@ -154,6 +154,9 @@ function setUp({ bare = false }: { bare?: boolean } = {}) {
     welcomePage: () => {
       throw new Error("no new tab is opened here");
     },
+    settingsPage: () => {
+      throw new Error("the settings are not opened here");
+    },
     load: (view, id) => view.loads.push(id),
     disposeView: () => {},
     reveal: () => {},

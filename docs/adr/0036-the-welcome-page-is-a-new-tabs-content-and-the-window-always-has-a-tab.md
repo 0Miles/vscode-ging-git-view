@@ -53,6 +53,16 @@ _(2026-12-23,#762:Welcome page 的版面 —— 說明、入口、最近使用�
 - **視窗永遠有 Tab 只在 [tabs.ts](../../apps/desktop/src/tabs.ts) 維持。** `Tabs.ensureOne` 在一個 Tab 都沒有、視窗還在時開一個新分頁;`close` 與 `TabWindow.restore` 都經過它，restore 中途丟例外也一樣(在 `finally` 裡),不再留下空視窗。
 - **開到一個問的期間被關掉的 Tab。** `openRepo` 要切換的 Tab 在 `confirmLeave` 期間被關掉時，照當下的 Tab 重新決定(通常是另開一個 Tab),不再回傳已關閉的 Tab。
 
+## 補記(2026-12-31)
+
+**設定頁也是 Tab,不再開自己的視窗。取代 ADR-0031 的 #397 補記中「開在自己的視窗裡，從 `ging://app/settings` 提供」的部分。「`Tab.repo` 是 `null` 就是新分頁」從此不成立，見第一點;其餘仍然成立。**
+
+- **`Tab.settings` 標出設定分頁。** 它的 `repo` 也是 `null`,所以 `isNewTab` 是 `repo` 為 `null` 而且不是設定分頁;`isRepoTab` 不變，只看存放庫 Tab 的地方(保存、`find`、worktree 的切換與移除)因此不必改。它不會被「空的新分頁」規則選中，存放庫不會開在它裡面。
+- **至多一個。** `Tabs.openSettings` 已有設定分頁就聚焦它，沒有就在最後面開一個。它不跨工作階段保存。關掉它和關掉其他 Tab 一樣，見下一點;它是最後一個時補一個新分頁。
+- **關掉前景的 Tab,回到它之前在前面的那一個**,不論兩者是哪一種 Tab、在分頁列的什麼位置。原本是聚焦右邊、沒有才左邊的那一個，從設定分頁或臨時開的分頁離開時會落到不相干的存放庫。[tabs.ts](../../apps/desktop/src/tabs.ts) 因此記著 Tab 在前面的先後;從沒到過前面的(在背景開的)排在最後，先開的先。先後不跨工作階段保存：還原的 Tab 以還原的順序算，存成 active 的最後。
+- **頁面和其他 Tab 一樣從 `ging://app/tab?id=N` 載入**,`data-ging-page="settings"`。「顯示設定」不再用 `?setting=` 帶那一列，一律等頁面送出 `settingsPageReady` 後送 `revealSetting`([settingsTab.ts](../../apps/desktop/src/settingsTab.ts))。
+- **設定分頁在前面時，選單的圖形命令沒有對象**,和顯示「無法開啟」的 Tab 相同(`menuFocus` 是 `notice`)。
+
 ## 為什麼未來的讀者會困惑
 
 - **ADR-0031 與 ADR-0032 的 #461 補記說 clone 時把 Welcome page 帶到前面，這裡卻沒有這回事。** #461 要的是「有 Tab 時也能 clone」,當時 Welcome page 不是 Tab,只能把它疊到所有 Tab 前面;現在 clone 在新分頁裡進行，新分頁本身就是可以聚焦的 Tab,不需要另一套「帶到前面、記住原本的 Tab、再帶回去」的狀態。

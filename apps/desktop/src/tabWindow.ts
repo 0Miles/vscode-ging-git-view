@@ -3,12 +3,13 @@
  * and shows one of its worktrees at a time — its Current repository — or, a
  * standalone worktree Tab (#516), one worktree and only that one; or it is a
  * new tab (#501), on no repository yet, showing the Welcome page in a view of
- * its own until a repository opened from it takes its place. A working tree
+ * its own until a repository opened from it takes its place; or it is the
+ * settings', one at most. A working tree
  * is shown by one Tab at a time (`branchFilterStore` counts on it). Which
  * repository a request names among the Tabs and the known repositories,
  * opening it in a Tab — a new tab's, where it stands — or focusing the one it
  * is open in, switching a Tab to another of its worktrees, bringing back the
- * Tabs a session was left with (never its new tabs), and where each Tab's
+ * Tabs a session was left with (never its new tabs, nor the settings'), and where each Tab's
  * view goes in the window. The views and what they show are made by the
  * factories handed in — Electron's in main.ts, fakes in the tests. */
 
@@ -69,11 +70,19 @@ export type NewTabContent<V, W extends TabPageLike> = {
   page: W;
 };
 
-/** What a Tab holds: a repository's, or a new tab's — which one is the
- *  Tab's `repo` to say (`isRepoTab`, `isNewTab`), not its content's. */
+/** What the settings' Tab holds: its view and the settings page in it. As a
+ *  new tab, it is on no repository and is not kept across sessions. */
+export type SettingsTabContent<V, P extends TabPageLike> = {
+  view: V;
+  page: P;
+};
+
+/** What a Tab holds: a repository's, a new tab's or the settings' — which one
+ *  is the Tab's to say (`isRepoTab`, `isNewTab`), not its content's. */
 export type TabContent<V, P extends TabPageLike, W extends TabPageLike = P> =
   | RepoTabContent<V, P>
-  | NewTabContent<V, W>;
+  | NewTabContent<V, W>
+  | SettingsTabContent<V, P>;
 
 /** A repository's Tab, as `isRepoTab` tells it from a new tab. */
 export type RepoTab<V, P extends TabPageLike> = Tab<RepoTabContent<V, P>> & { repo: string };
@@ -81,13 +90,20 @@ export type RepoTab<V, P extends TabPageLike> = Tab<RepoTabContent<V, P>> & { re
 /** A new tab (#501), as `isNewTab` tells it from a repository's Tab. */
 export type NewTab<V, W extends TabPageLike> = Tab<NewTabContent<V, W>> & { repo: null };
 
-/** A Tab of the window: a repository's, or a new tab. Its `repo` tells which
- *  (ADR-0036), and nothing else does (#590). */
+/** The settings' Tab (`Tab.settings`). */
+export type SettingsTab<V, P extends TabPageLike> = Tab<SettingsTabContent<V, P>> & {
+  repo: null;
+  settings: true;
+};
+
+/** A Tab of the window: a repository's, a new tab, or the settings'. Its
+ *  `repo` and `settings` tell which (ADR-0036), and nothing else does (#590). */
 export type WindowTab<V, P extends TabPageLike, W extends TabPageLike = P> =
   | RepoTab<V, P>
-  | NewTab<V, W>;
+  | NewTab<V, W>
+  | SettingsTab<V, P>;
 
-/** Whether `tab` is a repository's Tab, not a new tab: it is on a
+/** Whether `tab` is a repository's Tab, not a new tab nor the settings': it is on a
  *  repository (`Tab.repo`, ADR-0036). */
 export function isRepoTab<V, P extends TabPageLike, W extends TabPageLike = P>(
   tab: Tab<TabContent<V, P, W>>
@@ -95,11 +111,12 @@ export function isRepoTab<V, P extends TabPageLike, W extends TabPageLike = P>(
   return tab.repo !== null;
 }
 
-/** Whether `tab` is a new tab (#501): on no repository yet (`Tab.repo`). */
+/** Whether `tab` is a new tab (#501): on no repository yet (`Tab.repo`), and
+ *  not the settings'. */
 export function isNewTab<V, P extends TabPageLike, W extends TabPageLike = P>(
   tab: Tab<TabContent<V, P, W>>
 ): tab is NewTab<V, W> {
-  return tab.repo === null;
+  return tab.repo === null && !tab.settings;
 }
 
 /** A worktree refused before any Tab shows it (`TabWindowDeps.unusable`,
@@ -171,15 +188,17 @@ export type TabWindowDeps<V, P extends TabPageLike, W extends TabPageLike = P> =
   noticePage(persisted: string): P;
   /** A new tab's page in `view` (#501): the Welcome page. */
   welcomePage(view: V): W;
+  /** The settings' page in `view`. */
+  settingsPage(view: V): P;
   /** Load Tab `id`'s page in `view`, the first time or anew. */
   load(view: V, id: number): void;
   /** Done with a Tab's view, once its page is disposed of. */
   disposeView(view: V): void;
-  /** The user asked for `tab` (`emptyNewTab`): the window comes to the front,
-   *  from behind the settings or statistics window too, and the keyboard goes
+  /** The user asked for `tab` (`emptyNewTab`, `openSettings`): the window comes
+   *  to the front, from behind the statistics window too, and the keyboard goes
    *  into the Tab's view — also when it was in front already, the keyboard
    *  then on the strip's + button (#588). */
-  reveal(tab: NewTab<V, W>): void;
+  reveal(tab: NewTab<V, W> | SettingsTab<V, P>): void;
   /** After every change to the Tabs, their order or focus, or the worktree
    *  one shows, once it is saved. */
   onChange(): void;
@@ -231,6 +250,10 @@ export type TabWindow<V, P extends TabPageLike, W extends TabPageLike = P> = {
    *  else a new tab opened after the others (#501). The user asked for it:
    *  it is revealed (`TabWindowDeps.reveal`), in front already or not (#588). */
   emptyNewTab(): NewTab<V, W>;
+  /** The settings in their Tab, one at most, focused: the one open, else one
+   *  opened after the others. The user asked for it: it is revealed, as
+   *  `emptyNewTab` is. */
+  openSettings(): SettingsTab<V, P>;
   /** The focused Tab when it is an empty new tab as `emptyNewTab` tells one
    *  — nothing under way in it, no repository asked to open into it — else
    *  null: what a repository opened from the menu or by a launch takes the
@@ -268,11 +291,22 @@ export type TabWindow<V, P extends TabPageLike, W extends TabPageLike = P> = {
    *  tree is in one Tab at a time. Refused, nothing opened, unless it is told
    *  one of the repository's worktrees to show now, as `switchWorktree` tells
    *  it (#610). In the `background` (#510), nothing is focused: the Tab in
-   *  front stays. */
+   *  front stays. Opened `into` an empty new tab, that one becomes its Tab
+   *  where it stands, or — a Tab showing it already — is closed, as for
+   *  `openRepo`; it is not brought forward once the user has left it. */
   openStandalone(
     worktree: string,
     repository: string,
-    options?: { background?: boolean }
+    options?: { background?: boolean; into?: number }
+  ): Promise<RepoTab<V, P> | WorktreeRefusal>;
+  /** Open `worktree`, one of `repository`'s as a list names both: a linked
+   *  worktree in a standalone worktree Tab (`openStandalone`), its repository's
+   *  Tab left on what it shows; the repository's own in its repository's Tab
+   *  (`openRepo`). */
+  openListed(
+    worktree: string,
+    repository: string,
+    options?: { into?: number }
   ): Promise<RepoTab<V, P> | WorktreeRefusal>;
   /** Settles once every open, switch and restore asked before it has
    *  (#619): the Tabs as they leave them, nothing changed of its own. */
@@ -331,8 +365,8 @@ export function layoutTabViews<T>(
 }
 
 /** The Tabs as the strip shows them: each by `title`, with `tooltip`, a
- *  standalone worktree Tab (#516) and a new tab (#501) told apart, the
- *  focused one marked, and one `asking` only behind another, since the one in
+ *  standalone worktree Tab (#516), a new tab (#501) and the settings' told
+ *  apart, the focused one marked, and one `asking` only behind another, since the one in
  *  front shows its prompt itself. */
 export function tabStripEntries<C>(
   tabs: Pick<Tabs<C>, "list" | "focused">,
@@ -349,7 +383,8 @@ export function tabStripEntries<C>(
     focused: tab === focused,
     asking: tab !== focused && asking(tab),
     standalone: standalone(tab),
-    newTab: tab.repo === null
+    newTab: tab.repo === null && !tab.settings,
+    settings: tab.settings
   }));
 }
 
@@ -785,26 +820,31 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
   const setRepository = (tab: OpenTab, repository: string) =>
     tabStates.setRepository(tab.content.state, repository);
 
-  /** New tab `blank` becomes the Tab of `worktree` where it stands (#501):
-   *  its Welcome page gives way to the graph, in the same view. All or
+  /** New tab `blank` becomes the Tab of `worktree` where it stands (#501),
+   *  its repository's or a `standalone` one: its Welcome page gives way to the graph, in the same view. All or
    *  nothing (#590): the graph's page is made first, and only then is the
    *  new tab keyed by its repository and given it — a page that cannot be
    *  made throws, the new tab left as it was. */
   const becomeRepoTab = (
     blank: Blank,
     worktree: string,
-    { key, repository, identified }: { key: string; repository: string; identified: boolean },
+    {
+      key,
+      repository,
+      repositoryKey,
+      standalone = false
+    }: { key: string; repository: string; repositoryKey: string | null; standalone?: boolean },
     movedOn: boolean
   ): OpenTab => {
     const { view, page: welcome } = blank.content;
-    const state = tabStates.newTab(worktree, repository);
+    const state = tabStates.newTab(worktree, repository, { standalone });
     const content = repoContent(
       view,
       state,
-      deps.graphPage(view, worktree, state, false),
+      deps.graphPage(view, worktree, state, standalone),
       worktree,
-      identified,
-      identified ? key : null
+      standalone || repositoryKey !== null,
+      repositoryKey
     );
     if (!tabs.rekey(blank.id, key)) {
       letGoOf(content.page, `the page made for ${worktree}`);
@@ -949,7 +989,12 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     }
     if (blank !== null) {
       return byStep(() =>
-        becomeRepoTab(blank, worktree, { key, repository, identified }, stayBehind())
+        becomeRepoTab(
+          blank,
+          worktree,
+          { key, repository, repositoryKey: identified ? key : null },
+          stayBehind()
+        )
       );
     }
     const { tab } = byStep(() =>
@@ -988,6 +1033,17 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     tabs.focus(tab.id);
     // In front already, the focus did not move and the keyboard would stay
     // where it was; and the window may be behind another of the app's.
+    deps.reveal(tab);
+    return tab;
+  };
+
+  const openSettings = (): SettingsTab<V, P> => {
+    const tab = tabs.openSettings((id) => {
+      const view = deps.makeView();
+      const content: SettingsTabContent<V, P> = { view, page: deps.settingsPage(view) };
+      deps.load(view, id);
+      return content;
+    }) as SettingsTab<V, P>;
     deps.reveal(tab);
     return tab;
   };
@@ -1083,6 +1139,14 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
       return "switched";
     });
 
+  /** New tab `id` while it is one with nothing under way in it. */
+  const idleNewTab = (id: number | undefined): Blank | null => {
+    const tab = newTabOf(id);
+    return tab !== null && !tab.content.page.busy() ? tab : null;
+  };
+  /** Whether the user has left new tab `id`, which something is opening into. */
+  const movedFrom = (id: number | undefined) => id !== undefined && focusedId() !== id;
+
   /** The key of `repository`, a worktree is opened standalone of (#610):
    *  told by its repository's Tab; else by git, of the folder it is named
    *  by; else — that folder gone, as a bare repository's first worktree a
@@ -1104,9 +1168,10 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
   const openStandalone = (
     worktree: string,
     repository: string,
-    { background = false }: { background?: boolean } = {}
-  ) =>
-    inTurn(async (): Promise<OpenTab | WorktreeRefusal> => {
+    { background = false, into }: { background?: boolean; into?: number } = {}
+  ) => {
+    if (into !== undefined) claim(into);
+    const opening = inTurn(async (): Promise<OpenTab | WorktreeRefusal> => {
       const key = await standaloneKeyFor(repository);
       const refused = await refusedFor(key, worktree);
       if (refused !== null) return refused;
@@ -1119,12 +1184,27 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
       if (shownIn !== undefined) {
         logger.log(`tabs: ${worktree} is shown in a Tab already, focusing it`);
         if (!shownIn.content.page.graph) await show(shownIn, worktree);
-        byStep(() =>
-          tabs.focused() === shownIn || background ? changed() : tabs.focus(shownIn.id)
-        );
+        const blank = idleNewTab(into);
+        const stay = background || movedFrom(into);
+        byStep(() => {
+          if (tabs.focused() === shownIn || stay) changed();
+          else tabs.focus(shownIn.id);
+          // The new tab it was asked from goes, as `place` closes it.
+          if (blank !== null) tabs.close(blank.id);
+        });
         return shownIn;
       }
       repoSource.addRepo(worktree);
+      const blank = idleNewTab(into);
+      if (blank !== null) {
+        const as = {
+          key: standaloneKey(worktree),
+          repository,
+          repositoryKey: key,
+          standalone: true
+        };
+        return byStep(() => becomeRepoTab(blank, worktree, as, background || movedFrom(into)));
+      }
       logger.log(
         `tabs: opening ${worktree} of ${repository} in a Tab of its own${background ? ", behind the others" : ""}`
       );
@@ -1140,7 +1220,7 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
               deps.graphPage(view, worktree, state, true),
               worktree,
               true,
-              null
+              key
             );
           },
           { background }
@@ -1149,6 +1229,17 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
       deps.load(tab.content.view, tab.id);
       return tab as OpenTab;
     });
+    return into === undefined ? opening : opening.finally(() => unclaim(into));
+  };
+
+  const openListed = (
+    worktree: string,
+    repository: string,
+    { into }: { into?: number } = {}
+  ): Promise<OpenTab | WorktreeRefusal> =>
+    sameFolder(worktree, repository)
+      ? openRepo(worktree, { into })
+      : openStandalone(worktree, repository, { into });
 
   const settled = () => inTurn(async () => {});
 
@@ -1425,12 +1516,14 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
     ask: (into?: number, options?: { background?: boolean }) =>
       ask(into, options?.background ?? false),
     emptyNewTab,
+    openSettings,
     focusedEmptyNewTab,
     askInEmptyNewTab,
     close,
     closeMany,
     switchWorktree,
     openStandalone,
+    openListed,
     settled,
     holds,
     restore

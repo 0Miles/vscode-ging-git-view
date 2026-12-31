@@ -67,12 +67,6 @@ export type SettingsPageState = {
   strings: SettingsPageStrings;
 };
 
-/** The query parameter of the settings page's URL naming the setting the page
- *  opens at, its row scrolled into view: how the host shows one setting, as
- *  VS Code's settings editor does for "show the setting", in a window it opens
- *  for it. In one already open, it sends `revealSetting` instead. */
-export const SETTING_PARAM = "setting";
-
 /** The settings page's word that its `message` listener is up: what the host
  *  sends before then is lost, so it holds it until this comes (#524). */
 export const SETTINGS_PAGE_READY = "settingsPageReady";
@@ -99,9 +93,10 @@ export type SettingsResponse = {
 };
 
 /** Host → page, unasked: bring setting `key`'s row into view and mark it. How
- *  the host shows one setting in a settings window already open, whose page
- *  is not reloaded for it — that would drop what the user has typed and not
- *  yet sent. The host sends the setting's value first, as a `settingUpdated`. */
+ *  the host shows one setting, as VS Code's settings editor does for "show the
+ *  setting": a page open already is not reloaded for it — that would drop what
+ *  the user has typed and not yet sent. The host sends the setting's value
+ *  first, as a `settingUpdated`. */
 export type SettingsReveal = { command: "revealSetting"; key: string };
 
 /** Everything the host sends a settings page. */
