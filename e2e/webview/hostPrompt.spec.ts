@@ -105,6 +105,99 @@ test("a pick narrows its rows as the filter is typed, and answers the row chosen
   expect(await answers(page)).toEqual([{ command: "hostPromptAnswer", id: 3, answer: 2 }]);
 });
 
+/** The command palette over three commands, two of them run lately. */
+const palette = (id: number) =>
+  prompt(id, {
+    kind: "commands",
+    items: [
+      {
+        label: "存放庫: 顯示統計",
+        detail: "Repository: Show Statistics",
+        separatorAbove: "recent"
+      },
+      { label: "File: New Tab", keybinding: "Ctrl+T" },
+      { label: "View: Side Views", separatorAbove: "others" }
+    ],
+    placeholder: "Type a command",
+    noMatches: "No matching commands"
+  });
+
+test("the command palette filters as VS Code's does, and answers the command chosen", async ({
+  page
+}) => {
+  await hostSays(page, palette(20));
+  const rows = page.locator("#hostPrompt .hostPromptItem").filter({ visible: true });
+  await expect(page.getByPlaceholder("Type a command")).toBeFocused();
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(1).locator(".hostPromptItemKeybinding")).toHaveText("Ctrl+T");
+
+  // The starts of words, what matched marked.
+  await page.keyboard.type("nt");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator(".hostPromptMatch")).toHaveText(["N", "T"]);
+  // The English name, under a name in another language; `>` is passed over.
+  await page.getByPlaceholder("Type a command").fill(">stat");
+  await expect(rows.locator(".hostPromptItemDetail")).toHaveText("Repository: Show Statistics");
+  await expect(rows.locator(".hostPromptMatch")).toHaveText(["Stat"]);
+
+  await page.getByPlaceholder("Type a command").fill("zzz");
+  await expect(rows).toHaveCount(0);
+  await expect(page.getByText("No matching commands")).toBeVisible();
+  // Nothing to choose: Enter leaves it open.
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#hostPrompt")).toBeVisible();
+
+  await page.getByPlaceholder("Type a command").fill("");
+  await expect(page.getByText("No matching commands")).toBeHidden();
+  await expect(rows.locator(".hostPromptMatch")).toHaveCount(0);
+  await page.keyboard.press("PageDown");
+  await expect(rows.nth(2)).toHaveClass(/active/);
+  await page.keyboard.press("ArrowDown");
+  await expect(rows.nth(0)).toHaveClass(/active/);
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#hostPrompt")).toBeHidden();
+  expect(await answers(page)).toEqual([{ command: "hostPromptAnswer", id: 20, answer: 2 }]);
+});
+
+/** The ways to turn away from the overlay without a word to it. */
+const clickOutside = (page: Page) => page.mouse.click(5, 500);
+const loseKeyboard = (page: Page) =>
+  page.evaluate(() => {
+    globalThis.dispatchEvent(new Event("blur"));
+  });
+
+for (const [by, dismiss] of [
+  ["Escape", (page: Page) => page.keyboard.press("Escape")],
+  ["a click outside it", clickOutside],
+  ["the page losing the keyboard", loseKeyboard]
+] as const) {
+  test(`the command palette is dismissed by ${by}`, async ({ page }) => {
+    const overlay = page.locator("#hostPrompt");
+    await hostSays(page, palette(21));
+    await expect(overlay).toBeVisible();
+    // On itself, off its rows, is not outside it.
+    await overlay.click({ position: { x: 3, y: 3 } });
+    await expect(overlay).toBeVisible();
+    await dismiss(page);
+    await expect(overlay).toBeHidden();
+    expect(await answers(page)).toEqual([{ command: "hostPromptAnswer", id: 21, answer: null }]);
+  });
+}
+
+test("a pick stays through a click outside it and the page losing the keyboard", async ({
+  page
+}) => {
+  await hostSays(
+    page,
+    prompt(24, { kind: "pick", items: [{ label: "origin" }], matchOnDescription: false })
+  );
+  await clickOutside(page);
+  await loseKeyboard(page);
+  await expect(page.locator("#hostPrompt")).toBeVisible();
+  expect(await answers(page)).toEqual([]);
+});
+
 test("a pick's rows show their detail under the label, and a rule where a group starts", async ({
   page
 }) => {

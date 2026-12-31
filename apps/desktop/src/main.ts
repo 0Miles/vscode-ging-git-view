@@ -44,9 +44,10 @@ import {
 import type { WebviewChannel } from "@ging/core/extension/webviewBridge";
 import { createWorktreeRemoval } from "@ging/core/extension/worktreeRemoval";
 import type { ExtensionState } from "@ging/core/extensionState";
-import type { HostLogger } from "@ging/core/host/ports";
+import type { HostLogger, L10n } from "@ging/core/host/ports";
 import { EDITOR_ASSETS } from "@ging/desktop/editorAssets";
 import { createDesktopClipboard } from "@ging/desktop/ports/clipboard";
+import { createDesktopL10n } from "@ging/desktop/ports/l10n";
 import { createDesktopLogger } from "@ging/desktop/ports/logger";
 import { type OsShell, openWebUrl } from "@ging/desktop/ports/opener";
 import {
@@ -85,7 +86,13 @@ import {
 import { getWebviewLocalizedStrings } from "@ging/webview/webviewL10n";
 
 import { type AppCommands, createAppCommands } from "./appCommands";
-import { type AppMenuCommands, appMenuTemplate, menuFocus, tabSwitchStep } from "./appMenu";
+import {
+  type AppMenuCommands,
+  appMenuTemplate,
+  menuFocus,
+  opensCommandPalette,
+  tabSwitchStep
+} from "./appMenu";
 import { CHANNELS } from "./channels";
 import {
   CLI_NAME,
@@ -95,6 +102,7 @@ import {
   osascriptElevate
 } from "./cliInstall";
 import { cliLaunchArgs, startDetached } from "./cliShim";
+import { paletteCommands, runCommandPalette } from "./commandPalette";
 import {
   activateIfLost,
   menuBarIconShown,
@@ -258,10 +266,12 @@ type TabPage = TabPageLike & {
   page: () => PageContent;
   /** The webview instance answering it, when it is a graph. */
   instance: GraphInstance | null;
-  /** Its prompts, asked in its page: a graph's instance's, a new tab's own. */
-  prompts: DesktopPrompts | null;
+  /** Its prompts, asked in its page: a graph's instance's, a new tab's own. A
+   *  notice's and the settings' show the command palette alone (ADR-0051). */
+  prompts: DesktopPrompts;
   /** The menu's commands that need no graph, as they run here: asked in its
-   *  page. None on a notice or the settings, which have no listener to ask on. */
+   *  page. None on a notice or the settings, which have no graph nor a new
+   *  tab's Welcome page to ask over. */
   commands: AppCommands | null;
   /** Hand it a message its page posted. */
   deliver: (message: PageMessage) => void;
@@ -663,6 +673,7 @@ if (cliArgs !== null) {
       blameFile: onGraph((c) => c.blameFile()),
       setGitUserDetails: asking((c) => c.setGitUserDetails()),
       managePullRequestProviders: asking((c) => c.managePullRequestProviders()),
+      commandPalette: () => void openCommandPalette(),
       // Every Tab's page hears it through its side views (#459); the menu is
       // built anew with the box as it now is.
       toggleSideViews: inWindow(() => {
@@ -717,18 +728,49 @@ if (cliArgs !== null) {
    *  shared services, whose language it speaks. */
   const syncMenu = () => {
     if (shared === null) return;
+    Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(shared, shared.l10n)));
+  };
+
+  /** The menu's template for what the window shows now, in `l10n`'s words. */
+  const menuTemplate = (host: SharedServices, l10n: L10n) => {
     const focused = focusedTab();
-    const template = appMenuTemplate(shared.l10n, menuCommands, process.platform, {
+    return appMenuTemplate(l10n, menuCommands, process.platform, {
       // A new tab's Welcome page, as `null` (#501).
       focus: menuFocus(focused === null || isNewTab(focused) ? null : focused.content.page),
       // Open Recent's entries: the Welcome page's list, as it stands.
       recentRepos: recent?.list().map((entry) => entry.path) ?? [],
-      sideViewsShown: shared.sideViewLayout.get().shown,
+      sideViewsShown: host.sideViewLayout.get().shown,
       // A graph shortcut set to CTRL/CMD + T takes the key from New Tab
-      // (ruling 588-1).
-      graphShortcuts: shared.config.keybindings()
+      // (ruling 588-1), and one set to CTRL/CMD + P from the palette.
+      graphShortcuts: host.config.keybindings()
     });
-    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  };
+
+  /** The command palette (ADR-0051): the menu's entries as they stand now,
+   *  on the focused Tab's page, which is handed the keyboard — it may have
+   *  been on the strip, or in the statistics window. */
+  const openCommandPalette = async () => {
+    const tab = focusedTab();
+    if (shared === null || tab === null || liveWindow() === null) return;
+    bringKeyboardTo(tab);
+    const commandsIn = (host: SharedServices, l10n: L10n) =>
+      paletteCommands(menuTemplate(host, l10n), process.platform);
+    await runCommandPalette({
+      commands: commandsIn(shared, shared.l10n),
+      english: commandsIn(shared, createDesktopL10n("en")),
+      l10n: shared.l10n,
+      locale: shared.locale,
+      store: shared.storage.global,
+      pick: (rows) => tab.content.page.prompts.pickCommand(rows)
+    });
+  };
+
+  /** Bring the window forward with the keyboard in `tab`'s page. */
+  const bringKeyboardTo = (tab: { id: number; content: { view: WebContentsView } }) => {
+    hiding?.bringForward();
+    keyboardTab = tab.id;
+    const contents = tab.content.view.webContents;
+    if (!contents.isDestroyed()) contents.focus();
   };
 
   /** What the Welcome page offers (#394): its entries, the scan directories
@@ -892,8 +934,14 @@ if (cliArgs !== null) {
   /** A page's key, before the page sees it: Ctrl+Tab and Ctrl+PageDown, or
    *  Ctrl+Shift+Tab and Ctrl+PageUp, switch Tabs wherever the keyboard is —
    *  in a Tab's page or on the strip (`tabSwitchStep`). Taken from the page,
-   *  and from the menu, which then does not switch again. */
-  const switchTabOnKey = (event: Electron.Event, input: Electron.Input) => {
+   *  and from the menu, which then does not switch again. So is the command
+   *  palette's second key (`opensCommandPalette`). */
+  const takeAppKey = (event: Electron.Event, input: Electron.Input) => {
+    if (opensCommandPalette(input, process.platform, shared?.config.keybindings())) {
+      event.preventDefault();
+      void openCommandPalette();
+      return;
+    }
     const step = tabSwitchStep(input);
     if (step === null) return;
     event.preventDefault();
@@ -1393,7 +1441,7 @@ if (cliArgs !== null) {
     // The window's own page — the Tab strip — stays put as every page of the
     // app does.
     keepPageInPlace(owner.webContents, linksOut);
-    owner.webContents.on("before-input-event", switchTabOnKey);
+    owner.webContents.on("before-input-event", takeAppKey);
     win = owner;
     if (startsOutOfDock) activateIfLost(app, owner);
     const ownHiding = createMainWindowHiding(owner, () =>
@@ -1413,6 +1461,16 @@ if (cliArgs !== null) {
         l10n: host.l10n,
         logger,
         page: { post: sendTo(owner.webContents) },
+        showWindow: showHiddenWindow
+      });
+    /** The prompts of a page in `view` that asks nothing of its own, a
+     *  notice's or the settings': the command palette is shown by them. */
+    const paletteOnly = (view: WebContentsView) =>
+      createDesktopPrompts({
+        dialogs: dialogsFor(owner),
+        l10n: host.l10n,
+        logger,
+        page: { post: sendTo(view.webContents) },
         showWindow: showHiddenWindow
       });
     /** The commands that need no graph, asked in the page whose `prompts`
@@ -1884,7 +1942,7 @@ if (cliArgs !== null) {
         const view = new WebContentsView({ webPreferences: WEB_PREFERENCES });
         view.setBackgroundColor(currentTheme().background);
         keepPageInPlace(view.webContents, linksOut);
-        view.webContents.on("before-input-event", switchTabOnKey);
+        view.webContents.on("before-input-event", takeAppKey);
         // The page starting to load, the first time or again (a reload).
         // Tied to the load, not to building the HTML, which a second fetch
         // of it would repeat.
@@ -1895,38 +1953,51 @@ if (cliArgs !== null) {
         return view;
       },
       graphPage,
-      // In place of a graph, why there is none. Nothing on it should post
-      // anything; whatever does is said in the log.
-      noticePage: (persisted) => {
+      // In place of a graph, why there is none. It answers the command palette
+      // alone; whatever else it posts is said in the log.
+      noticePage: (persisted, view) => {
         const notice = cannotOpenNotice(host, persisted);
+        const prompts = paletteOnly(view);
         return {
           graph: false,
           page: () => ({ notice }),
           instance: null,
-          prompts: null,
+          prompts,
           commands: null,
-          deliver: (message) =>
-            logger.log(`webview: "${String(message?.command)}" reached a page with no graph`),
-          pageLoading: () => {},
+          deliver: (message) => {
+            if (isHostPromptReply(message)) prompts.receive(message);
+            else logger.log(`webview: "${String(message?.command)}" reached a page with no graph`);
+          },
+          pageLoading: () => prompts.pageLoading(),
           asking: false,
           busy: () => false,
-          dispose: () => {}
+          dispose: () => prompts.dispose()
         };
       },
       welcomePage,
       settingsPage: (view) => {
-        const { deliver, pageLoading, dispose } = settingsHost.page(sendTo(view.webContents));
+        const settings = settingsHost.page(sendTo(view.webContents));
+        const prompts = paletteOnly(view);
         return {
           graph: false,
           page: settingsPage,
           instance: null,
-          prompts: null,
+          prompts,
           commands: null,
-          deliver,
-          pageLoading,
+          deliver: (message) => {
+            if (isHostPromptReply(message)) prompts.receive(message);
+            else settings.deliver(message);
+          },
+          pageLoading: () => {
+            settings.pageLoading();
+            prompts.pageLoading();
+          },
           asking: false,
           busy: () => false,
-          dispose
+          dispose: () => {
+            settings.dispose();
+            prompts.dispose();
+          }
         };
       },
       load: (view, id) =>
@@ -1944,11 +2015,7 @@ if (cliArgs !== null) {
       // forward, the keyboard in the Tab asked for: off the strip's + button
       // when it was in front already, which moved nothing (#588).
       reveal: (tab) => {
-        if (liveWindow() === null) return;
-        hiding?.bringForward();
-        keyboardTab = tab.id;
-        const contents = tab.content.view.webContents;
-        if (!contents.isDestroyed()) contents.focus();
+        if (liveWindow() !== null) bringKeyboardTo(tab);
       },
       onChange: tabsChanged
     });

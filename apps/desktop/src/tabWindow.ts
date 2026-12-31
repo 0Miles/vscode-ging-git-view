@@ -185,7 +185,7 @@ export type TabWindowDeps<V, P extends TabPageLike, W extends TabPageLike = P> =
    *  `state`; a standalone worktree Tab's (#516) when `standalone`. */
   graphPage(view: V, worktree: string, state: ExtensionState, standalone: boolean): P;
   /** In place of a graph, why `persisted` cannot be shown. */
-  noticePage(persisted: string): P;
+  noticePage(persisted: string, view: V): P;
   /** A new tab's page in `view` (#501): the Welcome page. */
   welcomePage(view: V): W;
   /** The settings' page in `view`. */
@@ -1328,7 +1328,7 @@ export function createTabWindow<V, P extends TabPageLike, W extends TabPageLike 
       const view = deps.makeView();
       const page =
         worktree === null
-          ? deps.noticePage(persisted)
+          ? deps.noticePage(persisted, view)
           : deps.graphPage(view, worktree, state, tabStates.isStandalone(state));
       // A standalone worktree Tab's key is its own (#516), not its repository's.
       const repositoryKey = identified && !tabStates.isStandalone(state) ? key : null;

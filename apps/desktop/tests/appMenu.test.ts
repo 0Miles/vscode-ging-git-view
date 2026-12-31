@@ -10,6 +10,7 @@ import {
   type MenuFocus,
   menuFocus,
   openRecentId,
+  opensCommandPalette,
   tabSwitchStep
 } from "@ging/desktop/appMenu";
 
@@ -41,6 +42,7 @@ function mockCommands(): { [K in keyof AppMenuCommands]-?: Mock<(repo?: string) 
     setGitUserDetails: vi.fn(),
     managePullRequestProviders: vi.fn(),
     versionInfo: vi.fn(),
+    commandPalette: vi.fn(),
     toggleSideViews: vi.fn(),
     hideApp: vi.fn(),
     installCliCommand: vi.fn(),
@@ -163,6 +165,17 @@ function click(item: MenuItemConstructorOptions | undefined) {
   (item?.click as ((...args: unknown[]) => void) | undefined)?.(undefined, undefined, undefined);
 }
 
+/** The P key going down with `held`, as a page is handed it. */
+const press = (held: Partial<Record<"control" | "meta" | "alt" | "shift", boolean>>) => ({
+  type: "keyDown" as const,
+  key: "P",
+  control: false,
+  meta: false,
+  alt: false,
+  shift: false,
+  ...held
+});
+
 /**
  * Each entry of GING's own: its id, its label's key, the command it runs, its
  * accelerator, and the focuses it is enabled in.
@@ -270,6 +283,14 @@ const ENTRIES: readonly {
     id: MENU_IDS.versionInfo,
     label: "desktop.menu.versionInfo",
     command: "versionInfo",
+    enabledIn: FOCUSES
+  },
+  // ADR-0051's: every Tab's page listens for it.
+  {
+    id: MENU_IDS.commandPalette,
+    label: "desktop.menu.commandPalette",
+    command: "commandPalette",
+    accelerator: "CmdOrCtrl+P",
     enabledIn: FOCUSES
   },
   // #459's: the app's, so with or without a Tab.
@@ -564,6 +585,8 @@ describe("the application menu", () => {
       );
 
     expect(view("win32")).toEqual([
+      MENU_IDS.commandPalette,
+      "separator",
       MENU_IDS.sideViews,
       "separator",
       "toggleDevTools",
@@ -575,6 +598,8 @@ describe("the application menu", () => {
       "togglefullscreen"
     ]);
     expect(view("darwin")).toEqual([
+      MENU_IDS.commandPalette,
+      "separator",
       MENU_IDS.sideViews,
       "separator",
       "toggleDevTools",
@@ -632,6 +657,44 @@ describe("the application menu", () => {
       }
     }
   );
+
+  describe("the command palette's keys (ADR-0051)", () => {
+    const defaults = { find: "f", refresh: "r", scrollToHead: "h", scrollToStash: "s" };
+    it("are Shift with the platform's own modifier, besides the menu's accelerator", () => {
+      const ctrlShift = press({ control: true, shift: true });
+      const cmdShift = press({ meta: true, shift: true });
+      for (const platform of ["win32", "linux"] as const) {
+        expect(opensCommandPalette(ctrlShift, platform, defaults)).toBe(true);
+        expect(opensCommandPalette(cmdShift, platform, defaults)).toBe(false);
+      }
+      expect(opensCommandPalette(cmdShift, "darwin", defaults)).toBe(true);
+      expect(opensCommandPalette(ctrlShift, "darwin", defaults)).toBe(false);
+    });
+
+    it("are no other key, nor that one coming up", () => {
+      const ctrlShift = press({ control: true, shift: true });
+      expect(opensCommandPalette(press({ control: true }), "linux")).toBe(false);
+      expect(opensCommandPalette({ ...ctrlShift, alt: true }, "linux")).toBe(false);
+      expect(opensCommandPalette({ ...ctrlShift, key: "O" }, "linux")).toBe(false);
+      expect(opensCommandPalette({ ...ctrlShift, type: "keyUp" }, "linux")).toBe(false);
+    });
+
+    it("are the graph's while one of its shortcuts is set to P, the entry still there", () => {
+      const graphShortcuts = { ...defaults, find: "p" };
+      const commands = mockCommands();
+      const item = entry(
+        template(commands, { focus: "graph", graphShortcuts }),
+        MENU_IDS.commandPalette
+      );
+
+      expect(item?.accelerator).toBeUndefined();
+      click(item);
+      expect(commands.commandPalette).toHaveBeenCalledTimes(1);
+      expect(
+        opensCommandPalette(press({ control: true, shift: true }), "linux", graphShortcuts)
+      ).toBe(false);
+    });
+  });
 
   it("doubles a label's & outside macOS, where a single one marks a mnemonic", () => {
     const amp = {
