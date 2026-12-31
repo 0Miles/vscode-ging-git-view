@@ -10,13 +10,11 @@ copyright: Copyright © Miles
 
 directories:
   output: dist
-  # icon.png, and made from it the icon.icns (macOS) and icon.ico (Windows)
-  # electron-builder takes before it: it converts a png with its own icon
-  # tool, run on the runtime it runs on, and that tool hangs on bun
-  # (ADR-0044). Made again when icon.png changes, on Node:
-  #   node <electron-builder's icons toolset>/icon-tool.js \
-  #     --input=build-resources/icon.png --format=icns|ico --out=<folder>
-  # Linux takes the png itself.
+  # icon.icns (macOS), icon.ico (Windows) and icon.png (Linux), made from the
+  # SVGs in icon-source/ by its make.sh. All three are kept here because
+  # electron-builder converts a png with its own icon tool, run on the runtime
+  # it runs on, and that tool hangs on bun (ADR-0044). macOS has its own SVG:
+  # there the mark is on a plate, elsewhere it fills the canvas.
   buildResources: build-resources
 
 # esbuild.js bundles everything the app runs into out/, Monaco and the

@@ -25,6 +25,8 @@ export type HostPromptItem = {
   picked?: boolean;
   /** Marked as a warning (`PickItem.warning`); the page draws the mark. */
   warning?: boolean;
+  /** The keys that do the same, drawn at the row's end: a command's. */
+  keybinding?: string;
 };
 
 export type HostPrompt =
@@ -34,6 +36,17 @@ export type HostPrompt =
       placeholder?: string;
       /** Filter on the descriptions as well as the labels. */
       matchOnDescription: boolean;
+    }
+  | {
+      /** The command palette (ADR-0051): a pick of a command, filtered as VS
+       *  Code filters its own (`matchCommand`) — on the detail too, which
+       *  holds the command's English name — and dismissed by a click outside
+       *  it or by the page losing the keyboard. */
+      kind: "commands";
+      items: HostPromptItem[];
+      placeholder: string;
+      /** Said in place of the rows when none matches. */
+      noMatches: string;
     }
   | {
       kind: "choose";
@@ -72,6 +85,8 @@ export type HostPromptMessage = {
 export type HostPromptAnswers = {
   /** The index of the row chosen. */
   pick: number;
+  /** The index of the command chosen. */
+  commands: number;
   /** The indices of the rows checked — none is an answer too. */
   pickMany: number[];
   /** The index of the action clicked. */
@@ -102,6 +117,7 @@ export const COMMANDS_STAY_APART: NoCommandShared<
 const KINDS: ReadonlySet<unknown> = new Set<HostPrompt["kind"]>([
   "pick",
   "pickMany",
+  "commands",
   "choose",
   "input"
 ]);
@@ -142,4 +158,55 @@ export function matchingItems(
     if (haystacks.some((text) => text.toLowerCase().includes(needle))) matches.push(index);
   });
   return matches;
+}
+
+const isWordSeparator = (char: string): boolean => /[\s()[\]{}<>`'"\-/;:,.?!]/.test(char);
+
+/** Where the next word of `text` starts, from `from` on; its length when none
+ *  does. */
+function nextWord(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) {
+    if (isWordSeparator(text[i]) || (i > 0 && isWordSeparator(text[i - 1]))) return i;
+  }
+  return text.length;
+}
+
+/** The positions in `text`, from `at` on, of `query` from `from` on: each
+ *  character right after the one before it, or at the start of a later word. */
+function matchWords(query: string, text: string, from: number, at: number): number[] | null {
+  if (from === query.length) return [];
+  if (at >= text.length) return null;
+  const same =
+    query[from] === text[at] || (isWordSeparator(query[from]) && isWordSeparator(text[at]));
+  if (!same) return null;
+  let rest = matchWords(query, text, from + 1, at + 1);
+  for (let next = nextWord(text, at + 1); rest === null && next < text.length; ) {
+    rest = matchWords(query, text, from + 1, next);
+    next = nextWord(text, next + 1);
+  }
+  return rest === null ? null : [at, ...rest];
+}
+
+/**
+ * The positions in `text` that `query` matches, or `null` when it does not: as
+ * VS Code's command palette filters, `query` anywhere in it, or its characters
+ * at the starts of words in their order ("ff" is "File: File History"),
+ * ignoring case. An empty query matches, at no position. A `>` in front is
+ * passed over: it is what asks VS Code's Ctrl/Cmd+P for commands.
+ */
+export function matchCommand(text: string, query: string): number[] | null {
+  const needle = query.trim().replace(/^>/, "").trim().toLowerCase();
+  if (needle === "") return [];
+  // By UTF-16 unit, one for one with `text`, whatever its lower case is.
+  const haystack = Array.from({ length: text.length }, (_, i) => {
+    const lower = text[i].toLowerCase();
+    return lower.length === 1 ? lower : text[i];
+  }).join("");
+  const found = haystack.indexOf(needle);
+  if (found !== -1) return Array.from({ length: needle.length }, (_, i) => found + i);
+  for (let at = 0; at < haystack.length; at = nextWord(haystack, at + 1)) {
+    const matched = matchWords(needle, haystack, 0, at);
+    if (matched !== null) return matched;
+  }
+  return null;
 }

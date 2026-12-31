@@ -307,7 +307,11 @@ describe("the desktop entry on a settings page", () => {
       );
     });
 
-    expect(mock.sentMessages).toEqual([{ command: "settingsPageReady" }]);
+    expect(mock.sentMessages).toEqual([
+      { command: "settingsPageReady" },
+      // For the command palette (ADR-0051).
+      { command: "hostPromptReady" }
+    ]);
     expect(control<HTMLInputElement>("ging-git-view.show.tags").checked).toBe(false);
   });
 

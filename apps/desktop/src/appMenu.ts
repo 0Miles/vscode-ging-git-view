@@ -1,10 +1,10 @@
 /* The desktop host's application menu, as data: what Electron builds with
  * `Menu.buildFromTemplate`, kept apart from Electron so vitest can read it —
  * labels, ids, accelerators and when each entry is enabled (ADR-0032). It is
- * the desktop host's entry to core's command services (#396; there is no
- * command palette), whose questions come up in the host prompt overlay
- * (#390): on the focused Tab's page — a new tab's Welcome page among them
- * (#501). */
+ * the desktop host's entry to core's command services (#396), and the command
+ * palette lists its entries (commandPalette.ts, ADR-0051). Their questions
+ * come up in the host prompt overlay (#390): on the focused Tab's page — a new
+ * tab's Welcome page among them (#501). */
 
 import type { Input, MenuItemConstructorOptions } from "electron";
 
@@ -45,6 +45,8 @@ export const MENU_IDS = {
   setGitUserDetails: "ging.setGitUserDetails",
   openTerminal: "ging.openTerminal",
   viewMenu: "ging.viewMenu",
+  /** ADR-0051's: every other entry here, found by typing. */
+  commandPalette: "ging.commandPalette",
   /** #459's: shows or hides every Tab's side views' column. */
   sideViews: "ging.sideViews",
   windowMenu: "ging.windowMenu",
@@ -105,6 +107,8 @@ export type AppMenuCommands = {
   managePullRequestProviders(): void;
   /** Answered in a system dialog, so on any page or none. */
   versionInfo(): void;
+  /** The command palette, on the focused Tab's page whatever it shows. */
+  commandPalette(): void;
   /** Show or hide the side views' column in every Tab (#459): the app's. */
   toggleSideViews(): void;
   /** macOS: hide the app (Electron's `hide` role, without its Cmd+H). */
@@ -140,7 +144,8 @@ export type AppMenuState = {
   sideViewsShown?: boolean;
   /** The keys the graph's shortcuts are set to now (`HostConfig.keybindings`):
    *  one the user set to CTRL/CMD + T keeps the key from New Tab (ruling
-   *  588-1). Their defaults, unless said otherwise. */
+   *  588-1), and one set to CTRL/CMD + P from the command palette. Their
+   *  defaults, unless said otherwise. */
   graphShortcuts?: KeybindingConfig;
 };
 
@@ -177,6 +182,36 @@ export function tabSwitchStep(
   return null;
 }
 
+/** Whether the user set one of the graph's shortcuts to CTRL/CMD + `letter`:
+ *  the key is the page's then, and no accelerator of the menu's — which would
+ *  take it before the page sees it (ruling 588-1). */
+const graphHasKey = (shortcuts: KeybindingConfig | undefined, letter: string): boolean =>
+  Object.values(shortcuts ?? {}).includes(letter);
+
+/**
+ * Whether a key a page is handed opens the command palette: Ctrl+Shift+P, or
+ * Cmd+Shift+P on macOS, VS Code's other key for it. Read where `tabSwitchStep`
+ * is, since a menu entry has one accelerator and this one's is CmdOrCtrl+P.
+ * The graph reads its shortcuts with Shift or without, so one set to P keeps
+ * this key too.
+ */
+export function opensCommandPalette(
+  input: Pick<Input, "type" | "key" | "control" | "meta" | "alt" | "shift">,
+  platform: NodeJS.Platform,
+  graphShortcuts?: KeybindingConfig
+): boolean {
+  const mac = platform === "darwin";
+  return (
+    input.type === "keyDown" &&
+    input.key.toLowerCase() === "p" &&
+    input.shift &&
+    !input.alt &&
+    input.meta === mac &&
+    input.control === !mac &&
+    !graphHasKey(graphShortcuts, "p")
+  );
+}
+
 /**
  * The menu for `platform` in `state`: GING's menus, and beside them Electron's
  * Edit menu — the one a window without a menu of its own would have had. The
@@ -198,6 +233,8 @@ export function tabSwitchStep(
  *   strip's + button. New Tab is on CmdOrCtrl+T unless the user set one of
  *   the graph's shortcuts to it (`graphShortcuts`): the key is the page's
  *   then, and New Tab is still the + button and this entry (ruling 588-1).
+ * - Command Palette… always (ADR-0051): every Tab's page listens for it. On
+ *   CmdOrCtrl+P by New Tab's rule for its key.
  * - Clone Repository… and #394's entries always, whatever is in front: a
  *   clone runs in a new tab of its own (#501), its progress and credential
  *   prompts there, and opening a repository covers nothing of it. Open
@@ -282,8 +319,7 @@ export function appMenuTemplate(
         MENU_IDS.newTab,
         "desktop.menu.newTab",
         commands.newTab,
-        // An accelerator is the menu's before the page sees the key.
-        Object.values(graphShortcuts ?? {}).includes("t") ? {} : { accelerator: "CmdOrCtrl+T" }
+        graphHasKey(graphShortcuts, "t") ? {} : { accelerator: "CmdOrCtrl+T" }
       )
     ],
     opening,
@@ -366,6 +402,14 @@ export function appMenuTemplate(
       id: MENU_IDS.viewMenu,
       label: label(l10n.t("desktop.menu.view")),
       submenu: [
+        // First, as in VS Code's View menu.
+        item(
+          MENU_IDS.commandPalette,
+          "desktop.menu.commandPalette",
+          commands.commandPalette,
+          graphHasKey(graphShortcuts, "p") ? {} : { accelerator: "CmdOrCtrl+P" }
+        ),
+        separator,
         // The side views' column in every Tab (#459): the app's, as the
         // layout it remembers is. Always offered — with no Tab, the Tab
         // opened next follows it. No accelerator: a key of its own would be
