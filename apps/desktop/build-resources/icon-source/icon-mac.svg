@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The same mark on a plate of Apple's icon grid (824 of 1024). Without a plate, macOS 26 shrinks the mark onto a grey one of its own. -->
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e4e9ef"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185.4" fill="url(#plate)"/>
+  <g transform="translate(520 512) scale(3.5) translate(-128 -128)">
+    <path d="M90 86V170M90 132C128 132 166 132 166 104" fill="none" stroke="#007acc" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="90" cy="80" r="22" fill="#007acc"/>
+    <circle cx="90" cy="176" r="22" fill="#007acc"/>
+    <circle cx="166" cy="104" r="22" fill="#007acc"/>
+  </g>
+</svg>

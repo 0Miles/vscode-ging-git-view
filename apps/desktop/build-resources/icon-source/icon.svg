@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The mark of apps/vscode/resources/icon.svg, filling the canvas: Windows and Linux draw the icon as it is. -->
+  <g transform="translate(512 512) scale(6.4) translate(-128 -128)">
+    <path d="M90 86V170M90 132C128 132 166 132 166 104" fill="none" stroke="#007acc" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="90" cy="80" r="22" fill="#007acc"/>
+    <circle cx="90" cy="176" r="22" fill="#007acc"/>
+    <circle cx="166" cy="104" r="22" fill="#007acc"/>
+  </g>
+</svg>
