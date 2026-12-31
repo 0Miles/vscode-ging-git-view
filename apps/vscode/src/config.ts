@@ -204,6 +204,7 @@ export const config = {
   showInactiveBranchesByDefault: (): boolean => getConfig("branches.showInactiveByDefault", false),
   showMergedBranchesByDefault: (): boolean => getConfig("branches.showMergedByDefault", false),
   showRemoteHeads: (): boolean => getConfig("show.remoteHeads", true),
+  showUpstreamOfFiltered: (): boolean => getConfig("show.upstreamOfFilteredBranches", false),
   showSignatureStatus: (): boolean => getConfig("history.showSignatures", false),
   showStashes: (): boolean => getConfig("show.stashes", true),
   showCurrentBranchByDefault: (): boolean => getConfig("onOpen.selectCheckedOutBranch", false),
@@ -216,6 +217,7 @@ export const config = {
     showStashes: config.showStashes(),
     showTagOnlyCommits: config.showCommitsOnlyReferencedByTags(),
     showRemoteHeads: config.showRemoteHeads(),
+    showUpstreamOfFiltered: config.showUpstreamOfFiltered(),
     showInactiveBranches: config.showInactiveBranchesByDefault(),
     showMergedBranches: config.showMergedBranchesByDefault()
   }),

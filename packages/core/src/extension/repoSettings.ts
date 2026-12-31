@@ -17,7 +17,8 @@ const REPO_SCOPE_FIELDS = Object.keys({
   includeReflogCommits: true,
   showStashes: true,
   showTagOnlyCommits: true,
-  showRemoteHeads: true
+  showRemoteHeads: true,
+  showUpstreamOfFiltered: true
 } satisfies Record<keyof RepoScopeSettings, true>) as (keyof RepoScopeSettings)[];
 
 /** The repo's load scope: its override where it has one, the global setting
@@ -58,6 +59,7 @@ export const REPO_SETTING_DEFAULT_KEYS = {
   showStashes: "ging-git-view.show.stashes",
   showTagOnlyCommits: "ging-git-view.show.tagOnlyCommits",
   showRemoteHeads: "ging-git-view.show.remoteHeads",
+  showUpstreamOfFiltered: "ging-git-view.show.upstreamOfFilteredBranches",
   showInactiveBranches: "ging-git-view.branches.showInactiveByDefault",
   showMergedBranches: "ging-git-view.branches.showMergedByDefault",
   showRemoteBranches: "ging-git-view.show.remoteBranches",

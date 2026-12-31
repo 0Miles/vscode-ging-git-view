@@ -139,7 +139,12 @@ _Avoid_: stale worktree, removable worktree, 可刪除的 worktree, 遺留 workt
 
 **Branch filter**:
 圖形要顯示哪些分支的選集,每個存放庫一份,空集合表示顯示全部。它決定圖形讀得到哪些 commit,也是 hidable branch 的豁免來源之一。分支側檢視的選取會寫入它,但兩者**不對稱**:選取非空時必定等於 filter;filter 非空時選取卻可能是空的 —— 多選搜尋(一次 direct write)、設定帶來的開場篩選、以及切換存放庫後還原的選集,都沒有對應的樹選取。圖形工具列上的篩選標示讀的是 filter,不是選取。
+開啟「一併顯示篩選中 local branch 的 upstream」(`show.upstreamOfFilteredBranches`,可在 Repository Settings 抽屜逐一覆寫)時,圖形還會讀 filter 裡每條 local branch 的 **upstream** 的 commit。upstream 不因此成為 filter 的成員:選取、篩選標示、hidable branch 的豁免與批次動作的對象都不變(ADR-0050)。
 _Avoid_: branch selection, selected branches
+
+**Upstream**:
+git 設定裡一條 local branch 追蹤的 remote branch(`branch.<name>.remote` 與 `branch.<name>.merge`),名稱不必相同。沒有設定就是沒有,不拿同名的 remote branch 頂替。讀到的是上次 fetch 時的位置。Rebase 一節裡 `<upstream>..<tip>` 的 upstream 是 `git rebase` 的參數,也就是重放範圍的下界,不是這個意思。
+_Avoid_: 對應的 remote branch, 同名遠端分支
 
 ### Ref 的兩種形
 

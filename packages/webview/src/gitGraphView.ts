@@ -503,6 +503,12 @@ const REPO_SETTING_TOGGLES: {
     info: "repoSettingsRemotePruneInfo"
   },
   { field: "showRemoteHeads", label: "repoSettingsShowRemoteHeads", reload: "commits" },
+  {
+    field: "showUpstreamOfFiltered",
+    label: "repoSettingsShowUpstreamOfFiltered",
+    reload: "commits",
+    info: "repoSettingsUpstreamOfFilteredInfo"
+  },
   { field: "showStashes", label: "repoSettingsShowStashes", reload: "commits" },
   { field: "showTagOnlyCommits", label: "repoSettingsShowTagOnlyCommits", reload: "commits" },
   { field: "includeReflogCommits", label: "repoSettingsIncludeReflogCommits", reload: "commits" },

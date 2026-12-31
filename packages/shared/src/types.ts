@@ -135,6 +135,9 @@ export type RepoScopeSettings = {
   showTagOnlyCommits: boolean;
   /** `show.remoteHeads` — `origin/HEAD` and its kind. */
   showRemoteHeads: boolean;
+  /** `show.upstreamOfFilteredBranches` — with local branches in the branch
+   *  filter, their upstreams too (ADR-0050). */
+  showUpstreamOfFiltered: boolean;
 };
 
 /** The global values the Repository Settings drawer shows for a repo that has

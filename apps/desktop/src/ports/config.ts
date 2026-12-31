@@ -69,6 +69,7 @@ export function createDesktopConfig(settings: Settings): DesktopConfig {
       showStashes: get("show.stashes"),
       showTagOnlyCommits: get("show.tagOnlyCommits"),
       showRemoteHeads: get("show.remoteHeads"),
+      showUpstreamOfFiltered: get("show.upstreamOfFilteredBranches"),
       showInactiveBranches: get("branches.showInactiveByDefault"),
       showMergedBranches: get("branches.showMergedByDefault")
     }),

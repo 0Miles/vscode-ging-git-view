@@ -81,6 +81,8 @@ export function getWebviewLocalizedStrings(t: Translate) {
     repoSettingsShowRemoteBranches: t("ui.repoSettings.showRemoteBranches"),
     repoSettingsRemotePruneInfo: t("ui.repoSettings.remotePruneInfo"),
     repoSettingsShowRemoteHeads: t("ui.repoSettings.showRemoteHeads"),
+    repoSettingsShowUpstreamOfFiltered: t("ui.repoSettings.showUpstreamOfFiltered"),
+    repoSettingsUpstreamOfFilteredInfo: t("ui.repoSettings.upstreamOfFilteredInfo"),
     repoSettingsShowStashes: t("ui.repoSettings.showStashes"),
     repoSettingsShowTagOnlyCommits: t("ui.repoSettings.showTagOnlyCommits"),
     repoSettingsIncludeReflogCommits: t("ui.repoSettings.includeReflogCommits"),

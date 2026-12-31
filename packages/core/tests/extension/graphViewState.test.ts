@@ -72,6 +72,7 @@ describe("buildGraphViewState", () => {
         showStashes: false,
         showTagOnlyCommits: false,
         showRemoteHeads: false,
+        showUpstreamOfFiltered: false,
         showInactiveBranches: false,
         showMergedBranches: false
       },

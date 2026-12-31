@@ -381,6 +381,7 @@ export function registerMessageHandlers(
       onlyFollowFirstParent: scope.onlyFollowFirstParent,
       showCommitsOnlyReferencedByTags: scope.showTagOnlyCommits,
       includeCommitsMentionedByReflogs: scope.includeReflogCommits,
+      showUpstreamOfFiltered: scope.showUpstreamOfFiltered,
       hiddenRemotes: msg.hiddenRemotes ?? []
     };
   }
@@ -474,6 +475,7 @@ export function registerMessageHandlers(
           showSignatureStatus: config.showSignatureStatus(),
           showStashes: scope.showStashes,
           useMailmap: config.useMailmap(),
+          showUpstreamOfFiltered: scope.showUpstreamOfFiltered,
           hiddenRemotes: msg.hiddenRemotes ?? []
         })),
         // The walk the commits came from, read off the same resolved scope the

@@ -44,6 +44,8 @@
   "ui.repoSettings.showRemoteBranches": "Show remote branches",
   "ui.repoSettings.remotePruneInfo": "Turning this off also removes remote branches from the branch filter, and turning it back on does not put them back.",
   "ui.repoSettings.showRemoteHeads": "Show remote HEADs (e.g. origin/HEAD)",
+  "ui.repoSettings.showUpstreamOfFiltered": "Show the upstream of filtered local branches",
+  "ui.repoSettings.upstreamOfFilteredInfo": "When the branch filter holds local branches, the graph also shows the remote branches they track, as of the last fetch. The selection in the Branches view does not change. Has no effect while remote branches are not shown.",
   "ui.repoSettings.showStashes": "Show stashes",
   "ui.repoSettings.showTagOnlyCommits": "Show commits only referenced by tags",
   "ui.repoSettings.includeReflogCommits": "Include commits only mentioned by reflogs",

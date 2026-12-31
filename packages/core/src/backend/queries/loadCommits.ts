@@ -34,6 +34,8 @@ type LoadCommitsInput = {
   showSignatureStatus: boolean;
   showStashes: boolean;
   useMailmap: boolean;
+  /** Also show the upstreams of the local branches in `branchNames`. */
+  showUpstreamOfFiltered?: boolean;
   /** Remote names whose branches are hidden. */
   hiddenRemotes: string[];
 };
@@ -94,6 +96,7 @@ async function getLog(
   includeCommitsMentionedByReflogs: boolean,
   showSignatureStatus: boolean,
   useMailmap: boolean,
+  showUpstreamOfFiltered: boolean,
   hiddenRemotes: string[]
 ): Promise<GitLogEntry[]> {
   const dateField = dateType === "Author Date" ? "%at" : "%ct";
@@ -114,13 +117,14 @@ async function getLog(
     ...gitLogTraversalArgs(commitOrder, onlyFollowFirstParent)
   ];
   args.push(
-    ...gitLogScopeArgs({
+    ...(await gitLogScopeArgs(git, {
       branchNames: branches,
       showRemoteBranches,
       hiddenRemotes,
       includeTagOnlyCommits: showCommitsOnlyReferencedByTags,
-      includeReflogCommits: includeCommitsMentionedByReflogs
-    })
+      includeReflogCommits: includeCommitsMentionedByReflogs,
+      includeUpstreams: showUpstreamOfFiltered
+    }))
   );
   try {
     const stdout = await git.raw(args);
@@ -230,6 +234,7 @@ export async function loadCommits(
     showSignatureStatus,
     showStashes,
     useMailmap,
+    showUpstreamOfFiltered = false,
     hiddenRemotes
   } = input;
 
@@ -246,6 +251,7 @@ export async function loadCommits(
       includeCommitsMentionedByReflogs,
       showSignatureStatus,
       useMailmap,
+      showUpstreamOfFiltered,
       hiddenRemotes
     ),
     getRefs(git, showRemoteBranches, showRemoteHeads, hiddenRemotes)

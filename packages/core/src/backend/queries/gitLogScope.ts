@@ -1,4 +1,8 @@
+import type { SimpleGit } from "simple-git";
+
 import type { CommitOrdering } from "@ging/shared/backend/types";
+
+import { upstreamRefs } from "./upstreamRefs";
 
 const commitOrderFlag: Record<CommitOrdering, string> = {
   date: "--date-order",
@@ -21,6 +25,10 @@ export type GitLogScope = {
   hiddenRemotes: string[];
   includeTagOnlyCommits?: boolean;
   includeReflogCommits?: boolean;
+  /** Also walk the upstreams of the local branches named. They widen what is
+   *  read and nothing else: the branch filter stays as the user made it
+   *  (ADR-0050). */
+  includeUpstreams?: boolean;
 };
 
 function showsAllBranches(branchNames: string[]): boolean {
@@ -36,7 +44,7 @@ export function gitLogScopeReachesReflogs(
 }
 
 /** Build the revision arguments shared by bounded and unbounded graph queries. */
-export function gitLogScopeArgs(scope: GitLogScope): string[] {
+export async function gitLogScopeArgs(git: SimpleGit, scope: GitLogScope): Promise<string[]> {
   const args: string[] = [];
   const globs = scope.branchNames
     .filter((branch) => branch.startsWith("glob:"))
@@ -51,7 +59,13 @@ export function gitLogScopeArgs(scope: GitLogScope): string[] {
         args.push("--remotes=" + glob);
       }
     }
-    if (named.length > 0) args.push(...named, "--");
+    // With remote branches not shown, an upstream's commits would be drawn
+    // without the label that says whose they are.
+    const upstreams =
+      scope.includeUpstreams && scope.showRemoteBranches && named.length > 0
+        ? await upstreamRefs(git, named, scope.hiddenRemotes)
+        : [];
+    if (named.length > 0) args.push(...named, ...upstreams, "--");
     return args;
   }
 

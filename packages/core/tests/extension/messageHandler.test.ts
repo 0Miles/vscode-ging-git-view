@@ -92,6 +92,7 @@ function harness(
   };
   const handlers = registerMessageHandlers(bridge, ports, deps);
   return {
+    ports,
     calls,
     answers,
     posted,
@@ -319,6 +320,66 @@ describe("branch filter", () => {
     await h.send({ command: "clearBranchFilter", repo });
     expect(h.calls).toEqual([["showAllBranches", repo]]);
     expect(h.posted).toEqual([{ command: "branchFilterCleared" }]);
+  });
+});
+
+describe("the upstream of a filtered local branch", () => {
+  /** On `repo`, whose `main` is one commit behind its upstream. */
+  async function onRepoBehindUpstream(showUpstreamOfFiltered: boolean) {
+    fs.writeFileSync(path.join(repo, "theirs"), "theirs");
+    git(["add", "."], repo);
+    git(["commit", "-m", "theirs"], repo);
+    git(["update-ref", "refs/remotes/origin/main", "HEAD"], repo);
+    git(["reset", "--hard", "HEAD~1"], repo);
+    git(["remote", "add", "origin", "https://example.invalid/repo.git"], repo);
+    git(["config", "branch.main.remote", "origin"], repo);
+    git(["config", "branch.main.merge", "refs/heads/main"], repo);
+
+    const h = harness();
+    const defaults = h.ports.config.repoSettingDefaults();
+    h.ports.config.showRemoteBranches = () => true;
+    h.ports.config.repoSettingDefaults = () => ({ ...defaults, showUpstreamOfFiltered });
+    await h.send({ command: "selectRepo", repo });
+    h.posted.length = 0;
+    return h;
+  }
+  const upstreamTip = () => rev(repo, "origin/main");
+
+  it("is loaded, and located, when the setting says so", async () => {
+    const h = await onRepoBehindUpstream(true);
+    await h.send({
+      command: "loadCommits",
+      repo,
+      branchNames: ["main"],
+      maxCommits: 10,
+      hard: true,
+      token: 0
+    });
+    await h.send({
+      command: "commitLogDepth",
+      repo,
+      hash: upstreamTip(),
+      branchNames: ["main"],
+      token: 1
+    });
+    // These two and nothing else: no branch filter is pushed back, so what is
+    // selected, and what a batch action would act on, stays the user's.
+    expect(h.posted).toMatchObject([
+      { command: "loadCommits", commits: [{ hash: upstreamTip() }, { hash: rev(repo, "main") }] },
+      { command: "commitLogDepth", logDepth: 0 }
+    ]);
+  });
+
+  it("is left out when it does not", async () => {
+    const h = await onRepoBehindUpstream(false);
+    await h.send({
+      command: "commitLogDepth",
+      repo,
+      hash: upstreamTip(),
+      branchNames: ["main"],
+      token: 1
+    });
+    expect(h.posted).toMatchObject([{ command: "commitLogDepth", logDepth: null }]);
   });
 });
 

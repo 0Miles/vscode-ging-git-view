@@ -1329,6 +1329,18 @@
       "descriptionFormat": "plain"
     },
     {
+      "key": "ging-git-view.show.upstreamOfFilteredBranches",
+      "title": "Show: Upstream Of Filtered Branches",
+      "type": "boolean",
+      "default": false,
+      "description": {
+        "en": "When the branch filter holds local branches, also show the remote branches they track (their upstreams) on the graph, as of the last fetch. The selection in the Branches view does not change. Has no effect while remote branches are not shown. Repository Settings can override this per repository. Default: false",
+        "zh-cn": "当 branch 筛选包含 local branch 时，在图形中一并显示它们跟踪的 remote branch （upstream），内容以上次 fetch 为准。分支视图中的选择不会改变。未显示 remote branch 时没有作用。可在仓库设置中针对单个仓库覆盖。默认值：false",
+        "zh-tw": "當 branch 篩選包含 local branch 時，在圖形中一併顯示它們追蹤的 remote branch （upstream），內容以上次 fetch 為準。分支檢視中的選取不會改變。未顯示 remote branch 時沒有作用。可在存放庫設定中針對個別存放庫覆寫。預設值：false"
+      },
+      "descriptionFormat": "plain"
+    },
+    {
       "key": "ging-git-view.show.stashes",
       "title": "Show: Stashes",
       "type": "boolean",

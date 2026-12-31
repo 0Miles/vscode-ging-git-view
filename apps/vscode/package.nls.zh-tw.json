@@ -86,6 +86,7 @@
   "config.branches.showInactiveByDefault": "在分支檢視中預設顯示不活躍的 branch（個別存放庫的切換設定會覆寫此值）。預設值：false",
   "config.branches.showMergedByDefault": "在分支檢視中預設顯示已合併進預設分支的 branch（個別存放庫的切換設定會覆寫此值）。只看 ancestry，squash 與 rebase 合併不會被偵測到。預設值：false",
   "config.showRemoteHeads": "在 Git 圖形檢視中顯示 remote HEAD 符號參考（例如 origin/HEAD）。可在存放庫設定中針對個別存放庫覆寫。預設值：true",
+  "config.showUpstreamOfFilteredBranches": "當 branch 篩選包含 local branch 時，在圖形中一併顯示它們追蹤的 remote branch （upstream），內容以上次 fetch 為準。分支檢視中的選取不會改變。未顯示 remote branch 時沒有作用。可在存放庫設定中針對個別存放庫覆寫。預設值：false",
   "config.sourceCodeProviderIntegrationLocation": "指定 GING 功能表項目顯示在原始檔控制檢視中原始檔控制提供者標題的位置。",
   "config.sourceCodeProviderIntegrationLocation.inline": "內嵌顯示在原始檔控制提供者標題上",
   "config.sourceCodeProviderIntegrationLocation.moreActions": "顯示在原始檔控制提供者的「更多動作...」功能表中",

@@ -44,6 +44,8 @@
   "ui.repoSettings.showRemoteBranches": "顯示 remote branch",
   "ui.repoSettings.remotePruneInfo": "關閉這項也會把 remote branch 從 branch 篩選中移除，重新開啟時不會放回來。",
   "ui.repoSettings.showRemoteHeads": "顯示 remote HEAD（例如 origin/HEAD）",
+  "ui.repoSettings.showUpstreamOfFiltered": "一併顯示篩選中 local branch 的 upstream",
+  "ui.repoSettings.upstreamOfFilteredInfo": "當 branch 篩選包含 local branch 時，圖形會一併顯示它們追蹤的 remote branch，內容以上次 fetch 為準。分支檢視中的選取不會改變。未顯示 remote branch 時沒有作用。",
   "ui.repoSettings.showStashes": "顯示 stash",
   "ui.repoSettings.showTagOnlyCommits": "顯示僅由 tag 參考的 commit",
   "ui.repoSettings.includeReflogCommits": "包含僅由 reflog 參考的 commit",
