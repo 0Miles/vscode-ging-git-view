@@ -3,13 +3,14 @@ import { type ElectronApplication, expect, type Page } from "@playwright/test";
 /**
  * The pages of the desktop window (#393), as Playwright sees them: every
  * `webContents` is a page of the app's, the window's own — the tab strip —
- * and each Tab's view's, a new tab's Welcome page among them (#501). They are
+ * and each Tab's view's, a new tab's Welcome page (#501) and the settings
+ * among them. They are
  * told apart by URL, which is the product's own: `ging://app/` for the
  * window's, `ging://app/tab?id=N` for Tab N's, and by the kind of page each
  * says it is (ADR-0032: E2E reads only what the product has).
  */
 
-/** The app's path a page's URL names — `/`, `/tab`, `/settings` — and the
+/** The app's path a page's URL names — `/`, `/tab` — and the
  *  Tab id it carries, if any. */
 function addressOf(url: string): { path: string; tab: number | null } | null {
   if (!URL.canParse(url)) return null;
@@ -60,6 +61,13 @@ export async function stripTabs(
   );
 }
 
+/** Bring Tab `id` to the front, by its entry on the strip. */
+export async function focusTab(window: Page, id: number): Promise<void> {
+  const entry = window.locator(`#tabStrip .tab[data-tab-id="${id}"]`);
+  await entry.click();
+  await expect(entry).toContainClass("focused");
+}
+
 /** The focused Tab's page, once the strip shows `count` Tabs and the focused
  *  one is a repository's: a repository a launch names takes the place of the
  *  new tab the window starts on (#501), so until it does, that new tab is the
@@ -69,7 +77,7 @@ export async function focusedTabPage(app: ElectronApplication, count = 1): Promi
   const window = await windowPage(app);
   const budget = { timeout: FIRST_GRAPH_BUDGET_MS };
   await expect(window.locator("#tabStrip .tab")).toHaveCount(count, budget);
-  await expect(window.locator("#tabStrip .tab.focused")).not.toHaveClass(/newTab/, budget);
+  await expect(window.locator("#tabStrip .tab.focused")).not.toHaveClass(/newTab|settings/, budget);
   const id = Number(await window.locator("#tabStrip .tab.focused").getAttribute("data-tab-id"));
   return pageAt(app, ({ path, tab }) => path === "/tab" && tab === id, FIRST_GRAPH_BUDGET_MS);
 }

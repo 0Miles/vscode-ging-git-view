@@ -14,6 +14,12 @@ import type { RecentChangeEntry } from "@ging/webview/desktop/welcome/protocol";
 import { openIfListed } from "./recentChanges";
 import { listedInTrayMenu, type TrayMenuCommands, trayMenuTemplate } from "./trayMenu";
 
+/** What the icon's menu does: as the menu's own entries, a worktree as the
+ *  list has it. */
+export type MenuBarIconCommands = Omit<TrayMenuCommands, "openWorktree"> & {
+  openWorktree(entry: RecentChangeEntry): void;
+};
+
 /** Its key in the global tier: the desktop host's own, beside core's. */
 const KEY = "desktopMenuBarIcon";
 
@@ -61,7 +67,7 @@ export function createMenuBarIcon({
   changed: () => RecentChangeEntry[] | null;
   /** Work them out again, unless that was just done, holding nobody up. */
   check: () => void;
-  commands: TrayMenuCommands;
+  commands: MenuBarIconCommands;
   logger: Pick<HostLogger, "log">;
 }): MenuBarIcon {
   let tray: MenuBarTray | null = null;

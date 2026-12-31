@@ -16,7 +16,15 @@ import {
 // here, as in hostPrompt.spec.ts.
 
 function tab(id: number, title: string, focused = false, newTab = false) {
-  return { id, title, tooltip: newTab ? title : `/repos/${title}`, focused, asking: false, newTab };
+  return {
+    id,
+    title,
+    tooltip: newTab ? title : `/repos/${title}`,
+    focused,
+    asking: false,
+    newTab,
+    settings: false
+  };
 }
 
 function windowState(tabs: ReturnType<typeof tab>[]) {

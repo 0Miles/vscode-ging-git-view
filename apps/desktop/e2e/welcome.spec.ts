@@ -308,7 +308,10 @@ test("the recent changes list every worktree of what was opened, and a row opens
   const [newTab] = await stripTabs(window);
   await welcome.locator(".changedOpen").first().click();
   await firstGraphDrawn(await focusedTabPage(electronApp));
-  expect(await stripTabs(window)).toEqual([{ id: newTab.id, title: "feature-wt", focused: true }]);
+  // Titled by its repository and branch, once its worktrees are listed.
+  await expect
+    .poll(() => stripTabs(window))
+    .toEqual([{ id: newTab.id, title: `${path.basename(repo.path)} feature`, focused: true }]);
 
   // With that Tab there, the main worktree's row brings it forward and
   // switches it, and the new tab goes.

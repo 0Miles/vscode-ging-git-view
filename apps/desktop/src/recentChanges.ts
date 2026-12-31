@@ -431,12 +431,13 @@ export function createRecentChanges({
 export function openIfListed(
   sent: readonly RecentChangeEntry[] | null,
   worktree: string,
-  open: (worktree: string) => void,
+  open: (entry: RecentChangeEntry) => void,
   logger: Pick<HostLogger, "log">
 ): void {
-  if (sent?.some((entry) => entry.path === worktree)) {
+  const entry = sent?.find((one) => one.path === worktree);
+  if (entry !== undefined) {
     logger.log(`recent changes: opening ${worktree}`);
-    open(worktree);
+    open(entry);
     return;
   }
   logger.log(`recent changes: ${worktree} is not on the list, not opened`);

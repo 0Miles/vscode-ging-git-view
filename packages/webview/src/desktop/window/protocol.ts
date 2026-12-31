@@ -14,20 +14,23 @@ export const TAB_STRIP_HEIGHT = 35;
 /** One Tab, as the strip shows it. */
 export type TabStripEntry = {
   id: number;
-  /** The repository's name; a new tab's word for itself (#501). */
+  /** What the Tab is called (tabTitles.ts); a new tab's word for itself
+   *  (#501), and the settings'. */
   title: string;
-  /** Its path, in full; a new tab's title again. */
+  /** Its path, in full; a new tab's title again, and the settings'. */
   tooltip: string;
   /** The Tab in front. */
   focused: boolean;
   /** A prompt of the Tab's is waiting for an answer in its page. */
   asking: boolean;
   /** A standalone worktree Tab (#516), drawn with the worktree icon: its
-   *  title the worktree's folder name, its tooltip its path and its
-   *  repository. A repository's Tab otherwise. */
+   *  title the worktree's folder name, its repository's before it where
+   *  another Tab is called the same, its tooltip its path and its repository. */
   standalone: boolean;
   /** A new tab (#501): on no repository yet, showing the Welcome page. */
   newTab: boolean;
+  /** The settings' Tab, drawn with a gear. */
+  settings: boolean;
 };
 
 /** Host → page: the Tabs, whole each time. */

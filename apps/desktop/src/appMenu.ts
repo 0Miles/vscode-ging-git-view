@@ -79,7 +79,7 @@ export function menuLabel(text: string, platform: NodeJS.Platform): string {
  * without one (main.ts).
  */
 export type AppMenuCommands = {
-  /** Open the settings window, or bring it forward (#397). */
+  /** Open the settings in their Tab, or bring it forward (#397). */
   openSettings(): void;
   /** A new tab, focused: the tab strip's + button (#502). */
   newTab(): void;

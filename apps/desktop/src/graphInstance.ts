@@ -128,8 +128,9 @@ export type TabWorktrees = {
    *  the main process's thread (#613). */
   shownElsewhere: (path: string) => boolean;
   /** Told the worktrees each listing that landed lists, as git spells them:
-   *  their real paths are learned off the main process's thread (#613). */
-  listed: (paths: readonly string[]) => void;
+   *  their real paths are learned off the main process's thread (#613), and
+   *  the Tab is titled by the branch of the one it shows. */
+  listed: (entries: readonly WorktreeEntry[]) => void;
   /** Remove `path`, a linked worktree its Worktrees view listed (#510) in
    *  `listed` — git's listing, the main worktree first, git run there (a
    *  bare repository's folder included). `signal` aborts once the instance
@@ -630,7 +631,7 @@ export function createGraphInstance(
     const before = paths(listedWorktrees);
     refused.clear();
     listedWorktrees = entries;
-    tabWorktrees?.listed(entries.map((entry) => entry.path));
+    tabWorktrees?.listed(entries);
     if (paths(entries) !== before) postRepos(shared.repoSource.getRepos());
   };
 

@@ -320,6 +320,7 @@ describe("a later launch whose Tab is not yet placed when quitting begins", () =
       graphPage: page,
       noticePage: page,
       welcomePage: page,
+      settingsPage: page,
       load: () => {},
       disposeView: () => {},
       reveal: () => {},

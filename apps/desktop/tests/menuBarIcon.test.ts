@@ -68,7 +68,7 @@ function subject() {
     changed: () => changed,
     check: () => calls.push("check"),
     commands: {
-      openWorktree: (worktree) => calls.push(`open ${worktree}`),
+      openWorktree: ({ path, repo }) => calls.push(`open ${path} of ${repo}`),
       show: () => calls.push("show"),
       openSettings: () => calls.push("settings")
     },
@@ -125,7 +125,7 @@ describe("the menu bar icon", () => {
     earlier.choose(changedWorktreeId("/r/a"));
     expect(calls).toEqual([]);
     later.choose(changedWorktreeId("/r/b"));
-    expect(calls).toEqual(["open /r/b"]);
+    expect(calls).toEqual(["open /r/b of /r/b"]);
   });
 
   it("goes for good once disposed", () => {

@@ -10,7 +10,7 @@ import { APP_DIR, launchApp } from "./launch";
 import { openSettings, settingRow } from "./mainProcess";
 import { focusedTabPage } from "./tabPages";
 
-// The settings window (#397): opened from the menu's Settings…, writing
+// The settings' Tab (#397): opened from the menu's Settings…, writing
 // through HostConfig.update, and the main process doing what VS Code does on
 // a configuration change. Read through the pages, Electron's own API and the
 // app's log (ADR-0032).

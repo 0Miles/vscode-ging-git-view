@@ -342,7 +342,11 @@ test("phase C: open, clone and init repositories, act on the graph through a rem
       // Both ways, so one of them is a change whatever the system's theme is.
       await choose("dark");
       await choose("light");
-      await settings.close();
+      // Closed on the strip: the project's Tab, in front before it, is again,
+      // not the one beside it.
+      await window.locator("#tabStrip .tab.settings .tabClose").click();
+      await expect(window.locator("#tabStrip .tab.settings")).toHaveCount(0);
+      expect((await stripTabs(window)).find(({ focused }) => focused)?.title).toBe("project");
     });
   });
 

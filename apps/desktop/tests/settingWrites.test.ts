@@ -1,4 +1,3 @@
-import type { WebContents } from "electron";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { createDesktopConfig } from "@ging/desktop/ports/config";
@@ -9,21 +8,20 @@ import {
   buildSettingsPageState,
   createSettingsPageHandler
 } from "@ging/desktop/settings/settingsPage";
-import { createSettingsWindow } from "@ging/desktop/settingsWindow";
+import { createSettingsTab } from "@ging/desktop/settingsTab";
 import { tellOfSettingWrites } from "@ging/desktop/settingWrites";
 import english from "@ging/shared/l10n/bundle.l10n.json";
 
 import { makeTempDir, rmrf } from "@ging/core/tests/helpers";
 
-import { fakeWindow } from "./fakeWindow";
+import { withSettingsTab } from "./fakeSettingsTab";
 
 // Who hears of a setting written (#446): whoever writes it — the settings
 // page, or Manage Pull Request Providers (#398) through `HostConfig.update` —
-// an open settings window shows the new value, and every graph instance is
-// told once. Over a real settings file; Electron's window is a fake that
-// records what it was sent (ADR-0032).
+// the settings' Tab, open, shows the new value, and every graph instance is
+// told once. Over a real settings file; the Tab is a fake that records what
+// its page was sent (ADR-0032).
 
-const URL = "ging://app/settings";
 const PROVIDERS = "ging-git-view.pullRequests.providers";
 const PROVIDER = [
   { host: "git.example.com", type: "custom", urlTemplate: "https://git.example.com/{branch}" }
@@ -37,7 +35,6 @@ function subject() {
   const settings = openDesktopSettings(dir, { onError: (message) => errors.push(message) });
   const config = createDesktopConfig(settings);
   const l10n = createL10n(english);
-  const windows: ReturnType<typeof fakeWindow>[] = [];
   const handle = createSettingsPageHandler({
     config,
     settings,
@@ -48,68 +45,63 @@ function subject() {
   });
   /** The page's messages being handled, to wait for. */
   const handling: Promise<void>[] = [];
-  const settingsWindow = createSettingsWindow({
-    url: URL,
-    createWindow: () => {
-      const made = fakeWindow();
-      windows.push(made);
-      return made.window;
-    },
-    handle: (message, reply) => {
-      const handled = handle(message, reply);
-      handling.push(handled);
-      return handled;
-    },
-    opener: { openExternalUrl: () => {} },
-    logger: { logError: () => {} },
-    valueOf: (key) => settings.get(key)
-  });
+  const { settings: settingsTab, pages } = withSettingsTab((openTab) =>
+    createSettingsTab({
+      openTab,
+      handle: (message, reply) => {
+        const handled = handle(message, reply);
+        handling.push(handled);
+        return handled;
+      },
+      logger: { logError: () => {} },
+      valueOf: (key) => settings.get(key)
+    })
+  );
   // Two graph instances, each counting what it is told.
   const told: [string[], string[]] = [[], []];
   const following = tellOfSettingWrites({
     settings,
-    settingsWindow,
+    settingsTab,
     instances: () => told.map((keys) => ({ settingChanged: (key: string) => keys.push(key) }))
   });
   onTestFinished(() => following.dispose());
-  /** What the settings page posts, as the window hands it on; resolves once
-   *  the page has been answered. */
+  /** What the settings page posts, as its Tab hands it on; resolves once the
+   *  page has been answered. */
   const post = async (message: unknown) => {
-    const page = windows.at(-1)!.window.webContents as unknown as WebContents;
-    expect(settingsWindow.deliver(page, message)).toBe(true);
+    pages.at(-1)!.page.deliver(message);
     await Promise.all(handling);
   };
-  /** Open the settings window, and its page say it listens, as it does once
+  /** Open the settings' Tab, and its page say it listens, as it does once
    *  loaded (#524). */
   const open = async () => {
-    settingsWindow.open();
+    settingsTab.open();
     await post({ command: "settingsPageReady" });
   };
-  return { settings, config, l10n, settingsWindow, windows, told, errors, post, open };
+  return { settings, config, l10n, settingsTab, pages, told, errors, post, open };
 }
 
-describe("a setting written elsewhere, while the settings window is open", () => {
+describe("a setting written elsewhere, while the settings' Tab is open", () => {
   it("is pushed to the page with the value the app holds now, and no error", async () => {
     const s = subject();
     await s.open();
 
     await s.config.update(PROVIDERS, PROVIDER);
 
-    expect(s.windows).toHaveLength(1);
-    expect(s.windows[0].sent).toEqual([
+    expect(s.pages).toHaveLength(1);
+    expect(s.pages[0].sent).toEqual([
       { command: "settingUpdated", key: PROVIDERS, value: PROVIDER, error: null }
     ]);
   });
 
   it("is pushed once the page listens, when it lands while the page loads (#524)", async () => {
     const s = subject();
-    s.settingsWindow.open();
+    s.settingsTab.open();
 
     await s.config.update(PROVIDERS, PROVIDER);
-    expect(s.windows[0].sent).toEqual([]);
+    expect(s.pages[0].sent).toEqual([]);
     await s.post({ command: "settingsPageReady" });
 
-    expect(s.windows[0].sent).toEqual([
+    expect(s.pages[0].sent).toEqual([
       { command: "settingUpdated", key: PROVIDERS, value: PROVIDER, error: null }
     ]);
   });
@@ -120,21 +112,20 @@ describe("a setting written elsewhere, while the settings window is open", () =>
 
     await expect(s.config.update(PROVIDERS, "not a list")).rejects.toBeInstanceOf(SettingRefused);
 
-    expect(s.windows[0].sent).toEqual([]);
+    expect(s.pages[0].sent).toEqual([]);
     expect(s.told).toEqual([[], []]);
   });
 });
 
-describe("a setting written elsewhere, with no settings window open", () => {
-  it("opens no window and throws nothing; the window opened later shows the new value", async () => {
+describe("a setting written elsewhere, with the settings not open", () => {
+  it("opens no Tab and throws nothing; the page opened later shows the new value", async () => {
     const s = subject();
 
     await expect(s.config.update(PROVIDERS, PROVIDER)).resolves.toBeUndefined();
-    expect(s.windows).toEqual([]);
+    expect(s.pages).toEqual([]);
 
-    s.settingsWindow.open();
-    expect(s.windows).toHaveLength(1);
-    expect(s.windows[0].loaded).toEqual([URL]);
+    s.settingsTab.open();
+    expect(s.pages).toHaveLength(1);
     // What that page is served with.
     const state = buildSettingsPageState({
       schema: DESKTOP_SETTINGS_SCHEMA,
@@ -194,7 +185,7 @@ describe("the settings page's own write", () => {
       value: false,
       error: null
     };
-    expect(s.windows[0].sent).toEqual([answer]);
+    expect(s.pages[0].sent).toEqual([answer]);
   });
 
   it("that failed is answered with why, to that page only, and nothing more is pushed", async () => {
@@ -203,7 +194,7 @@ describe("the settings page's own write", () => {
 
     await s.post({ command: "updateSetting", key: "ging-git-view.graph.edgeStyle", value: "wavy" });
 
-    expect(s.windows[0].sent).toEqual([
+    expect(s.pages[0].sent).toEqual([
       {
         command: "settingUpdated",
         key: "ging-git-view.graph.edgeStyle",
@@ -221,7 +212,7 @@ describe("following setting writes", () => {
     const told: string[] = [];
     const extra = tellOfSettingWrites({
       settings: s.settings,
-      settingsWindow: { updated: () => {} },
+      settingsTab: { updated: () => {} },
       instances: () => [{ settingChanged: (key: string) => told.push(key) }]
     });
 

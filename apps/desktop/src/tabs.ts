@@ -2,7 +2,8 @@
  * Tabs are open, in what order, which one is focused, the rule that a
  * repository is open in at most one of them (#393, #506), and that the window
  * is never without one: a new tab — a Tab on no repository yet, showing the
- * Welcome page — takes the place of the last one closed (#501). What a Tab
+ * Welcome page — takes the place of the last one closed (#501). The settings
+ * are in a Tab too, one at most, on no repository either. What a Tab
  * shows — its view, its webview instance, which of its repository's
  * worktrees — is the main process's, handed in as `C`. */
 
@@ -11,8 +12,11 @@ export type Tab<C> = {
   readonly id: number;
   /** What tells its repository from any other (tabWindow.ts: its common dir,
    *  or a path where git could not say); `null` for a new tab, which is on no
-   *  repository yet. Changed only by `rekey`. */
+   *  repository yet, and for the settings' Tab, which never is on one.
+   *  Changed only by `rekey`. */
   repo: string | null;
+  /** The settings' Tab: on no repository, and no new tab. */
+  readonly settings: boolean;
   content: C;
 };
 
@@ -26,7 +30,7 @@ export type Tabs<C> = {
   find(repo: string): Tab<C> | null;
   /** Tab `id` is on `repo` from now on — a new tab becoming that repository's
    *  where it stands — unless another Tab already is, which would break the
-   *  rule; false then, and for an id no Tab has. */
+   *  rule; false then, for an id no Tab has, and for the settings' Tab. */
   rekey(id: number, repo: string): boolean;
   /** Focus the Tab open on `repo`, or else open one after the others, with
    *  what `make` makes, and focus that. `opened` says which. In the
@@ -40,6 +44,10 @@ export type Tabs<C> = {
   /** Open a new tab after the others, with what `newTab` makes, and focus
    *  it. Throws once `disposeAll` has run. */
   openNew(): Tab<C>;
+  /** Focus the settings' Tab, or else open one after the others, with what
+   *  `make` makes for the Tab `id` it will be, and focus that. Throws once
+   *  `disposeAll` has run. */
+  openSettings(make: (id: number) => C): Tab<C>;
   /** Bring Tab `id` to the front; an id no Tab has changes nothing. */
   focus(id: number): void;
   /** Bring the Tab `step` along the strip from the focused one to the front
@@ -51,9 +59,11 @@ export type Tabs<C> = {
    *  The focus stays where it was. An id no Tab has, or a Tab already
    *  there, changes nothing. */
   move(id: number, index: number): void;
-  /** Close Tab `id` and dispose of what it showed. Closing the focused Tab
-   *  focuses the one to its right, or else to its left; closing the last
-   *  one opens a new tab in its place, focused (`ensureOne`). */
+  /** Close Tab `id` and dispose of what it showed. Closing the focused Tab,
+   *  of whatever kind, focuses the one that was in front before it, wherever
+   *  on the strip; Tabs never in front come after all that were, the first
+   *  opened of them first. Closing the last one opens a new tab in its place,
+   *  focused (`ensureOne`). */
   close(id: number): void;
   /** The window is never without a Tab (#501): with none, a new tab opens,
    *  focused, and is returned. Null when there is a Tab already, or once
@@ -95,23 +105,28 @@ export function createTabs<C>({
     }
   };
   let tabs: Tab<C>[] = [];
-  let focusedId: number | null = null;
+  /** The Tabs' ids, the last in front last: the focused one is the last, and
+   *  the one before it is who comes forward once it closes. Those never in
+   *  front stand first, the first opened of them nearest the others. */
+  let used: number[] = [];
   let nextId = 0;
   let gone = false;
 
   const find = (repo: string) => tabs.find((tab) => tab.repo === repo) ?? null;
+  const focusedId = () => used.at(-1) ?? null;
+  const without = (id: number) => used.filter((one) => one !== id);
   const byId = (id: number | null) => tabs.find((tab) => tab.id === id) ?? null;
   const focus = (id: number) => {
-    if (focusedId === id || !tabs.some((tab) => tab.id === id)) return;
-    focusedId = id;
+    if (focusedId() === id || !tabs.some((tab) => tab.id === id)) return;
+    used = [...without(id), id];
     onChange();
   };
   /** A new tab after the others, focused, with no word to `onChange` yet. */
   const addNew = (): Tab<C> => {
     const id = ++nextId;
-    const tab: Tab<C> = { id, repo: null, content: newTab(id) };
+    const tab: Tab<C> = { id, repo: null, settings: false, content: newTab(id) };
     tabs = [...tabs, tab];
-    focusedId = id;
+    used = [...used, id];
     return tab;
   };
   /** Never a window with nothing in it: a new tab when there is no Tab and
@@ -120,12 +135,12 @@ export function createTabs<C>({
 
   return {
     list: () => tabs,
-    focused: () => byId(focusedId),
+    focused: () => byId(focusedId()),
     find,
     rekey(id, repo) {
       const tab = byId(id);
       const holder = find(repo);
-      if (tab === null || (holder !== null && holder !== tab)) return false;
+      if (tab === null || tab.settings || (holder !== null && holder !== tab)) return false;
       tab.repo = repo;
       return true;
     },
@@ -136,10 +151,10 @@ export function createTabs<C>({
         if (!background) focus(existing.id);
         return { tab: existing, opened: false };
       }
-      const tab: Tab<C> = { id: ++nextId, repo, content: make() };
+      const tab: Tab<C> = { id: ++nextId, repo, settings: false, content: make() };
       tabs = [...tabs, tab];
       // Behind the one in front — in front only when there is none.
-      if (!background || focusedId === null) focusedId = tab.id;
+      used = background ? [tab.id, ...used] : [...used, tab.id];
       onChange();
       return { tab, opened: true };
     },
@@ -149,9 +164,23 @@ export function createTabs<C>({
       onChange();
       return tab;
     },
+    openSettings(make) {
+      if (gone) throw new Error("tabs: the window is gone, the settings do not open");
+      const existing = tabs.find((tab) => tab.settings);
+      if (existing !== undefined) {
+        focus(existing.id);
+        return existing;
+      }
+      const id = ++nextId;
+      const tab: Tab<C> = { id, repo: null, settings: true, content: make(id) };
+      tabs = [...tabs, tab];
+      used = [...used, id];
+      onChange();
+      return tab;
+    },
     focus,
     focusBeside(step) {
-      const index = tabs.findIndex((tab) => tab.id === focusedId);
+      const index = tabs.findIndex((tab) => tab.id === focusedId());
       if (index === -1) return;
       focus(tabs[(index + step + tabs.length) % tabs.length].id);
     },
@@ -169,7 +198,7 @@ export function createTabs<C>({
       if (index === -1) return;
       const [closed] = tabs.splice(index, 1);
       tabs = [...tabs];
-      if (focusedId === id) focusedId = (tabs[index] ?? tabs[index - 1] ?? null)?.id ?? null;
+      used = without(id);
       dispose(closed.content);
       // A new tab where the last one was.
       fill();
@@ -184,7 +213,7 @@ export function createTabs<C>({
       gone = true;
       const closing = tabs;
       tabs = [];
-      focusedId = null;
+      used = [];
       closing.forEach((tab) => dispose(tab.content));
     },
     disposed: () => gone

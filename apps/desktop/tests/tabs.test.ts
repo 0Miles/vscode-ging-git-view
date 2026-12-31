@@ -66,17 +66,55 @@ describe("the desktop host's Tabs", () => {
     expect(changes()).toBe(before + 1);
   });
 
-  it("close the focused Tab to the one on its right, or else its left", () => {
+  it("close the focused Tab to the one in front before it, wherever it is on the strip", () => {
     const { tabs, open, repos, disposed } = setUp();
-    const [a, b, c] = ["/a", "/b", "/c"].map((repo) => open(repo).tab);
-    tabs.focus(b.id);
+    const [a, b, c, d] = ["/a", "/b", "/c", "/d"].map((repo) => open(repo).tab);
+    tabs.focus(a.id);
+    tabs.focus(c.id);
 
-    tabs.close(b.id);
-    expect(tabs.focused()).toBe(c);
     tabs.close(c.id);
     expect(tabs.focused()).toBe(a);
-    expect(repos()).toEqual(["/a"]);
-    expect(disposed).toEqual(["/b", "/c"]);
+    // Never gone back to since it opened, but the last in front before that.
+    tabs.close(a.id);
+    expect(tabs.focused()).toBe(d);
+    tabs.close(d.id);
+    expect(tabs.focused()).toBe(b);
+    expect(repos()).toEqual(["/b"]);
+    expect(disposed).toEqual(["/c", "/a", "/d"]);
+  });
+
+  it("close the settings' and a new tab to the one in front before them as well", () => {
+    const { tabs, open } = setUp();
+    const [a, b] = ["/a", "/b"].map((repo) => open(repo).tab);
+    tabs.focus(a.id);
+
+    tabs.close(tabs.openSettings(() => "the settings").id);
+    expect(tabs.focused()).toBe(a);
+    tabs.close(tabs.openNew().id);
+    expect(tabs.focused()).toBe(a);
+
+    // Gone from in between, it is passed over.
+    const settings = tabs.openSettings(() => "the settings");
+    tabs.focus(b.id);
+    tabs.close(settings.id);
+    tabs.close(b.id);
+    expect(tabs.focused()).toBe(a);
+  });
+
+  it("close to a Tab never in front only when none that was is left, the first opened first", () => {
+    const { tabs, open } = setUp();
+    const front = open("/front").tab;
+    const [one, two] = ["/one", "/two"].map(
+      (repo) => tabs.open(repo, () => repo, { background: true }).tab
+    );
+    const last = open("/last").tab;
+
+    tabs.close(last.id);
+    expect(tabs.focused()).toBe(front);
+    tabs.close(front.id);
+    expect(tabs.focused()).toBe(one);
+    tabs.close(one.id);
+    expect(tabs.focused()).toBe(two);
   });
 
   it("focus the next or the previous Tab in the strip's order, new tabs included, round from one end to the other (#626)", () => {
