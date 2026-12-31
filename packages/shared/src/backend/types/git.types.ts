@@ -206,3 +206,21 @@ export type BranchRedundancy =
       truncated: boolean;
     }
   | { kind: "unknown"; reason: "noDefaultBranch" | "noMergeBase" | "unsupported" };
+
+/** A name and an email; an empty one is not set. */
+export type GitIdentity = { name: string; email: string };
+
+/** The two people git records in a commit. */
+export type CommitIdentities = { author: GitIdentity; committer: GitIdentity };
+
+/** Who git records in a repository's new commits, as its config has it. A
+ *  value in force is the repository's own, or else the inherited one. */
+export type RepoIdentity = {
+  /** What the repository itself overrides; an empty value is not overridden. */
+  own: CommitIdentities;
+  /** What git uses with nothing overridden: the global config, or the system's. */
+  inherited: CommitIdentities;
+  /** Whether a committer value that is not overridden follows the author's
+   *  override, as it does unless the global config names a committer. */
+  committerFollowsAuthor: { name: boolean; email: boolean };
+};

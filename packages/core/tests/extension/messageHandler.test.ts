@@ -53,6 +53,7 @@ function harness(
   const filterListeners: ((change: BranchFilterChange) => void)[] = [];
   const deps: MessageHandlerDeps = {
     gitClient: gitClientFactory("", "git"),
+    gitClientFor: (dir) => gitClientFactory(dir, "git").getInstance(),
     extensionState: {
       setLastActiveRepo: (repo) => calls.push(["setLastActiveRepo", repo]),
       saveDialogMemory: (key, values) => calls.push(["saveDialogMemory", key, values])
@@ -225,6 +226,49 @@ describe("selectRepo", () => {
       ["log", `Cannot open a repository that is gone, dropping it: ${gone}`],
       ["dropRepo", gone]
     ]);
+  });
+});
+
+describe("setRepoIdentity", () => {
+  const identity = {
+    author: { name: "Work", email: "work@example.com" },
+    committer: { name: "", email: "" }
+  };
+
+  it("writes the repo it names, not the one the panel moved on to, and answers afresh", async () => {
+    const other = toRepoPath(makeRepo());
+    try {
+      const h = harness();
+      await h.send({ command: "selectRepo", repo: other });
+      h.calls.length = 0;
+      await h.send({ command: "setRepoIdentity", repo, identity });
+      const configOf = (dir: string) => fs.readFileSync(path.join(dir, ".git", "config"), "utf8");
+      expect(configOf(repo)).toContain("work@example.com");
+      expect(configOf(other)).not.toContain("work@example.com");
+      expect(h.posted).toMatchObject([
+        { command: "repoIdentity", repo, identity: { own: { author: identity.author } } }
+      ]);
+      expect(h.calls).toEqual([["showInformation", "userDetails.updated"]]);
+    } finally {
+      rmrf(other);
+    }
+  });
+
+  it("says so when git could not write it", async () => {
+    const h = harness();
+    fs.writeFileSync(path.join(repo, ".git", "config.lock"), "");
+    await h.send({ command: "setRepoIdentity", repo, identity });
+    expect(h.calls).toEqual([
+      ["showError", expect.stringMatching(/^userDetails\.unableToSet: .*lock/)]
+    ]);
+    expect(h.posted).toMatchObject([{ command: "repoIdentity", repo }]);
+  });
+
+  it("answers null for a repo that is gone", async () => {
+    const h = harness();
+    const gone = `${repo}/no-such-repo`;
+    await h.send({ command: "repoIdentity", repo: gone });
+    expect(h.posted).toEqual([{ command: "repoIdentity", repo: gone, identity: null }]);
   });
 });
 

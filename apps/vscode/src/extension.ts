@@ -538,6 +538,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       { ...hostPorts, watcher: repoFileWatcher },
       {
         gitClient,
+        gitClientFor: repoGitClients.gitClientFor,
         fetchService,
         extensionState,
         avatarManager,

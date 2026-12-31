@@ -1,5 +1,7 @@
 import * as fs from "node:fs";
 
+import type { SimpleGit } from "simple-git";
+
 import type { AvatarManager } from "@ging/core/avatarManager";
 import { createArchive } from "@ging/core/backend/actions/archive";
 import {
@@ -44,6 +46,7 @@ import {
   type RebaseTodoStager
 } from "@ging/core/backend/actions/rebase";
 import { getRemoteUrl } from "@ging/core/backend/actions/remote";
+import { setRepoIdentity } from "@ging/core/backend/actions/repoIdentity";
 import {
   applyStash,
   dropStash,
@@ -69,6 +72,7 @@ import { operationState } from "@ging/core/backend/queries/operationState";
 import { predictConflicts } from "@ging/core/backend/queries/predictConflicts";
 import { rebaseChildren } from "@ging/core/backend/queries/rebaseChildren";
 import { getNewPathOfRenamedFile } from "@ging/core/backend/queries/renamedFilePath";
+import { repoIdentity } from "@ging/core/backend/queries/repoIdentity";
 import { tagDetails } from "@ging/core/backend/queries/tagDetails";
 import { fileChangeRevision } from "@ging/core/backend/utils/fileChangeRevision";
 import { FILE_TEXT_LIMIT, type FileCodec } from "@ging/core/backend/utils/fileText";
@@ -93,7 +97,8 @@ import type {
   BatchResultOf,
   BranchSearchEntry,
   CommitOrdering,
-  ConflictSides
+  ConflictSides,
+  RepoIdentity
 } from "@ging/shared/backend/types";
 import { RequestMessage, ResponseMessage } from "@ging/shared/types";
 
@@ -102,6 +107,9 @@ import { RequestMessage, ResponseMessage } from "@ging/shared/types";
  *  surfaces (the side-views, its commands). */
 export type MessageHandlerDeps = {
   gitClient: GitClient;
+  /** Git bound to the repo a request names, for one that must not follow the
+   *  panel to another repo. */
+  gitClientFor: (repo: string) => SimpleGit;
   /** Where the current repository and dialog memory persist. */
   extensionState: Pick<ExtensionState, "setLastActiveRepo" | "saveDialogMemory">;
   avatarManager: Pick<AvatarManager, "fetchAvatarImage">;
@@ -155,6 +163,7 @@ export function registerMessageHandlers(
   const { config, prompts, opener, clipboard, watcher, l10n, repoSource, logger } = ports;
   const {
     gitClient,
+    gitClientFor,
     extensionState,
     avatarManager,
     branchFilterStore,
@@ -620,6 +629,35 @@ export function registerMessageHandlers(
       bridge.post({ command: "exportPatch", success });
     },
     { mutatesRepo: true }
+  );
+
+  /** Answers `null` rather than fail: the drawer then shows no author. */
+  const postRepoIdentity = async (repo: string) => {
+    let identity: RepoIdentity | null = null;
+    try {
+      identity = await repoIdentity(gitClientFor(repo));
+    } catch (error: unknown) {
+      logger.logError(`repoIdentity ${repo}: ${formatGitError(error)}`);
+    }
+    bridge.post({ command: "repoIdentity", repo, identity });
+  };
+
+  bridge.onMessage("repoIdentity", (msg) => postRepoIdentity(msg.repo), { mutatesRepo: false });
+
+  // Bound to the repo the dialog was opened on, not the panel's current one.
+  // It writes the config alone, which nothing on screen but the drawer shows.
+  bridge.onMessage(
+    "setRepoIdentity",
+    async (msg) => {
+      try {
+        await setRepoIdentity(gitClientFor(msg.repo), msg.identity);
+        void prompts.showInformation(l10n.t("userDetails.updated"));
+      } catch (error: unknown) {
+        void prompts.showError(`${l10n.t("userDetails.unableToSet")}: ${formatGitError(error)}`);
+      }
+      await postRepoIdentity(msg.repo);
+    },
+    { mutatesRepo: false }
   );
 
   bridge.onMessage(

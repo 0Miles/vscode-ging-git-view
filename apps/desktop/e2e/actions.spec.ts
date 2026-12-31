@@ -95,11 +95,13 @@ const EVERY_COMMAND: Record<Exclude<Command, "reportError">, true> = {
   branchSearch: true,
   commitLogDepth: true,
   tagDetails: true,
+  repoIdentity: true,
   loadCommits: true,
   fetchAvatar: true,
   selectRepo: true,
   loadRepos: true,
   saveRepoState: true,
+  setRepoIdentity: true,
   copyToClipboard: true,
   viewDiff: true,
   openFile: true,
@@ -544,6 +546,11 @@ test("every message the dispatch handles finishes, and the webview reports no fa
       check: (answer) =>
         expect(answer).toMatchObject({ remotes: expect.arrayContaining(["origin"]) })
     }),
+    step("repoIdentity", () => ({ repo }), {
+      answer: answered("repoIdentity"),
+      check: (answer) =>
+        expect(answer).toMatchObject({ repo, identity: { own: expect.anything() } })
+    }),
     step("operationState", () => ({ repo }), {
       answer: answered("operationState"),
       check: (answer) => expect(answer).toMatchObject({ operation: null, conflictedFiles: [] })
@@ -780,6 +787,24 @@ test("every message the dispatch handles finishes, and the webview reports no fa
     }),
 
     // What writes: files out of the repository, then the repository itself.
+    step(
+      "setRepoIdentity",
+      () => ({
+        repo,
+        identity: {
+          author: { name: "Own", email: "own@example.com" },
+          committer: { name: "", email: "" }
+        }
+      }),
+      {
+        answer: answered("repoIdentity"),
+        check: (answer) =>
+          expect(answer).toMatchObject({
+            repo,
+            identity: { own: { author: { name: "Own", email: "own@example.com" } } }
+          })
+      }
+    ),
     step("fetch", () => ({ repo }), {
       answer: answered("fetch"),
       check: (answer) => expect(answer).toMatchObject({ status: null })
