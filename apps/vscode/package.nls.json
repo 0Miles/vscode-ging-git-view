@@ -86,6 +86,7 @@
   "config.branches.showInactiveByDefault": "In the Branches view, show inactive branches by default (the per-repo toggle overrides this). Default: false",
   "config.branches.showMergedByDefault": "In the Branches view, show branches already merged into the default branch by default (the per-repo toggle overrides this). Ancestry only — squash and rebase merges are not detected. Default: false",
   "config.showRemoteHeads": "Show remote HEAD symbolic references (e.g. origin/HEAD) on the graph view. Repository Settings can override this per repository. Default: true",
+  "config.showUpstreamOfFilteredBranches": "When the branch filter holds local branches, also show the remote branches they track (their upstreams) on the graph, as of the last fetch. The selection in the Branches view does not change. Has no effect while remote branches are not shown. Repository Settings can override this per repository. Default: false",
   "config.sourceCodeProviderIntegrationLocation": "Specifies where the GING menu item appears on the title of a Source Control Provider in the Source Control View.",
   "config.sourceCodeProviderIntegrationLocation.inline": "Show inline on the Source Control Provider title",
   "config.sourceCodeProviderIntegrationLocation.moreActions": "Show on the 'More actions...' menu of the Source Control Provider",

@@ -121,6 +121,7 @@ describe("the desktop HostConfig", () => {
       showStashes: true,
       showTagOnlyCommits: true,
       showRemoteHeads: true,
+      showUpstreamOfFiltered: false,
       showInactiveBranches: false,
       showMergedBranches: false
     });

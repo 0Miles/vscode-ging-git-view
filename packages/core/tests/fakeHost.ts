@@ -207,6 +207,7 @@ export function fakePorts() {
         showStashes: false,
         showTagOnlyCommits: false,
         showRemoteHeads: false,
+        showUpstreamOfFiltered: false,
         showInactiveBranches: false,
         showMergedBranches: false
       }),

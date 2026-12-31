@@ -11,21 +11,23 @@ type BranchSearchInput = {
   onlyFollowFirstParent: boolean;
   showCommitsOnlyReferencedByTags?: boolean;
   includeCommitsMentionedByReflogs?: boolean;
+  showUpstreamOfFiltered?: boolean;
   hiddenRemotes: string[];
 };
 
-function logArgs(input: BranchSearchInput): string[] {
+async function logArgs(git: SimpleGit, input: BranchSearchInput): Promise<string[]> {
   const args = [
     "log",
     "--format=%H",
     ...gitLogTraversalArgs(input.commitOrder, input.onlyFollowFirstParent)
   ];
   args.push(
-    ...gitLogScopeArgs({
+    ...(await gitLogScopeArgs(git, {
       ...input,
       includeTagOnlyCommits: input.showCommitsOnlyReferencedByTags,
-      includeReflogCommits: input.includeCommitsMentionedByReflogs
-    })
+      includeReflogCommits: input.includeCommitsMentionedByReflogs,
+      includeUpstreams: input.showUpstreamOfFiltered
+    }))
   );
   return args;
 }
@@ -37,7 +39,7 @@ export async function loadBranchSearchIndex(
   const namespaces = input.showRemoteBranches ? ["refs/heads", "refs/remotes"] : ["refs/heads"];
   const [refOutput, logOutput] = await Promise.all([
     git.raw(["for-each-ref", "--format=%(objectname)%09%(refname)%09%(symref)", ...namespaces]),
-    git.raw(logArgs(input))
+    logArgs(git, input).then((args) => git.raw(args))
   ]);
 
   // Positions in `git log`, not rows on the graph: the graph splices stash rows
@@ -88,7 +90,7 @@ export async function findCommitLogDepth(
   git: SimpleGit,
   input: BranchSearchInput & { hash: string }
 ): Promise<number | null> {
-  const logOutput = await git.raw(logArgs(input));
+  const logOutput = await git.raw(await logArgs(git, input));
   const depth = logOutput.trimEnd().split(/\r?\n/).indexOf(input.hash);
   return depth === -1 ? null : depth;
 }

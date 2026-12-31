@@ -12,7 +12,8 @@ const DEFAULTS: RepoScopeSettings = {
   includeReflogCommits: false,
   showStashes: true,
   showTagOnlyCommits: true,
-  showRemoteHeads: true
+  showRemoteHeads: true,
+  showUpstreamOfFiltered: false
 };
 
 describe("resolveRepoScope", () => {

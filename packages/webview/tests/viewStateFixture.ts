@@ -84,6 +84,7 @@ function buildViewState(overrides: Partial<GG.GitGraphViewState>): GG.GitGraphVi
       showStashes: true,
       showTagOnlyCommits: true,
       showRemoteHeads: true,
+      showUpstreamOfFiltered: false,
       showInactiveBranches: false,
       showMergedBranches: false
     },

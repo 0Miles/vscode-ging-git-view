@@ -86,6 +86,7 @@
   "config.branches.showInactiveByDefault": "在分支视图中默认显示不活跃的分支（各仓库的切换设置会覆盖此值）。默认值：false",
   "config.branches.showMergedByDefault": "在分支视图中默认显示已合并进默认分支的分支（各仓库的切换设置会覆盖此值）。只看 ancestry，squash 与 rebase 合并不会被检测到。默认值：false",
   "config.showRemoteHeads": "在 Git 图形视图中显示 remote HEAD 符号引用（例如 origin/HEAD）。可在仓库设置中针对单个仓库覆盖。默认值：true",
+  "config.showUpstreamOfFilteredBranches": "当 branch 筛选包含 local branch 时，在图形中一并显示它们跟踪的 remote branch （upstream），内容以上次 fetch 为准。分支视图中的选择不会改变。未显示 remote branch 时没有作用。可在仓库设置中针对单个仓库覆盖。默认值：false",
   "config.sourceCodeProviderIntegrationLocation": "指定 GING 菜单项显示在源代码管理视图中源代码管理提供程序标题的位置。",
   "config.sourceCodeProviderIntegrationLocation.inline": "内联显示在源代码管理提供程序标题上",
   "config.sourceCodeProviderIntegrationLocation.moreActions": "显示在源代码管理提供程序的“更多操作...”菜单中",

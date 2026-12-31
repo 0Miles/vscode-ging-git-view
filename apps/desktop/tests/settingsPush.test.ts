@@ -52,6 +52,7 @@ describe("pushing a setting change to a graph instance", () => {
     ["ging-git-view.show.stashes", "showStashes"],
     ["ging-git-view.show.tagOnlyCommits", "showTagOnlyCommits"],
     ["ging-git-view.show.remoteHeads", "showRemoteHeads"],
+    ["ging-git-view.show.upstreamOfFilteredBranches", "showUpstreamOfFiltered"],
     ["ging-git-view.branches.showInactiveByDefault", "showInactiveBranches"],
     ["ging-git-view.branches.showMergedByDefault", "showMergedBranches"],
     ["ging-git-view.show.remoteBranches", "showRemoteBranches"],

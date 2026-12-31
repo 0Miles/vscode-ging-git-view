@@ -344,6 +344,24 @@ describe("the Repository Settings drawer", () => {
     });
   });
 
+  describe("showing the upstream of filtered local branches", () => {
+    beforeAll(() => {
+      mock.clearMessages();
+      checkbox(L.repoSettingsShowUpstreamOfFiltered).click();
+    });
+
+    it("writes the override, and the branch filter is not touched", () => {
+      expect(savedRepoStates()).toMatchObject([{ showUpstreamOfFiltered: true }]);
+      expect(mock.sentOf("clearBranchFilter")).toHaveLength(0);
+    });
+
+    it("reloads only the commits", () => {
+      expect(mock.sentOf("loadBranches")).toHaveLength(0);
+      expect(mock.sentOf("loadCommits")).toHaveLength(1);
+      receive(commitsResponse);
+    });
+  });
+
   describe("choosing a commit order", () => {
     beforeAll(() => {
       mock.clearMessages();
