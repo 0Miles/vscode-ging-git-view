@@ -143,18 +143,14 @@ function throwOnSending(command: GG.RequestMessage["command"]) {
   });
 }
 
-/** Put the Branch Cleanup deep scan's progress dialog up. It is the one
- *  reload-owned overlay with a dismissal hook that talks to the host, so it is
- *  how a load's close-out comes to run code that can fail. */
-function startCleanupScan() {
-  receive({
-    command: "showBranchCleanup",
-    repo: DEFAULT_REPO,
-    seq: ++cleanupSeq,
-    payload: cleanupPayload
+/** Put a progress dialog up, a reload's to close, and make closing it throw:
+ *  how a load's close-out comes to run code that fails. */
+function breakReloadOverlayClosing() {
+  click("fetchBtn");
+  expect(progressDialogIsUp(), "the fetch never raised its progress dialog").toBe(true);
+  return vi.spyOn(document.documentElement.classList, "remove").mockImplementation(() => {
+    throw new Error("closing the dialog failed");
   });
-  click("cleanupDeepCheck");
-  expect(progressDialogIsUp(), "the scan never raised its progress dialog").toBe(true);
 }
 
 /** A refresh, answered in full. */
@@ -403,8 +399,7 @@ describe("when something throws part-way through a load", () => {
     let cleanupDialogAfterTheThrow = false;
 
     beforeAll(() => {
-      startCleanupScan();
-      const bridge = throwOnSending("branchCleanupScanCancel");
+      const closing = breakReloadOverlayClosing();
       mock.clearMessages();
       click("refreshBtn");
       receive(branchesResponse);
@@ -421,7 +416,7 @@ describe("when something throws part-way through a load", () => {
       spinningAfterTheThrow = refreshing();
       cleanupDialogAfterTheThrow =
         document.querySelector('#dialog .cleanupRow input[data-ref="merged"]') !== null;
-      bridge.mockRestore();
+      closing.mockRestore();
       document
         .getElementById("dialogDismiss")
         ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -457,8 +452,7 @@ describe("when something throws part-way through a load", () => {
     let spinningWithThePageOut = false;
 
     beforeAll(() => {
-      startCleanupScan();
-      const bridge = throwOnSending("branchCleanupScanCancel");
+      const closing = breakReloadOverlayClosing();
       click("loadMoreCommitsBtn");
       mock.clearMessages();
       click("refreshBtn");
@@ -466,7 +460,7 @@ describe("when something throws part-way through a load", () => {
       commitRequestDropped = sentOf("loadCommits").length === 0;
       reported = reportedCommands();
       spinningWithThePageOut = refreshing();
-      bridge.mockRestore();
+      closing.mockRestore();
       receive(commitsResponse); // the Load More page lands
     });
 

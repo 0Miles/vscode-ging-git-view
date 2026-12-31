@@ -10,6 +10,14 @@
  * worktree is safe. Whether a row opens pre-checked is decided apart from
  * this, by `isWorktreePreChecked` (`@ging/shared/backend/utils/worktreeCleanup`).
  *
+ * A prunable worktree — its folder is not there — is listed with none of the
+ * facts too, even on a branch that keeps any other off the list: what goes is
+ * git's record of it, not the branch.
+ *
+ * The worktrees nothing suggests removing are answered apart (`others`), for
+ * the user to pick from all the same. Only the main one and the locked ones
+ * are in neither list.
+ *
  * A branch's facts are read from the classifications `branchFacts` produces —
  * their *fact* sets, never the hidable subsets. A detached HEAD has none there,
  * so the caller judges it the same way and hands the answers in: whether it is
@@ -65,6 +73,9 @@ export type WorktreeCleanupInput = {
 
 export type WorktreeCleanupCandidates = {
   candidates: WorktreeCleanupRow[];
+  /** The rest of the worktrees that can be removed: no fact holds, or their
+   *  branch is exempt. */
+  others: WorktreeCleanupRow[];
   /** The basis merged and redundant were measured against; null disables both. */
   defaultBranch: string | null;
   /** What a deep check would ask git about — the branch, or the HEAD when
@@ -74,10 +85,10 @@ export type WorktreeCleanupCandidates = {
 };
 
 /** Whether a worktree is never proposed, whatever is checked out there: the
- *  main worktree (bare or not) has the repository in it, a locked one was
- *  locked to be kept, and a prunable one is Prune's to clear (#511). */
+ *  main worktree (bare or not) has the repository in it, and a locked one was
+ *  locked to be kept. */
 function isWorktreeExempt(entry: WorktreeEntry, index: number): boolean {
-  return index === 0 || entry.bare || entry.locked || entry.prunable;
+  return index === 0 || entry.bare || entry.locked;
 }
 
 /** Whether a branch checked out in a worktree — or that a rebase or bisect
@@ -91,18 +102,19 @@ function isBranchExempt(branch: string, input: WorktreeCleanupInput): boolean {
   return isAlwaysShown(branch, input.patterns);
 }
 
-/** The worktrees that can be judged at all — not exempt, and with a commit
- *  checked out — each with what its facts are measured on. */
-function judgeable(input: WorktreeCleanupInput) {
-  const judged: { entry: WorktreeEntry; head: string; key: string }[] = [];
+/** The worktrees that can be listed at all — not exempt, and with a commit
+ *  checked out — each with what its facts are measured on. `branchExempt`:
+ *  its branch is, so it has no facts. */
+function listable(input: WorktreeCleanupInput) {
+  const found: { entry: WorktreeEntry; head: string; key: string; branchExempt: boolean }[] = [];
   input.worktrees.forEach((entry, index) => {
     if (isWorktreeExempt(entry, index) || entry.head === null) return;
     // Mid-rebase, the branch is as much that worktree's as when checked out.
     const branch = entry.branch ?? input.detachedFrom.get(entry.path);
-    if (branch !== undefined && isBranchExempt(branch, input)) return;
-    judged.push({ entry, head: entry.head, key: entry.branch ?? entry.head });
+    const branchExempt = branch !== undefined && isBranchExempt(branch, input);
+    found.push({ entry, head: entry.head, key: entry.branch ?? entry.head, branchExempt });
   });
-  return judged;
+  return found;
 }
 
 /** The detached HEADs whose ancestry and date the caller has to read for
@@ -122,10 +134,10 @@ export function resolveWorktreeCleanupCandidates(
 ): WorktreeCleanupCandidates {
   const redundant = input.redundant ?? new Set<string>();
   const hasBasis = input.defaultBranch !== null;
-  const judged = judgeable(input);
+  const listed = listable(input);
   // A detached HEAD is judged inactive by the very rule a branch is, on its
   // own commit date.
-  const detachedHeads = judged.filter(({ entry }) => entry.branch === null).map((j) => j.head);
+  const detachedHeads = listed.filter(({ entry }) => entry.branch === null).map((l) => l.head);
   const inactiveHeads = classifyInactive({
     branches: detachedHeads,
     dates: input.detached.dates,
@@ -135,33 +147,39 @@ export function resolveWorktreeCleanupCandidates(
   }).matched;
 
   const candidates: WorktreeCleanupRow[] = [];
+  const others: WorktreeCleanupRow[] = [];
   const scannable = new Set<string>();
-  for (const { entry, head, key } of judged) {
-    const branch = entry.branch;
+  for (const { entry, head, key, branchExempt } of listed) {
+    const { branch, prunable } = entry;
     const facts: CleanupCandidateFacts = {
       // With no default branch there is nothing to have merged into, whatever
       // the inputs say.
       merged:
+        !branchExempt &&
         hasBasis &&
         (branch === null ? input.detached.merged.has(head) : input.merged.matched.has(branch)),
-      redundant: hasBasis && redundant.has(key),
-      inactive: branch === null ? inactiveHeads.has(head) : input.inactive.matched.has(branch)
+      redundant: !branchExempt && hasBasis && redundant.has(key),
+      inactive:
+        !branchExempt &&
+        (branch === null ? inactiveHeads.has(head) : input.inactive.matched.has(branch))
     };
     // A merged one is redundant by definition: asking git again would spend a
     // full in-memory merge on an answer already in hand.
-    if (!facts.merged && hasBasis) scannable.add(key);
-    if (!facts.merged && !facts.redundant && !facts.inactive) continue;
+    if (!branchExempt && !facts.merged && hasBasis) scannable.add(key);
+    const suggested = prunable || facts.merged || facts.redundant || facts.inactive;
     // Own keys only: a branch named `constructor` has no date on the prototype.
     const dates = branch === null ? input.detached.dates : input.dates;
     const name = branch ?? head;
     const lastActivitySec = Object.hasOwn(dates, name) ? dates[name] : undefined;
-    candidates.push({
+    (suggested ? candidates : others).push({
       path: entry.path,
       branch,
       head,
       facts,
+      prunable,
+      branchExempt,
       ...(lastActivitySec === undefined ? {} : { lastActivitySec })
     });
   }
-  return { candidates, defaultBranch: input.defaultBranch, scannable: [...scannable] };
+  return { candidates, others, defaultBranch: input.defaultBranch, scannable: [...scannable] };
 }

@@ -41,6 +41,7 @@ import {
   type StashListItem
 } from "@ging/core/extension/stashList";
 import { createStashViewWatch } from "@ging/core/extension/stashWatch";
+import type { WorktreeCleanupRow } from "@ging/core/extension/worktreeCleanup";
 import type {
   Clipboard,
   HostConfig,
@@ -175,12 +176,13 @@ export type SideViewsDeps = {
      *  folder asked. Resolves as `add` does. */
     addAtCommit(commit: string): Promise<string | null>;
     /** Lock, with a reason asked for, or unlock the linked worktree at
-     *  `path`; prune the prunable worktrees, once the user agrees (#511,
-     *  core's `WorktreeCommands`). Each resolves to whether it went through,
+     *  `path` (#511, core's `WorktreeCommands`). Each resolves to whether it went through,
      *  as git lists the worktrees afterwards; one that did not was said. */
     lock(path: string): Promise<boolean>;
     unlock(path: string): Promise<boolean>;
-    prune(): Promise<boolean>;
+    /** The worktrees of `listed` the cleanup dialog would suggest removing,
+     *  and why (core's `WorktreeCleanup.suggested`). */
+    suggested(listed: readonly WorktreeEntry[]): Promise<WorktreeCleanupRow[]>;
     /** The Tab's worktree cleanup dialog (#759), which outlives this page
      *  when a batch takes the Tab back to its main worktree. */
     cleanup: Pick<WorktreeCleanupTab, "attach" | "detach" | "receive" | "tabsChanged">;
@@ -215,8 +217,9 @@ export type SideViews = {
   /** Read both views again, as after anything that may move a ref. */
   refresh(): void;
   /** A setting was written: redraw what is read off the settings — the
-   *  branches' thresholds and "always show", the menus' visibility — which
-   *  is the branches and the message's own; remotes and stashes read none. */
+   *  branches' thresholds and "always show", which mark the worktrees to
+   *  clean up too, the menus' visibility — which is the branches, those marks
+   *  and the message's own; remotes and stashes read none. */
   settingChanged(): void;
   /** The repo state was written, by the views' toggles or by the graph's
    *  Repository Settings drawer (#183): redraw if a toggle moved. */
@@ -296,6 +299,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   /** What git said when it last could not list them; null once it has. */
   let worktreesError: unknown = null;
   let worktreesRead = 0;
+  /** The worktrees the cleanup dialog would suggest, by path, as last read. */
+  let suggested: ReadonlyMap<string, WorktreeCleanupRow> = new Map();
+  let suggestedRead = 0;
 
   const toggles = (): Record<SideViewToggleField, boolean> => {
     const state = deps.repoSource.getRepos()[repo];
@@ -371,7 +377,6 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       lockWorktree: t("desktop.sideView.lockWorktree"),
       unlockWorktree: t("desktop.sideView.unlockWorktree"),
       mainWorktreeNotLocked: t("desktop.worktree.mainNotLocked"),
-      pruneWorktrees: t("desktop.sideView.pruneWorktrees"),
       cleanUpWorktrees: t("desktop.sideView.cleanUpWorktrees"),
       switchToHoldingWorktree: t("desktop.sideView.switchToHoldingWorktree"),
       // The application menu's words: the same command.
@@ -408,9 +413,24 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     return why === null ? null : cannotRemoveMessage(l10n, why);
   };
 
+  /** Why the cleanup dialog would suggest removing `entry`, as words: empty
+   *  when it would not. What was read of it before it moved to another commit
+   *  or was locked says nothing of it now. */
+  const suggestedBecause = (entry: WorktreeEntry): string[] => {
+    const row = suggested.get(entry.path);
+    if (row === undefined || entry.locked) return [];
+    if (row.branch !== entry.branch || row.head !== entry.head) return [];
+    return [
+      ...(row.prunable && entry.prunable ? [strings.prunable] : []),
+      ...(row.facts.merged ? [l10n.t("dialog.cleanup.factMerged")] : []),
+      ...(row.facts.inactive ? [l10n.t("dialog.cleanup.factInactive")] : [])
+    ];
+  };
+
   /** A worktree's row: "current" — or, another Tab showing it, "open in
    *  another Tab" (#516) — its branch or short SHA, and its folder after its
-   *  name; what it is, and why it is locked or prunable, in its tooltip. */
+   *  name; what it is, why it is locked or prunable, and why the cleanup dialog
+   *  would suggest it, in its tooltip. */
   const worktreeRow = (
     entry: WorktreeEntry,
     main: boolean,
@@ -434,6 +454,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       : entry.lockedReason === null
         ? strings.locked
         : l10n.t("desktop.worktree.lockedBecause", entry.lockedReason);
+    const because = suggestedBecause(entry);
     const tooltip = [
       entry.path,
       l10n.t(main ? "desktop.worktree.main" : "desktop.worktree.linked"),
@@ -441,7 +462,9 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       ...(entry.locked ? [lockedLabel] : []),
       ...(entry.prunable
         ? [strings.prunable, ...(entry.prunableReason === null ? [] : [entry.prunableReason])]
-        : [])
+        : []),
+      // Prunable is said already.
+      ...because.filter((why) => why !== strings.prunable)
     ].join("\n");
     return {
       path: entry.path,
@@ -455,6 +478,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       switchable: listedWorktreeUnusable(entry) === null,
       elsewhere,
       removeRefused: removeRefusedBecause,
+      cleanupCandidate: because.length > 0,
       tooltip
     };
   };
@@ -609,6 +633,27 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
     if (read !== latestWorktreeRead) await worktreesLanded();
   };
 
+  /** Read which of the worktrees last listed the cleanup dialog would
+   *  suggest: after they are shown, which does not wait for it. */
+  const readSuggested = async (): Promise<void> => {
+    const view = deps.worktrees;
+    if (view === null || worktrees === null) return;
+    const read = ++suggestedRead;
+    let rows: WorktreeCleanupRow[] = [];
+    try {
+      rows = await view.suggested(worktrees);
+    } catch (e: unknown) {
+      deps.logger.logError(
+        `side views: cannot tell which worktrees of ${repo} to clean up: ${String(e)}`
+      );
+    }
+    if (read !== suggestedRead) return;
+    const before = JSON.stringify(worktreeRows());
+    suggested = new Map(rows.map((row) => [row.path, row]));
+    if (JSON.stringify(worktreeRows()) !== before) send();
+  };
+  let latestSuggestedRead: Promise<void> = Promise.resolve();
+
   const readWorktreesOnce = async () => {
     // A standalone worktree Tab has no Worktrees view (#516).
     const view = deps.worktrees;
@@ -620,6 +665,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       worktrees = listed;
       worktreesError = null;
       view.listed(listed);
+      latestSuggestedRead = readSuggested();
     } catch (e: unknown) {
       if (read !== worktreesRead) return;
       deps.logger.logError(`side views: cannot list the worktrees of ${repo}: ${String(e)}`);
@@ -634,7 +680,7 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       readBranches(hard),
       readRemotes(),
       readStashes().then(stashesSent),
-      readWorktrees()
+      readWorktrees().then(() => latestSuggestedRead)
     ]);
   };
 
@@ -771,16 +817,6 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   /** Whether `entry` is the main worktree as listed last: never locked or
    *  unlocked. */
   const isMain = (entry: WorktreeEntry): boolean => worktrees?.[0] === entry;
-
-  /** Prune the prunable worktrees (#511) — none while none was listed last,
-   *  as the button that asks is greyed out then. */
-  const pruneWorktrees = async (): Promise<void> => {
-    const view = deps.worktrees;
-    if (view === null || !(worktrees ?? []).some((entry) => entry.prunable && !entry.locked)) {
-      return;
-    }
-    await changeWorktrees(() => view.prune());
-  };
 
   const worktreeActions: Record<
     SideViewWorktreeAction,
@@ -992,9 +1028,6 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
       case "sideViewAddWorktreeAtCommit":
         await addWorktreeAtCommit(message.commit);
         break;
-      case "sideViewPruneWorktrees":
-        await pruneWorktrees();
-        break;
       case "sideViewCleanUpWorktrees":
       case "sideViewWorktreeCleanupStopScan":
       case "sideViewWorktreeCleanupRun":
@@ -1066,7 +1099,11 @@ export function createSideViews(deps: SideViewsDeps): SideViews {
   return {
     receive,
     refresh: () => void refresh(),
-    settingChanged: () => void readBranches(),
+    settingChanged: () => {
+      void readBranches();
+      // Idle and "always show" are settings too.
+      void readSuggested();
+    },
     repoStateWritten: (before, after) => {
       if (sideViewStateChanged(before, after)) void readBranches();
     },

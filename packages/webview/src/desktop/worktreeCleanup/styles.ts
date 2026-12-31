@@ -2,10 +2,12 @@
  * bundle (ADR-0031), and stating the font and colours itself, the dialog being
  * outside <body>: as hostPromptStyles.ts. */
 
+import { MODAL_BACKDROP } from "@ging/webview/desktop/modalBackdrop";
+
 export const WORKTREE_CLEANUP_STYLES = `
 #worktreeCleanup {
   box-sizing: border-box;
-  width: min(640px, calc(100vw - 32px));
+  width: min(680px, calc(100vw - 32px));
   max-height: calc(100vh - 64px);
   margin: auto;
   padding: 16px;
@@ -29,7 +31,7 @@ export const WORKTREE_CLEANUP_STYLES = `
   outline: none;
 }
 #worktreeCleanup::backdrop {
-  background-color: rgba(0, 0, 0, 0.3);
+  background-color: ${MODAL_BACKDROP};
 }
 #worktreeCleanup [hidden] {
   display: none;
@@ -68,6 +70,12 @@ export const WORKTREE_CLEANUP_STYLES = `
   align-items: flex-start;
   gap: 8px;
 }
+#worktreeCleanup .worktreeCleanupTicks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+}
+#worktreeCleanup .worktreeCleanupTicks[hidden],
 #worktreeCleanup .worktreeCleanupCheck[hidden] {
   display: none;
 }
@@ -94,6 +102,18 @@ export const WORKTREE_CLEANUP_STYLES = `
 }
 #worktreeCleanup label.worktreeCleanupRow:hover {
   background-color: var(--vscode-list-hoverBackground);
+}
+#worktreeCleanup .worktreeCleanupOthers summary {
+  padding: 6px 4px;
+  cursor: pointer;
+}
+#worktreeCleanup .worktreeCleanupOthers summary:hover {
+  background-color: var(--vscode-list-hoverBackground);
+}
+#worktreeCleanup .worktreeCleanupOthers ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 #worktreeCleanup .worktreeCleanupWhat {
   flex: 1 1 auto;

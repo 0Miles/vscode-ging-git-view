@@ -18,6 +18,7 @@ import type {
   BatchActionRequest,
   BatchDeleteResult,
   BatchRefResult,
+  BatchRefState,
   BatchResultOf,
   BranchCheckedOutElsewhere,
   BranchSearchEntry,
@@ -42,6 +43,7 @@ import type {
   StashApplyFailure
 } from "@ging/shared/backend/types";
 import { displayRef, REMOTE_PREFIX } from "@ging/shared/backend/utils/branchRef";
+import { idleDays } from "@ging/shared/backend/utils/idleDays";
 import {
   planRebase,
   type RebaseCommit,
@@ -53,7 +55,12 @@ import { isRefNameInvalid } from "@ging/shared/backend/utils/refName";
 import type { LocalizedStrings } from "@ging/webview/webviewL10n";
 
 import { BatchRun, type BatchRunCommand, type BatchRunOptions } from "./batchRun";
-import { defaultCheckedRefs, groupToggleState, mergeCheckedRefs } from "./branchCleanup";
+import {
+  defaultCheckedRefs,
+  groupFactToggles,
+  groupToggleState,
+  mergeCheckedRefs
+} from "./branchCleanup";
 import { attachBranchDrag, type BranchDrop } from "./branchDrag";
 import { childRebaseProgressText } from "./childRebaseProgress";
 import {
@@ -71,6 +78,7 @@ import { createErrorReporter } from "./errorReporting";
 import { buildFindMatches, planFindLoad, resolveFindCurrent, type FindMatch } from "./find";
 import { Graph } from "./graph";
 import { planLocate } from "./locate";
+import { progressBar } from "./progressBar";
 import { type RebaseReplay, rebaseReplay } from "./rebaseReplay";
 import { menuFor, type RefMenuActions, type RefTarget } from "./refContextMenu";
 import { formatDate, pad2 } from "./utils/date";
@@ -5533,7 +5541,8 @@ class GitGraphView {
     switch (command.kind) {
       case "send":
         spec.send(command.refs, command.round, command.params);
-        showActionRunningDialog(spec.running);
+        if (action === "deleteBranches") showDeleteProgressDialog(command.refs);
+        else showActionRunningDialog(spec.running);
         break;
       case "offerRetry":
         // An offer cannot wait behind a dialog of the user's the way a report
@@ -9701,23 +9710,22 @@ function sendRebasePick(repo: string, command: RebasePickCommand, sendUnchanged:
 }
 
 /* Branch cleanup (the candidate dialog) */
-/**
- * The open cleanup dialog's state.
- *
- * `shown` is separate from `checked` on purpose: a deep check or a fetch replaces
- * the whole list, and telling "the user left this unticked" apart from "the user
- * has never seen this" is the only way to honour both (see `mergeCheckedRefs`).
- */
+/** The open cleanup dialog's state. */
 let cleanupState: {
   repo: string;
   payload: GG.BranchCleanupPayload;
-  shown: Set<string>;
+  /** The rows whose tick the user has set: a deep check or a fetch replaces the
+   *  whole list, and leaves those as they are (see `mergeCheckedRefs`). */
+  settled: Set<string>;
   checked: Set<string>;
   /** A one-off line above the list: a stopped scan, a failed fetch. */
   notice: string | null;
   /** Correlates async answers with this dialog; a late one for a dialog since
    *  closed or reopened must not fill it in. */
   token: number;
+  /** The deep check while it runs. Its own token, not the dialog's: the answer
+   *  of one a fetch has overtaken must not put the older list back. */
+  scan: { token: number; done: number; total: number } | null;
 } | null = null;
 let cleanupSeq = 0;
 /** The request behind a not-yet-open dialog: the graph's own menu asks the host
@@ -9727,8 +9735,6 @@ let cleanupOpenToken = 0;
 let cleanupOpenRepo: string | null = null;
 /** The progress dialog that request raised, which its answer replaces. */
 let cleanupOpenDialogOwner = 0;
-/** The progress dialog the running deep scan reports into. */
-let cleanupScanDialogOwner = 0;
 /** The progress dialog the open dialog's "fetch and recompute" raised. */
 let cleanupRefetchDialogOwner = 0;
 
@@ -9757,7 +9763,8 @@ function handleBranchCleanupOpen(msg: GG.ResponseBranchCleanupOpen) {
     // `cleanupState` when the user walks away, but a dialog that replaces it
     // runs no hook, and the answer would render the list over that one.
     if (progressDialogOwnedBy(cleanupRefetchDialogOwner) !== null) {
-      updateBranchCleanup(msg.payload, notice, msg.token);
+      takeCleanupPayload(cleanupState, msg.payload, notice);
+      renderBranchCleanup(cleanupState);
     }
     return;
   }
@@ -9768,60 +9775,89 @@ function handleBranchCleanupOpen(msg: GG.ResponseBranchCleanupOpen) {
   ) {
     return;
   }
-  if (msg.payload.candidates.length === 0) {
+  // Nothing listed is not nothing to clean up while the deep check, which the
+  // dialog starts by itself, may still find some.
+  if (msg.payload.candidates.length === 0 && msg.payload.scannable === 0) {
     showDialog(l10n.cleanupNone, null, l10n.dialogDismiss, null, null);
     return;
   }
-  openCleanupDialog(cleanupOpenRepo, msg.payload);
-  if (notice !== null) updateBranchCleanup(msg.payload, notice, cleanupState!.token);
+  openCleanupDialog(cleanupOpenRepo, msg.payload, notice);
 }
 
 /** Open the dialog on a payload the extension host built (ADR-0017). */
-function openCleanupDialog(repo: string, payload: GG.BranchCleanupPayload) {
+function openCleanupDialog(
+  repo: string,
+  payload: GG.BranchCleanupPayload,
+  notice: string | null = null
+) {
+  // One replaced by this one, its scan still running.
+  if (cleanupState !== null) stopCleanupScan(cleanupState);
   cleanupState = {
     repo,
     payload,
-    shown: new Set(payload.candidates.map((c) => c.ref)),
+    settled: new Set(),
     checked: new Set(defaultCheckedRefs(payload.candidates)),
-    notice: null,
-    token: ++cleanupSeq
+    notice,
+    token: ++cleanupSeq,
+    scan: null
   };
-  renderBranchCleanup();
+  renderBranchCleanup(cleanupState);
 }
 
-/** Replace the list in an open dialog, carrying the user's ticks across. */
-function updateBranchCleanup(
+/** Put a new list in place of the dialog's, carrying the user's ticks across. */
+function takeCleanupPayload(
+  state: NonNullable<typeof cleanupState>,
   payload: GG.BranchCleanupPayload,
-  notice: string | null,
-  token: number
+  notice: string | null
 ) {
-  if (cleanupState === null || token !== cleanupState.token) return;
-  const checked = mergeCheckedRefs({
-    candidates: payload.candidates,
-    shown: cleanupState.shown,
-    checked: cleanupState.checked
-  });
-  cleanupState.payload = payload;
-  cleanupState.checked = new Set(checked);
-  for (const c of payload.candidates) cleanupState.shown.add(c.ref);
-  cleanupState.notice = notice;
-  renderBranchCleanup();
+  state.checked = new Set(
+    mergeCheckedRefs({
+      candidates: payload.candidates,
+      settled: state.settled,
+      checked: state.checked
+    })
+  );
+  state.payload = payload;
+  state.notice = notice;
 }
+
+/** What each fact reads as. */
+const cleanupFactWords = (): Record<keyof GG.CleanupCandidateFacts, string> => ({
+  merged: l10n.cleanupFactMerged,
+  redundant: l10n.cleanupFactRedundant,
+  inactive: l10n.cleanupFactInactive
+});
 
 /** The facts that put a row on the list, as words. Never collapsed into one
  *  label: merged carries git's guarantee, redundant does not, and inactive says
- *  nothing about whether deleting loses work (GLOSSARY.md). */
-function cleanupRowFacts(candidate: GG.CleanupCandidate): string {
-  const words: string[] = [];
-  if (candidate.facts.merged) words.push(l10n.cleanupFactMerged);
-  if (candidate.facts.redundant) words.push(l10n.cleanupFactRedundant);
-  if (candidate.facts.inactive) words.push(l10n.cleanupFactInactive);
-  return words.map((w) => '<span class="cleanupFact">' + escapeHtml(w) + "</span>").join("");
+ *  nothing about whether deleting loses work (GLOSSARY.md). An idle one says for
+ *  how long, with the date itself in its tooltip. */
+function cleanupRowFacts({ facts, lastActivitySec }: GG.CleanupCandidate): string {
+  const words = cleanupFactWords();
+  const chip = (word: string, title?: string) =>
+    '<span class="cleanupFact"' +
+    (title === undefined ? "" : ' title="' + escapeHtml(title) + '"') +
+    ">" +
+    escapeHtml(word) +
+    "</span>";
+  const idle = () =>
+    lastActivitySec === undefined
+      ? chip(words.inactive)
+      : chip(
+          fillTemplate(
+            l10n.cleanupIdleDays,
+            String(idleDays(lastActivitySec, new Date().getTime() / 1000))
+          ),
+          getCommitDate(lastActivitySec).title
+        );
+  return (
+    (facts.merged ? chip(words.merged) : "") +
+    (facts.redundant ? chip(words.redundant) : "") +
+    (facts.inactive ? idle() : "")
+  );
 }
 
 function cleanupRow(candidate: GG.CleanupCandidate, checked: boolean): string {
-  const date =
-    candidate.lastActivitySec === undefined ? null : getCommitDate(candidate.lastActivitySec);
   return (
     '<tr class="cleanupRow"><td><label><input type="checkbox" data-ref="' +
     escapeHtml(candidate.ref) +
@@ -9831,8 +9867,6 @@ function cleanupRow(candidate: GG.CleanupCandidate, checked: boolean): string {
     escapeHtml(displayRef(candidate.ref)) +
     "</span></label></td><td>" +
     cleanupRowFacts(candidate) +
-    '</td><td class="cleanupAge"' +
-    (date === null ? ">" : ' title="' + escapeHtml(date.title) + '">' + escapeHtml(date.value)) +
     "</td></tr>"
   );
 }
@@ -9847,15 +9881,31 @@ function cleanupRow(candidate: GG.CleanupCandidate, checked: boolean): string {
  * a group with no way to select all of it is the worse outcome.
  */
 function cleanupList(state: NonNullable<typeof cleanupState>): string {
+  const words = cleanupFactWords();
+  const factToggle = (fact: keyof GG.CleanupCandidateFacts, count: number, isRemote: boolean) =>
+    '<label title="' +
+    escapeHtml(fillTemplate(l10n.cleanupSelectFact, words[fact])) +
+    '"><input type="checkbox" class="cleanupFactToggle" data-remote="' +
+    String(isRemote) +
+    '" data-fact="' +
+    fact +
+    '"/><span>' +
+    escapeHtml(words[fact] + " (" + count + ")") +
+    "</span></label>";
   const heading = (label: string, isRemote: boolean) =>
-    '<tr class="cleanupGroup"><td colspan="3"><label><input type="checkbox"' +
+    '<tr class="cleanupGroup"><td colspan="2"><div class="cleanupGroupTicks">' +
+    '<label><input type="checkbox"' +
     ' class="cleanupGroupToggle" data-remote="' +
     String(isRemote) +
     '" title="' +
     escapeHtml(l10n.cleanupSelectAll) +
     '"/><span>' +
     escapeHtml(label) +
-    "</span></label></td></tr>";
+    "</span></label>" +
+    groupFactToggles(state.payload.candidates, state.checked, isRemote)
+      .map(({ fact, keys }) => factToggle(fact, keys.length, isRemote))
+      .join("") +
+    "</div></td></tr>";
   const group = (label: string, isRemote: boolean) => {
     const rows = state.payload.candidates.filter((c) => c.isRemote === isRemote);
     return rows.length === 0
@@ -9864,16 +9914,22 @@ function cleanupList(state: NonNullable<typeof cleanupState>): string {
           rows.map((c) => cleanupRow(c, state.checked.has(c.ref))).join("");
   };
   return (
-    '<div class="cleanupList"><table>' +
+    "<table>" +
     group(l10n.cleanupGroupRemote, true) +
     group(l10n.cleanupGroupLocal, false) +
-    "</table></div>"
+    "</table>"
   );
 }
 
-/** Point each group header at its rows' current state. Set from script because
- *  `indeterminate` has no markup form. */
-function syncCleanupGroupToggles(state: NonNullable<typeof cleanupState>) {
+/** Say again what the ticks decide: the group headers and their by-fact
+ *  checkboxes (set from script because `indeterminate` has no markup form), the
+ *  notices, and whether there is anything to delete. */
+function syncCleanupTicks(state: NonNullable<typeof cleanupState>) {
+  document.querySelectorAll<HTMLInputElement>("#dialog .cleanupFactToggle").forEach((box) => {
+    const toggle = cleanupFactToggleOf(state, box)?.state;
+    box.checked = toggle === "all";
+    box.indeterminate = toggle === "some";
+  });
   document.querySelectorAll<HTMLInputElement>("#dialog .cleanupGroupToggle").forEach((box) => {
     const toggle = groupToggleState(
       state.payload.candidates,
@@ -9883,12 +9939,18 @@ function syncCleanupGroupToggles(state: NonNullable<typeof cleanupState>) {
     box.checked = toggle === "all";
     box.indeterminate = toggle === "some";
   });
+  document.getElementById("cleanupNotices")!.innerHTML = cleanupNotices(state);
+  (<HTMLButtonElement>document.getElementById("dialogAction")).disabled = state.checked.size === 0;
 }
 
+/** What a by-fact checkbox of a group header stands for now. */
+const cleanupFactToggleOf = (state: NonNullable<typeof cleanupState>, box: HTMLInputElement) =>
+  groupFactToggles(state.payload.candidates, state.checked, box.dataset.remote === "true").find(
+    ({ fact }) => fact === box.dataset.fact
+  );
+
 /** The standing caveats about what this list can and cannot tell you. Each is
- *  stated rather than left as a silent gap in the answer (ADR-0015). Rebuilt on
- *  its own (into `#cleanupNotices`) when a tick changes, because re-rendering the
- *  whole dialog mid-click would steal focus. */
+ *  stated rather than left as a silent gap in the answer (ADR-0015). */
 function cleanupNotices(state: NonNullable<typeof cleanupState>): string {
   const lines: string[] = [];
   if (state.notice !== null) lines.push(state.notice);
@@ -9926,9 +9988,9 @@ function cleanupBasis(state: NonNullable<typeof cleanupState>): string {
   );
 }
 
-function renderBranchCleanup() {
-  const state = cleanupState;
-  if (state === null) return;
+/** Raise the dialog on `state`, and start the deep check of what is left to
+ *  judge. */
+function renderBranchCleanup(state: NonNullable<typeof cleanupState>) {
   // Force delete is the only option here. "Also delete on remotes" belongs to
   // the side-view's batch delete, where the selection is local branches and the
   // remote is otherwise unreachable; in this dialog every remote candidate is a
@@ -9941,105 +10003,144 @@ function renderBranchCleanup() {
       value: gitGraph.dialogDeleteBranchForceDelete()
     }
   ];
-  const scanButton =
-    state.payload.scannable > 0
-      ? '<button type="button" id="cleanupDeepCheck" class="roundedBtn" title="' +
-        escapeHtml(l10n.cleanupDeepCheckHint) +
-        '">' +
-        escapeHtml(fillTemplate(l10n.cleanupDeepCheck, String(state.payload.scannable))) +
-        "</button>"
-      : "";
+  // The parts `drawBranchCleanup` fills in, over and over while the dialog
+  // stands. Real `<button>`s, as the dialog's own are (#141): Tab stops, pressed
+  // by Enter or Space, and so never the dialog's "confirm".
   const body =
-    '<div class="cleanupResult"><span class="cleanupSummary">' +
-    escapeHtml(fillTemplate(l10n.cleanupIntro, String(state.payload.candidates.length))) +
-    '</span><div id="cleanupNotices">' +
-    cleanupNotices(state) +
-    "</div>" +
-    cleanupList(state) +
+    '<div class="cleanupResult" id="cleanupBody" data-token="' +
+    state.token +
+    '"><h2 class="dialogTitle">' +
+    escapeHtml(l10n.cleanupTitle) +
+    '</h2><span id="cleanupIntro" class="cleanupSummary"></span><div id="cleanupNotices"></div>' +
+    '<div id="cleanupScan" role="status"><span></span>' +
+    '<button type="button" id="cleanupScanStop" class="roundedBtn">' +
+    escapeHtml(l10n.cleanupScanStop) +
+    '</button></div><div id="cleanupList" class="cleanupList"></div>' +
     cleanupBasis(state) +
-    // Real `<button>`s, as the dialog's own are (#141): Tab stops, pressed by
-    // Enter or Space, and so never the dialog's "confirm".
-    '<div class="cleanupTools">' +
-    scanButton +
-    '<button type="button" id="cleanupRefetch" class="roundedBtn">' +
+    '<div class="cleanupTools"><button type="button" id="cleanupRefetch" class="roundedBtn">' +
     escapeHtml(l10n.cleanupRefetch) +
     "</button></div></div>";
 
   // The dialog is the confirmation: there is no second one behind it. The row
-  // ticks, the two delete options and the batch run all hang off this one
-  // action (ADR-0017).
+  // ticks, the delete option and the batch run all hang off this one action
+  // (ADR-0017).
   showFormDialog(
     body,
     inputs,
     l10n.deleteBranches,
     (values) => {
-      const refs = [...state.checked];
-      if (refs.length === 0) {
-        showErrorDialog(l10n.cleanupNothingChecked, null, null);
-        return;
-      }
+      stopCleanupScan(state);
       cleanupState = null;
-      gitGraph.startCleanupDelete(state.repo, refs, {
+      gitGraph.startCleanupDelete(state.repo, [...state.checked], {
         forceDelete: values[0] === "checked",
         // Never implied here — a remote is only deleted by ticking its own row.
         deleteOnRemotes: false
       });
     },
-    null
+    null,
+    undefined,
+    undefined,
+    undefined,
+    () => {
+      stopCleanupScan(state);
+      cleanupState = null;
+    }
   );
   bindBranchCleanupHandlers(state);
+  drawBranchCleanup(state);
+  if (state.payload.scannable > 0) startCleanupScan(state);
 }
 
-/** Wire the parts `showFormDialog` knows nothing about: the per-row ticks and
- *  the two tools. Re-bound on every render, since each replaces the markup. */
+/** What tells one checkbox of the list from the others, from one drawing to
+ *  the next; null for anything else. */
+const cleanupBoxKey = (elem: Element | null): string | null =>
+  elem instanceof HTMLInputElement && elem.closest("#cleanupList") !== null
+    ? [elem.dataset.ref, elem.dataset.remote, elem.dataset.fact].join("\n")
+    : null;
+
+/** Draw the list and what is said about it into the dialog `state` has on
+ *  screen. In place, never by raising the dialog again: the deep check's answer
+ *  arrives while the user is at work in it, and must leave alone the option
+ *  below the list, the focus, and how far the list is scrolled. */
+function drawBranchCleanup(state: NonNullable<typeof cleanupState>) {
+  const { candidates } = state.payload;
+  document.getElementById("cleanupIntro")!.textContent =
+    candidates.length > 0
+      ? fillTemplate(l10n.cleanupIntro, String(candidates.length))
+      : state.payload.scannable > 0 && state.scan !== null
+        ? l10n.cleanupNoneYet
+        : l10n.cleanupNone;
+  drawCleanupScan(state);
+  const list = document.getElementById("cleanupList")!;
+  const held = cleanupBoxKey(document.activeElement);
+  const top = list.scrollTop;
+  list.innerHTML = cleanupList(state);
+  list.hidden = candidates.length === 0;
+  list.scrollTop = top;
+  if (held !== null) {
+    const box = Array.from(list.querySelectorAll("input")).find(
+      (input) => cleanupBoxKey(input) === held
+    );
+    (box ?? dialog).focus({ preventScroll: true });
+  }
+  syncCleanupTicks(state);
+}
+
+/** The deep check's own line: how far it is, and its Stop. */
+function drawCleanupScan({ scan }: NonNullable<typeof cleanupState>) {
+  const line = document.getElementById("cleanupScan")!;
+  // Hiding the focused Stop would drop the focus out of the dialog.
+  if (scan === null && line.contains(document.activeElement)) dialog.focus();
+  line.hidden = scan === null;
+  if (scan === null) return;
+  line.querySelector("span")!.textContent = fillTemplate(
+    l10n.cleanupScanning,
+    String(scan.done),
+    String(scan.total)
+  );
+}
+
+/** Wire the parts `showFormDialog` knows nothing about: the ticks and the
+ *  tools. On what stays while the list is drawn anew. */
 function bindBranchCleanupHandlers(state: NonNullable<typeof cleanupState>) {
-  // The force note appears and disappears with the ticks it describes, and the
-  // group headers track their rows. Both are refreshed in place rather than by
-  // re-rendering the dialog, which would steal focus mid-click.
-  const afterTickChange = (live: NonNullable<typeof cleanupState>) => {
-    const notices = document.getElementById("cleanupNotices");
-    if (notices !== null) notices.innerHTML = cleanupNotices(live);
-    syncCleanupGroupToggles(live);
-  };
-  document.querySelectorAll<HTMLInputElement>("#dialog .cleanupRow input").forEach((box) => {
-    box.addEventListener("change", () => {
-      if (cleanupState === null) return;
-      const ref = box.dataset.ref!;
-      if (box.checked) cleanupState.checked.add(ref);
-      else cleanupState.checked.delete(ref);
-      afterTickChange(cleanupState);
+  /** Tick or untick every row of `refs` at once. */
+  const tickAll = (refs: ReadonlySet<string>, next: boolean) => {
+    for (const ref of refs) {
+      state.settled.add(ref);
+      if (next) state.checked.add(ref);
+      else state.checked.delete(ref);
+    }
+    document.querySelectorAll<HTMLInputElement>("#dialog .cleanupRow input").forEach((row) => {
+      if (refs.has(row.dataset.ref!)) row.checked = next;
     });
-  });
-  document.querySelectorAll<HTMLInputElement>("#dialog .cleanupGroupToggle").forEach((box) => {
-    box.addEventListener("change", () => {
-      if (cleanupState === null) return;
-      const isRemote = box.dataset.remote === "true";
+    syncCleanupTicks(state);
+  };
+  document.getElementById("cleanupList")!.addEventListener("change", (e) => {
+    const box = e.target;
+    if (!(box instanceof HTMLInputElement)) return;
+    if (box.dataset.ref !== undefined) {
+      tickAll(new Set([box.dataset.ref]), box.checked);
+    } else if (box.dataset.fact !== undefined) {
+      tickAll(new Set(cleanupFactToggleOf(state, box)?.keys), box.checked);
+    } else {
       // A partly-ticked header is indeterminate; clicking it ticks the whole
       // group rather than clearing it, which is the direction that matches what
-      // the user just reached for.
-      const next = box.checked;
-      for (const candidate of cleanupState.payload.candidates) {
-        if (candidate.isRemote !== isRemote) continue;
-        if (next) cleanupState.checked.add(candidate.ref);
-        else cleanupState.checked.delete(candidate.ref);
-      }
-      document.querySelectorAll<HTMLInputElement>("#dialog .cleanupRow input").forEach((row) => {
-        if (row.dataset.ref!.startsWith(REMOTE_PREFIX) === isRemote) row.checked = next;
-      });
-      afterTickChange(cleanupState);
-    });
+      // the user just reached for. The same goes for a by-fact one.
+      const isRemote = box.dataset.remote === "true";
+      const group = state.payload.candidates.filter((c) => c.isRemote === isRemote);
+      tickAll(new Set(group.map((c) => c.ref)), box.checked);
+    }
   });
-  syncCleanupGroupToggles(state);
-  document.getElementById("cleanupDeepCheck")?.addEventListener("click", () => {
-    if (cleanupState === null) return;
-    startBranchCleanupScan(cleanupState.repo, cleanupState.token);
-  });
-  document.getElementById("cleanupRefetch")?.addEventListener("click", () => {
-    if (cleanupState === null) return;
+  // The list is drawn once the answer is in, with what was found so far.
+  document
+    .getElementById("cleanupScanStop")!
+    .addEventListener("click", () => sendMessage({ command: "branchCleanupScanCancel" }));
+  document.getElementById("cleanupRefetch")!.addEventListener("click", () => {
+    // The fetched list is deep-checked anew.
+    stopCleanupScan(state);
     // Dismissing the progress dialog abandons the dialog with it, whoever
     // dismissed it. The fetch itself cannot be recalled, but the answer must not
-    // reopen a dialog that has been closed — unlike the scan's Stop, which
-    // exists precisely to come back with what it found.
+    // reopen a dialog that has been closed.
     cleanupRefetchDialogOwner = showActionRunningDialogWith(
       l10n.loading,
       l10n.dialogDismiss,
@@ -10049,50 +10150,123 @@ function bindBranchCleanupHandlers(state: NonNullable<typeof cleanupState>) {
     );
     sendMessage({
       command: "branchCleanupOpen",
-      repo: cleanupState.repo,
+      repo: state.repo,
       fetch: true,
-      token: cleanupState.token
+      token: state.token
     });
   });
 }
 
-/** Run the deep check, showing progress and offering to stop. The dialog is
- *  replaced by a progress one so the list can't be edited against verdicts that
- *  are still arriving. */
-function startBranchCleanupScan(repo: string, token: number) {
-  cleanupScanDialogOwner = showActionRunningDialogWith(
-    escapeHtml(fillTemplate(l10n.cleanupScanning, "0", "?")),
-    l10n.cleanupScanStop,
-    (reason) => {
-      sendMessage({ command: "branchCleanupScanCancel" });
-      // Stop and Escape ask for what was found, and the cancelled answer brings
-      // the list back. The system closing the dialog asked for nothing: the
-      // answer would land over whatever the user is on by then, so the list is
-      // abandoned the way the refetch's hook abandons it (#134).
-      if (reason === "system") cleanupState = null;
-    }
-  );
-  sendMessage({ command: "branchCleanupScan", repo, token });
+/** Have the host judge every branch that is not merged, the dialog staying as
+ *  usable as it was. */
+function startCleanupScan(state: NonNullable<typeof cleanupState>) {
+  state.scan = { token: ++cleanupSeq, done: 0, total: state.payload.scannable };
+  drawBranchCleanup(state);
+  sendMessage({ command: "branchCleanupScan", repo: state.repo, token: state.scan.token });
 }
 
-/** The deep scan's verdicts, finished or cut short by Stop. Over the scan's own
- *  progress dialog, or into the empty slot Stop leaves — Stop's contract is to
- *  come back with what was found. Never over a dialog that has taken the slot
- *  since: that one belongs to someone else. */
+/** Call off the deep check of a dialog that is done with it, if one is running:
+ *  nobody is left to hear what it finds. */
+function stopCleanupScan(state: NonNullable<typeof cleanupState>) {
+  if (state.scan === null) return;
+  state.scan = null;
+  sendMessage({ command: "branchCleanupScanCancel" });
+}
+
+/** The cleanup dialog whose deep check `token` is, while it is on screen. A
+ *  dialog written over it ran no dismissal hook, so that is found out here. */
+function cleanupScannedBy(token: number): typeof cleanupState {
+  const state = cleanupState;
+  if (state === null || state.scan?.token !== token) return null;
+  if (document.getElementById("cleanupBody")?.dataset.token === String(state.token)) return state;
+  stopCleanupScan(state);
+  cleanupState = null;
+  return null;
+}
+
+/** The deep check's verdicts, finished or cut short by Stop; or none, when it
+ *  failed. */
 function handleBranchCleanupScan(msg: GG.ResponseBranchCleanupScan) {
-  if (progressDialogOwnedBy(cleanupScanDialogOwner) === null && isDialogOpen()) return;
-  updateBranchCleanup(msg.payload, msg.cancelled ? l10n.cleanupScanCancelled : null, msg.token);
+  const state = cleanupScannedBy(msg.token);
+  if (state === null) return;
+  state.scan = null;
+  if (msg.payload === null) state.notice = l10n.cleanupScanFailed;
+  else takeCleanupPayload(state, msg.payload, msg.cancelled ? l10n.cleanupScanCancelled : null);
+  drawBranchCleanup(state);
 }
 
 function updateBranchCleanupScanProgress(done: number, total: number, token: number) {
-  if (cleanupState === null || token !== cleanupState.token) return;
-  // The scan's own dialog, not any progress dialog: Stop, Escape or a reload
-  // can close it while counts are still in flight, and the next one up is
-  // someone else's.
-  const running = progressDialogOwnedBy(cleanupScanDialogOwner);
-  if (running === null) return;
-  running.innerHTML =
-    svgIcons.loading + escapeHtml(fillTemplate(l10n.cleanupScanning, String(done), String(total)));
+  const state = cleanupScannedBy(token);
+  if (state === null || state.scan === null) return;
+  state.scan.done = done;
+  state.scan.total = total;
+  drawCleanupScan(state);
+}
+
+/* Branch deletion progress (every `deleteBranches` batch) */
+/** The batch being deleted, as its progress dialog draws it. */
+let deleteProgress: { owner: number; states: Map<string, BatchRefState | "waiting"> } | null = null;
+
+/** Show how far the deletion of `refs` is: a bar, and what came of each. */
+function showDeleteProgressDialog(refs: readonly string[]) {
+  // As the host goes through them: the local ones first.
+  const inOrder = [
+    ...refs.filter((ref) => !ref.startsWith(REMOTE_PREFIX)),
+    ...refs.filter((ref) => ref.startsWith(REMOTE_PREFIX))
+  ];
+  const owner = showProgressDialog(
+    l10n.deletingBranches + " ...",
+    '<div id="deleteProgressBar"></div><ul class="batchProgressList">' +
+      inOrder
+        .map(
+          (ref) =>
+            '<li data-ref="' +
+            escapeHtml(ref) +
+            '"><span>' +
+            escapeHtml(displayRef(ref)) +
+            '</span><span class="batchProgressState"></span></li>'
+        )
+        .join("") +
+      "</ul>",
+    l10n.dialogDismiss
+  );
+  deleteProgress = { owner, states: new Map(inOrder.map((ref) => [ref, "waiting"])) };
+  drawDeleteProgress(deleteProgress);
+}
+
+function drawDeleteProgress({ states }: NonNullable<typeof deleteProgress>) {
+  const words = {
+    waiting: l10n.deleteStateWaiting,
+    running: l10n.deleteStateRunning,
+    done: l10n.deleteStateDone,
+    failed: l10n.deleteStateFailed
+  };
+  const count = (...wanted: (BatchRefState | "waiting")[]) =>
+    [...states.values()].filter((state) => wanted.includes(state)).length;
+  document.getElementById("deleteProgressBar")!.replaceChildren(
+    progressBar({
+      total: states.size,
+      done: count("done", "failed"),
+      running: count("running"),
+      label: l10n.deletingBranches
+    })
+  );
+  document.querySelectorAll<HTMLElement>("#dialog .batchProgressList li").forEach((row) => {
+    const state = states.get(row.dataset.ref!)!;
+    if (row.dataset.state === state) return;
+    row.dataset.state = state;
+    row.querySelector(".batchProgressState")!.textContent = words[state];
+    if (state === "running") row.scrollIntoView?.({ block: "nearest" });
+  });
+}
+
+/** One branch of the batch was started, or is over. Dropped once the dialog is
+ *  no longer the one on screen: the batch goes on, and its end is still said. */
+function updateDeleteProgress(ref: string, state: BatchRefState) {
+  if (deleteProgress === null || progressDialogOwnedBy(deleteProgress.owner) === null) return;
+  if (!deleteProgress.states.has(ref)) return;
+  deleteProgress.states.set(ref, state);
+  drawDeleteProgress(deleteProgress);
 }
 
 /** A cell of the Date, Author or Commit column, hidden with its header. */
@@ -10717,6 +10891,9 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
       break;
     case "branchCleanupScan":
       handleBranchCleanupScan(msg);
+      break;
+    case "deleteBranchesProgress":
+      updateDeleteProgress(msg.ref, msg.state);
       break;
     case "deleteBranches":
       gitGraph.handleBatchActionResponse("deleteBranches", msg.results);
@@ -11515,7 +11692,8 @@ function showFormDialog(
   sourceElem: HTMLElement | null,
   rememberKey?: string,
   advanced?: DialogAdvancedSection,
-  preview?: DialogFormPreview
+  preview?: DialogFormPreview,
+  dismissed?: () => void
 ) {
   // With a rememberKey, seed the remembered selects/checkboxes and offer a
   // "Remember my choice" toggle below the form (free-text inputs are never
@@ -11621,7 +11799,7 @@ function showFormDialog(
       actioned(values, advancedValues);
     },
     sourceElem,
-    undefined,
+    dismissed,
     dismissFirst
   );
   // A form starts on its first input (#141), not on the dialog it sits in.
@@ -11760,9 +11938,18 @@ function showActionRunningDialogWith(
   dismissName: string | null,
   onDismiss?: (reason: DismissalReason) => void
 ): number {
+  return showProgressDialog(svgIcons.loading + content, "", dismissName, onDismiss);
+}
+/** The progress dialog itself: `content`, then `detail` under it. */
+function showProgressDialog(
+  content: string,
+  detail: string,
+  dismissName: string | null,
+  onDismiss?: (reason: DismissalReason) => void
+): number {
   const owner = ++progressDialogSeq;
   showDialog(
-    '<span id="actionRunning" data-token="' + owner + '">' + svgIcons.loading + content + "</span>",
+    '<span id="actionRunning" data-token="' + owner + '">' + content + "</span>" + detail,
     null,
     dismissName,
     null,
@@ -12253,6 +12440,7 @@ export function startGitGraphView(contributions: GraphMenuContributions = {}): G
       sendMessage({ command: "saveDialogMemory", dialogKey: key, values: remembered });
     },
     openCleanup: (repo) => view.openSideViewCleanup(repo),
+    dateTitle: (sec) => getCommitDate(sec).title,
     showContextMenu,
     addCdvFileMenuItems: (items) => {
       cdvFileMenuItems = items;
@@ -12343,6 +12531,8 @@ export type GraphInPage = {
   rememberInputs(key: string, inputs: DialogInput[], values: string[]): void;
   /** Open the cleanup dialog on `repo`. */
   openCleanup(repo: string): void;
+  /** The moment `sec` (unix seconds) in full, as the graph's tooltips say it. */
+  dateTitle(sec: number): string;
   /** Raise the graph's context menu — one menu in the page, with its keyboard
    *  and its dismissal (ADR-0007) — on `source`. */
   showContextMenu(e: Event, items: ContextMenuElement[], source: HTMLElement): void;

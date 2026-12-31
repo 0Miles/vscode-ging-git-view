@@ -18,11 +18,15 @@ import type { WorktreeCleanupCandidate } from "@ging/shared/types";
  * (#779). And so is one with submodules initialised: they are deleted with
  * it, and clean says nothing of the commits in them that are not pushed
  * (#783).
+ *
+ * A prunable one has no folder left to lose anything in, so it opens
+ * pre-checked whatever its facts — but for what git keeps outside the folder
+ * and deletes with the record: an operation in progress, and submodules.
  */
 export function isWorktreePreChecked(candidate: WorktreeCleanupCandidate): boolean {
-  const onMainline = candidate.facts.merged || candidate.facts.redundant;
+  const { facts, prunable } = candidate;
   return (
-    onMainline &&
+    (prunable || facts.merged || facts.redundant) &&
     candidate.changes === "clean" &&
     candidate.inProgress === null &&
     !candidate.submodules

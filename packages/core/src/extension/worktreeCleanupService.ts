@@ -34,7 +34,8 @@ import {
   detachedHeadsToJudge,
   resolveWorktreeCleanupCandidates,
   type WorktreeCleanupCandidates,
-  type WorktreeCleanupInput
+  type WorktreeCleanupInput,
+  type WorktreeCleanupRow
 } from "./worktreeCleanup";
 import { onlyLinksToFolders } from "./worktreeRemoval";
 
@@ -58,10 +59,10 @@ export type WorktreeCleanupPayloadWithScannable = {
   scannable: string[];
 };
 
-/** Whether the dialog would have nothing to offer: no candidate, and no
- *  worktree a deep check could add one from. */
+/** Whether the dialog would have nothing to offer: no worktree that can be
+ *  removed, suggested or not. */
 export function nothingToClean(payload: WorktreeCleanupPayload): boolean {
-  return payload.candidates.length === 0 && payload.scannable === 0;
+  return payload.candidates.length === 0 && payload.others.length === 0;
 }
 
 /** Run a git command, reporting failure as null rather than throwing. */
@@ -151,17 +152,20 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
    *  payloads. */
   type Gathered = {
     facts: BranchFactsResult;
-    worktrees: WorktreeEntry[];
+    worktrees: readonly WorktreeEntry[];
     detached: WorktreeCleanupInput["detached"];
     detachedFrom: WorktreeCleanupInput["detachedFrom"];
     gitDirOf: GitDirOf;
   };
 
-  async function gather(repo: string, hard?: boolean): Promise<Gathered> {
+  async function gather(
+    repo: string,
+    opts?: { hard?: boolean; listed?: readonly WorktreeEntry[] }
+  ): Promise<Gathered> {
     const git = deps.gitClientFor(repo);
     const [facts, worktrees, gitDirOf] = await Promise.all([
-      deps.branchFacts.facts(repo, { hard }),
-      loadWorktrees(git),
+      deps.branchFacts.facts(repo, { hard: opts?.hard }),
+      opts?.listed ?? loadWorktrees(git),
       linkedGitDirs(git)
     ]);
     const [detached, detachedFrom] = await Promise.all([
@@ -202,13 +206,16 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
     resolved: WorktreeCleanupCandidates
   ): Promise<WorktreeCleanupPayloadWithScannable> {
     const git = deps.gitClientFor(repo);
-    const [candidates, defaultBranchDate] = await Promise.all([
+    const withState = (rows: readonly WorktreeCleanupRow[]) =>
       Promise.all(
-        resolved.candidates.map(async (row) => {
-          const [changes, gitDir] = await Promise.all([
-            readChanges(git, row.path),
+        rows.map(async (row) => {
+          const [read, gitDir] = await Promise.all([
+            row.prunable ? null : readChanges(git, row.path),
             gitDirOf(row.path)
           ]);
+          // A prunable one's folder is not there, and one left without its
+          // `.git` is not touched: its removal loses no change.
+          const changes = read ?? "clean";
           if (gitDir === null) return { ...row, changes, inProgress: null, submodules: false };
           const [inProgress, submodules] = await Promise.all([
             inProgressIn(git, gitDir),
@@ -216,12 +223,16 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
           ]);
           return { ...row, changes, inProgress, submodules: submodules !== null };
         })
-      ),
+      );
+    const [candidates, others, defaultBranchDate] = await Promise.all([
+      withState(resolved.candidates),
+      withState(resolved.others),
       resolved.defaultBranch === null ? 0 : basisDate(git, resolved.defaultBranch, deps.dateType())
     ]);
     return {
       payload: {
         candidates,
+        others,
         defaultBranch: resolved.defaultBranch,
         defaultBranchDate,
         scannable: resolved.scannable.length
@@ -231,13 +242,22 @@ export function createWorktreeCleanup(deps: WorktreeCleanupDeps) {
   }
 
   return {
+    /** Which of `listed`, the repository's worktrees as just listed, the
+     *  dialog would suggest before its deep check, and why: the Worktrees
+     *  view's to mark. No worktree's own state is read, one git run each. */
+    async suggested(repo: string, listed: readonly WorktreeEntry[]): Promise<WorktreeCleanupRow[]> {
+      // The main worktree alone is never suggested.
+      if (listed.length < 2) return [];
+      return resolve(await gather(repo, { listed })).candidates;
+    },
+
     /** The payload as the facts stand, with a scan's verdicts if given.
      *  Throws when git cannot list the worktrees. */
     async build(
       repo: string,
       opts?: { hard?: boolean; redundant?: ReadonlySet<string> }
     ): Promise<WorktreeCleanupPayloadWithScannable> {
-      const gathered = await gather(repo, opts?.hard);
+      const gathered = await gather(repo, { hard: opts?.hard });
       return finish(repo, gathered.gitDirOf, resolve(gathered, { redundant: opts?.redundant }));
     },
 

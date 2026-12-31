@@ -18,6 +18,10 @@ import { startWorktreeCleanupDialog } from "@ging/webview/desktop/worktreeCleanu
 const STRINGS: WorktreeCleanupStrings = {
   title: "Clean up",
   selectAll: "Select all",
+  reasons: { prunable: "missing", merged: "merged", redundant: "squashed", inactive: "idle" },
+  selectReason: "Select every {0}",
+  others: "Others ({0})",
+  othersSelected: "Others ({0}, {1} ticked)",
   stopScan: "Stop check",
   notes: ["ignored files go too", "links are taken out first"],
   deleteBranches: "Delete branches",
@@ -40,6 +44,7 @@ const STRINGS: WorktreeCleanupStrings = {
   branchDeleted: "deleted {0}",
   branchKept: "kept {0}: {1}",
   worktreeStays: "worktree stays",
+  branchExempt: "always kept",
   batchBusy: "batch busy"
 };
 
@@ -56,10 +61,13 @@ function row(name: string, facts: Facts, extra: Partial<WorktreeCleanupRow> = {}
       branch: name,
       head: "a".repeat(40),
       facts: { merged: false, redundant: false, inactive: false, ...facts },
+      prunable: false,
+      branchExempt: false,
       changes: "clean",
       inProgress: null,
       submodules: false
     },
+    suggested: true,
     facts: Object.keys(facts),
     marks: [],
     loss: null,
@@ -107,6 +115,9 @@ const box = (path: string) =>
     (input) => input.dataset.path === path
   )!;
 const all = () => document.getElementById("worktreeCleanupAll") as HTMLInputElement;
+/** The checkbox that ticks every one suggested for the reason `name`. */
+const reason = (name: string) =>
+  document.getElementById("worktreeCleanupAll-" + name) as HTMLInputElement;
 const branches = () => document.getElementById("worktreeCleanupDeleteBranches") as HTMLInputElement;
 const act = (action: string) =>
   dialog().querySelector<HTMLButtonElement>(`button[data-action="${action}"]`)!;
@@ -160,6 +171,7 @@ beforeAll(() => {
     {
       deleteConfirmedBranches,
       rememberInputs,
+      dateTitle: String,
       rememberedInputs: (_key, inputs) =>
         inputs.map((input) =>
           input.type === "checkbox" && memory[input.name] !== undefined
@@ -190,6 +202,76 @@ describe("choosing the worktrees to clean up", () => {
     expect(ticks()).toEqual(["/wt/merged", "/wt/squashed"]);
     expect(dialog().textContent).toContain("changes will be lost");
     expect(dialog().textContent).toContain("ignored files go too");
+  });
+
+  it("has Cancel before the button that removes, as the graph's forms do", () => {
+    choose([row("merged", { merged: true })]);
+    const buttons = dialog().querySelectorAll<HTMLElement>(".worktreeCleanupButtons button");
+    expect(Array.from(buttons).map((button) => button.dataset.action)).toEqual([
+      "cancel",
+      "remove"
+    ]);
+  });
+
+  it("says since when in the tooltip of an idle one alone", () => {
+    const idle = row("idle", { merged: true, inactive: true });
+    choose([
+      { ...idle, candidate: { ...idle.candidate, lastActivitySec: 1234 } },
+      row("undated", { inactive: true })
+    ]);
+    const chips = dialog().querySelectorAll<HTMLElement>(".worktreeCleanupFact");
+    expect(Array.from(chips).map((chip) => [chip.textContent, chip.title])).toEqual([
+      ["merged", ""],
+      ["inactive", "1234"],
+      ["inactive", ""]
+    ]);
+  });
+
+  it("folds away the ones not suggested, unticked and out of Select all's reach, and says how many are ticked", () => {
+    const rows = [
+      row("done", { merged: true }),
+      row("wip", {}, { suggested: false }),
+      row("main", {}, { suggested: false })
+    ];
+    choose(rows);
+    const others = () => dialog().querySelector("details")!;
+    const summary = () => others().querySelector("summary")!.textContent;
+    expect(others().open).toBe(false);
+    expect(summary()).toBe("Others (2)");
+    expect(ticks()).toEqual(["/wt/done"]);
+    expect(all().checked).toBe(true);
+
+    all().click();
+    expect(ticks()).toEqual([]);
+    expect(act("remove").disabled).toBe(true);
+    all().click();
+    expect(ticks()).toEqual(["/wt/done"]);
+
+    // Unfolded, one ticked: it stays so as the list is drawn again.
+    others().open = true;
+    box("/wt/wip").click();
+    expect(summary()).toBe("Others (2, 1 ticked)");
+    choose([...rows, row("new", { redundant: true })]);
+    expect(others().open).toBe(true);
+    expect(ticks()).toEqual(["/wt/done", "/wt/new", "/wt/wip"]);
+    act("remove").click();
+    expect(post.mock.lastCall![0]).toMatchObject({
+      rows: [{ path: "/wt/done" }, { path: "/wt/wip" }, { path: "/wt/new" }]
+    });
+  });
+
+  it("offers the ones not suggested alone, with no Select all", () => {
+    choose([row("wip", {}, { suggested: false })]);
+    expect(all().closest<HTMLElement>(".worktreeCleanupTicks")!.hidden).toBe(true);
+    expect(ticks()).toEqual([]);
+    box("/wt/wip").click();
+    expect(act("remove").disabled).toBe(false);
+  });
+
+  it("ticks one whose folder is missing, no other fact listing it", () => {
+    const made = row("missing", {});
+    choose([{ ...made, candidate: { ...made.candidate, prunable: true } }, row("idle", {})]);
+    expect(ticks()).toEqual(["/wt/missing"]);
   });
 
   it("asks to remove what is ticked, forced only where the row said what is lost", () => {
@@ -263,6 +345,38 @@ describe("choosing the worktrees to clean up", () => {
     all().click();
     expect(ticks()).toEqual([]);
     expect(act("remove").disabled).toBe(true);
+  });
+
+  it("ticks every one suggested for a reason at once, leaving out what cannot be removed", () => {
+    const says = (name: string) => reason(name).closest("label")!;
+    choose([
+      row("merged", { merged: true }),
+      row("old", { inactive: true }),
+      row("older", { inactive: true }),
+      row("done-old", { merged: true, inactive: true }),
+      row("asking", { inactive: true }, { refused: "its Tab is waiting for an answer" }),
+      row("wip", {}, { suggested: false })
+    ]);
+    expect(ticks()).toEqual(["/wt/merged", "/wt/done-old"]);
+    expect(says("inactive").textContent).toBe("idle (3)");
+    expect(says("inactive").title).toBe("Select every idle");
+    // Only what some of the rows are suggested for.
+    expect(["prunable", "merged", "redundant", "inactive"].map((r) => says(r).hidden)).toEqual([
+      true,
+      false,
+      true,
+      false
+    ]);
+    expect([reason("inactive").checked, reason("inactive").indeterminate]).toEqual([false, true]);
+    expect(reason("merged").checked).toBe(true);
+
+    reason("inactive").click();
+    expect(ticks()).toEqual(["/wt/merged", "/wt/old", "/wt/older", "/wt/done-old"]);
+    expect(all().checked).toBe(true);
+
+    reason("inactive").click();
+    expect(ticks()).toEqual(["/wt/merged"]);
+    expect([reason("merged").checked, reason("merged").indeterminate]).toEqual([false, true]);
   });
 
   it("keeps the user's ticks when the deep check adds rows, which open by the default rule", () => {
@@ -434,6 +548,35 @@ describe("while the batch runs", () => {
     expect(act("stop").disabled).toBe(true);
     expect(dialog().textContent).toContain("Stopping");
   });
+
+  it("fills a bar by the rows done with, whatever came of them, and stripes the one it is at", () => {
+    const bar = () => dialog().querySelector<HTMLElement>('[role="progressbar"]')!;
+    const parts = () =>
+      Array.from(bar().children, (part) => [part.className, (part as HTMLElement).style.width]);
+    say({
+      phase: "running",
+      rows: ["a", "b", "c", "d"].map((name) => result(name, { kind: "waiting" })),
+      stopping: false
+    });
+    expect(parts()).toEqual([]);
+
+    say({
+      phase: "running",
+      rows: [
+        result("a", { kind: "removed" }),
+        result("b", { kind: "running" }),
+        result("c", { kind: "failed", reason: "git said no" }),
+        result("d", { kind: "waiting" })
+      ],
+      stopping: false
+    });
+    expect(parts()).toEqual([
+      ["progressBarDone", "50%"],
+      ["progressBarRunning", "25%"]
+    ]);
+    expect(bar().getAttribute("aria-valuenow")).toBe("2");
+    expect(bar().getAttribute("aria-valuemax")).toBe("4");
+  });
 });
 
 describe("the summary", () => {
@@ -480,6 +623,13 @@ describe("the summary", () => {
     expect(rowText("/wt/failed")).toContain("kept failed: worktree stays");
     expect(rowText("/wt/late")).toContain("kept late: worktree stays");
     expect(rowText("/wt/detached")).not.toContain("kept");
+  });
+
+  it("says why a removed worktree's branch was kept when it is an exempt one", () => {
+    say({ phase: "done", repo: "/main", rows: outcomes, notices: [], branches: ["left"] });
+    endDelete!([{ ref: "left", status: null, notFullyMerged: false, checkedOutElsewhere: null }]);
+    expect(rowText("/wt/gone")).toContain("kept gone: always kept");
+    expect(rowText("/wt/failed")).toContain("kept failed: worktree stays");
   });
 
   it("says the branches were kept when the graph was busy with another batch", () => {

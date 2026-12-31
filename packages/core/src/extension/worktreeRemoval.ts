@@ -37,6 +37,9 @@
  * scanned, let go of and judged as above, nothing asked or said — what came
  * of each row is returned, for the caller to say at once. A row inside
  * another goes before it.
+ *
+ * A row git listed as prunable — its folder is not there — has only git's
+ * record of it to go: nothing on the disk is scanned or deleted for it.
  */
 
 import * as fs from "node:fs";
@@ -66,6 +69,7 @@ import {
   repoContainingPath
 } from "@ging/core/backend/utils/repoMatch";
 import type { HostLogger, L10n, Prompts } from "@ging/core/host/ports";
+import type { WorktreeEntry } from "@ging/shared/backend/types";
 
 /** A link to a folder inside the worktree: where it is, and what it points
  *  to, as the link itself spells it. */
@@ -307,6 +311,9 @@ export type WorktreeBatchItem = Pick<
    *  so, which `force` does not say (#783). Not: the row fails if it has any
    *  initialised, nothing asked. */
   loseSubmodules: boolean;
+  /** The user was shown it as prunable: only git's record of it goes, and the
+   *  row is skipped if its folder is there again. */
+  prunable: boolean;
   /** Let go of the worktree, right before it is removed (as
    *  `WorktreeRemovalRequest.release`): null once it is; else why it cannot
    *  be now, which skips the row, nothing removed. */
@@ -691,17 +698,25 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     }
   };
 
-  /** `git worktree remove`; what it threw, or null. */
-  const runRemove = async (repo: string, worktree: string, force: boolean) => {
+  /** Run git in `repo`; what it threw, or null. */
+  const runGit = async (repo: string, args: string[]) => {
     try {
-      await deps
-        .gitClientFor(repo)
-        .raw([...SHOW_UNTRACKED, "worktree", "remove", ...(force ? ["--force"] : []), worktree]);
+      await deps.gitClientFor(repo).raw(args);
       return null;
     } catch (e: unknown) {
       return e;
     }
   };
+
+  /** `git worktree remove`; what it threw, or null. */
+  const runRemove = (repo: string, worktree: string, force: boolean) =>
+    runGit(repo, [
+      ...SHOW_UNTRACKED,
+      "worktree",
+      "remove",
+      ...(force ? ["--force"] : []),
+      worktree
+    ]);
 
   /** Asked whether to remove `worktree` with the `loss` it would take. */
   const askLoss = async (
@@ -914,6 +929,49 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
     return judge(target, await runRemove(repo, worktree, force), unlinked, changedOnceUnlinked);
   };
 
+  /** One row of a batch the user was shown as prunable: let go of, and git's
+   *  record of it cleared. `git worktree prune` does that whatever stands in
+   *  the folder's place, and never deletes a folder, but clears every
+   *  prunable one: it is run only when `asked`, the prunable rows of the
+   *  batch, names them all. Otherwise `git worktree remove` clears this one
+   *  alone, which git refuses while something without a `.git` is there. */
+  const clearRecord = async (
+    item: WorktreeBatchItem,
+    asked: ReadonlySet<string>
+  ): Promise<WorktreeBatchOutcome> => {
+    const { repo, worktree } = item;
+    const judged = async (failure: unknown): Promise<WorktreeBatchOutcome> => {
+      const result = await judge(item, failure, []);
+      // What stands in its place was never to be deleted.
+      return result.kind === "folderLeft"
+        ? { ...result, reason: l10n.t("worktree.remove.recordCleared", worktree) }
+        : result;
+    };
+    // An earlier row's prune cleared it.
+    if ((await registered(repo, worktree)) === false) return judged(null);
+    const kept = await item.release();
+    if (kept !== null) return { kind: "skipped", reason: kept };
+    let listed: WorktreeEntry[];
+    try {
+      listed = await listWorktrees(deps.gitClientFor(repo));
+    } catch (e: unknown) {
+      item.reopen();
+      return {
+        kind: "failed",
+        reason: l10n.t("worktree.remove.failed", worktree) + ": " + formatGitError(e)
+      };
+    }
+    // Its disk mounted again, say: not what the user said yes to.
+    if (listed.some((entry) => entry.path === worktree && !entry.prunable)) {
+      item.reopen();
+      return { kind: "skipped", reason: l10n.t("worktree.remove.folderBack", worktree) };
+    }
+    const all = listed.every((entry) => !entry.prunable || asked.has(entry.path));
+    return judged(
+      all ? await runGit(repo, ["worktree", "prune"]) : await runRemove(repo, worktree, false)
+    );
+  };
+
   /** One row of a batch, already asked for: scanned, let go of, git run,
    *  nothing asked or said. `stayed`: the rows before it not removed; `left`:
    *  the ones removed whose folder was not, and the repositories that were in
@@ -1092,6 +1150,9 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         const stayed: string[] = [];
         /** The rows removed whose folder was left, and what was in it. */
         const left: string[] = [];
+        const prunable = new Set(
+          items.filter((item) => item.prunable).map((item) => item.worktree)
+        );
         const placeOf = placeReader(disk.realpath);
         const order = await unlessAborted(
           innerFirst(
@@ -1104,12 +1165,20 @@ export function createWorktreeRemoval(deps: WorktreeRemovalDeps) {
         for (const index of order?.value ?? items.keys()) {
           const item = items[index];
           let outcome: WorktreeBatchOutcome;
-          if (options.signal.aborted) outcome = { kind: "notRun" };
+          // Cleared with an earlier row's before the stop: said so, not "not run".
+          const cleared =
+            options.signal.aborted &&
+            item.prunable &&
+            // eslint-disable-next-line no-await-in-loop -- one at a time, as below
+            (await registered(item.repo, item.worktree)) === false;
+          if (options.signal.aborted && !cleared) outcome = { kind: "notRun" };
           else {
             options.onProgress?.(index, { kind: "running" });
             try {
               // eslint-disable-next-line no-await-in-loop -- one at a time: git's list changes one entry at a time
-              outcome = await removeConfirmed(item, placeOf, { stayed, left }, options.signal);
+              outcome = await (item.prunable
+                ? clearRecord(item, prunable)
+                : removeConfirmed(item, placeOf, { stayed, left }, options.signal));
             } catch (e: unknown) {
               deps.logger?.log(`worktree.remove: ${item.worktree} failed: ${String(e)}`);
               outcome = {

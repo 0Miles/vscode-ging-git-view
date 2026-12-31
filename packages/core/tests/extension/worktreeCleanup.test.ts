@@ -195,6 +195,8 @@ describe("resolveWorktreeCleanupCandidates: the facts", () => {
         branch: "done",
         head: SHA_D,
         facts: { merged: true, redundant: false, inactive: false },
+        prunable: false,
+        branchExempt: false,
         lastActivitySec: 1_700_000_000
       }
     ]);
@@ -248,14 +250,36 @@ describe("resolveWorktreeCleanupCandidates: the exemptions", () => {
     expect(result.candidates.map((c) => c.path)).toEqual(["/wt/at"]);
   });
 
-  it("never proposes a prunable worktree: Prune is what clears those", () => {
+  it("proposes a prunable worktree with no fact, or on an exempt branch, which then has none; a locked one never", () => {
+    const none = { merged: false, redundant: false, inactive: false };
+    const gone = { prunable: true };
     const result = resolveWorktreeCleanupCandidates(
       input({
-        ...everything,
-        worktrees: [main, linked("/wt/done", "done"), linked("/wt/at", null, { prunable: true })]
+        worktrees: [
+          main,
+          linked("/wt/wip", "wip", gone),
+          linked("/wt/done", "done", gone),
+          linked("/wt/main", "main", gone),
+          linked("/wt/keep", "keep/x", gone),
+          linked("/wt/at", null, { ...gone, head: SHA_B }),
+          linked("/wt/locked", "locked", { locked: true })
+        ],
+        merged: classified(["done", "main", "keep/x"]),
+        inactive: classified(["main", "keep/x"]),
+        redundant: new Set(["main", "keep/x"]),
+        patterns: ["keep/*"]
       })
     );
-    expect(result.candidates.map((c) => c.path)).toEqual(["/wt/done"]);
+    expect(rows(result)).toEqual([
+      ["/wt/wip", none],
+      ["/wt/done", { ...none, merged: true }],
+      ["/wt/main", none],
+      ["/wt/keep", none],
+      ["/wt/at", none]
+    ]);
+    expect(result.candidates.every((c) => c.prunable)).toBe(true);
+    // Its branch may turn out squash merged; an exempt one is not asked about.
+    expect(result.scannable).toEqual(["wip", SHA_B]);
   });
 
   it("never proposes a worktree on the default branch or its local twin", () => {
@@ -326,7 +350,6 @@ describe("resolveWorktreeCleanupCandidates: the exemptions", () => {
         worktrees: [
           linked("/repo", null),
           linked("/wt/locked", "a", { locked: true }),
-          linked("/wt/prunable", "b", { prunable: true }),
           linked("/wt/main", "main"),
           linked("/wt/keep", "keep/x"),
           linked("/wt/feature", "feature")
@@ -335,6 +358,39 @@ describe("resolveWorktreeCleanupCandidates: the exemptions", () => {
       })
     );
     expect(result.scannable).toEqual(["feature"]);
+  });
+});
+
+describe("resolveWorktreeCleanupCandidates: the others", () => {
+  it("answers apart every other worktree that can be removed, exempt branches marked; never the main or a locked one", () => {
+    const worktrees = [
+      main,
+      linked("/wt/done", "done"),
+      linked("/wt/wip", "wip"),
+      linked("/wt/main", "main"),
+      linked("/wt/keep", "keep/x"),
+      linked("/wt/at", null, { head: SHA_B }),
+      linked("/wt/locked", "locked", { locked: true })
+    ];
+    const over = {
+      worktrees,
+      merged: classified(["done", "main", "keep/x"]),
+      patterns: ["keep/*"]
+    };
+    const result = resolveWorktreeCleanupCandidates(input(over));
+    expect(result.candidates.map((c) => c.path)).toEqual(["/wt/done"]);
+    expect(result.others.map((c) => [c.path, c.branchExempt])).toEqual([
+      ["/wt/wip", false],
+      ["/wt/main", true],
+      ["/wt/keep", true],
+      ["/wt/at", false]
+    ]);
+    expect(result.others.flatMap((c) => Object.values(c.facts))).not.toContain(true);
+
+    // Found squash merged since: suggested, and no longer among the others.
+    const after = resolveWorktreeCleanupCandidates(input({ ...over, redundant: new Set(["wip"]) }));
+    expect(after.candidates.map((c) => c.path)).toEqual(["/wt/done", "/wt/wip"]);
+    expect(after.others.map((c) => c.path)).toEqual(["/wt/main", "/wt/keep", "/wt/at"]);
   });
 });
 
@@ -395,6 +451,6 @@ describe("detachedHeadsToJudge", () => {
         linked("/wt/prunable", null, { head: SHA_C, prunable: true }),
         linked("/wt/branch", "x", { head: SHA_C })
       ])
-    ).toEqual([SHA_A]);
+    ).toEqual([SHA_A, SHA_C]);
   });
 });

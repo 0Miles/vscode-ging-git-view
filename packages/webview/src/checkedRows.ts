@@ -25,20 +25,49 @@ export function toggleStateOf(keys: readonly string[], checked: ReadonlySet<stri
  * The checked keys after the list is replaced — which a deep check or a fetch
  * does, whole (ADR-0017) — in the list's order.
  *
- * Rows in `shown` keep whatever the user decided; only the others are checked as
+ * Rows in `settled` keep their check; only the others are checked as
  * `preChecked` says. Both halves matter:
  * re-running the default over everything would silently re-check a row the user
  * had deliberately unticked, while defaulting nothing would leave a scan's
- * whole point — the squash-merged rows it just found — sitting unchecked.
+ * whole point — the rows it just found nothing unmerged on, some of them listed
+ * before as idle only — sitting unchecked.
  */
 export function mergeCheckedKeys(input: {
   rows: readonly { key: string; preChecked: boolean }[];
-  /** Every key whose check stands as it is in `checked`: in the branch cleanup
-   *  each one offered so far, in the worktree one (#759) those settled. */
-  shown: ReadonlySet<string>;
+  /** Every key whose check stands as it is in `checked`: the ones the user set,
+   *  and in the worktree cleanup (#759) the ones that could not be ticked. */
+  settled: ReadonlySet<string>;
   checked: ReadonlySet<string>;
 }): string[] {
   return input.rows
-    .filter((row) => (input.shown.has(row.key) ? input.checked.has(row.key) : row.preChecked))
+    .filter((row) => (input.settled.has(row.key) ? input.checked.has(row.key) : row.preChecked))
     .map((row) => row.key);
+}
+
+/** A checkbox that ticks every row listed for one reason. */
+export type FactToggle<F extends string> = {
+  fact: F;
+  /** The rows it ticks, or unticks. */
+  keys: string[];
+  state: ToggleState;
+};
+
+/**
+ * One toggle for each of `facts`, in that order, that holds for some of `rows`
+ * but not for all of them: over all, it would be the select-all again.
+ *
+ * This is how every idle row is ticked at once. Idle rows are never
+ * *pre*-checked (ADR-0015); ticking them is the user's own act, whether one by
+ * one or together.
+ */
+export function factToggles<F extends string>(
+  facts: readonly F[],
+  rows: readonly { key: string; facts: Readonly<Record<F, boolean>> }[],
+  checked: ReadonlySet<string>
+): FactToggle<F>[] {
+  return facts.flatMap((fact) => {
+    const keys = rows.filter((row) => row.facts[fact]).map((row) => row.key);
+    if (keys.length === 0 || keys.length === rows.length) return [];
+    return [{ fact, keys, state: toggleStateOf(keys, checked) }];
+  });
 }

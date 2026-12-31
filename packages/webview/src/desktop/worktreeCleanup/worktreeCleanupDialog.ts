@@ -13,13 +13,15 @@
 
 import type { BatchDeleteResult } from "@ging/shared/backend/types";
 import { isWorktreePreChecked } from "@ging/shared/backend/utils/worktreeCleanup";
-import { mergeCheckedKeys, toggleStateOf } from "@ging/webview/checkedRows";
+import { factToggles, mergeCheckedKeys, toggleStateOf } from "@ging/webview/checkedRows";
 import type { GraphInPage } from "@ging/webview/gitGraphView";
+import { progressBar } from "@ging/webview/progressBar";
 import { fillTemplate } from "@ging/webview/utils/html";
 
 import {
   isWorktreeCleanupMessage,
   type WorktreeCleanupMessage,
+  type WorktreeCleanupReason,
   type WorktreeCleanupRequest,
   type WorktreeCleanupResult,
   type WorktreeCleanupRow,
@@ -28,9 +30,12 @@ import {
 } from "./protocol";
 import { WORKTREE_CLEANUP_STYLES } from "./styles";
 
+/** The reasons a worktree is suggested for, in the order a row says them. */
+const REASONS: readonly WorktreeCleanupReason[] = ["prunable", "merged", "redundant", "inactive"];
+
 type CleanupGraph = Pick<
   GraphInPage,
-  "deleteConfirmedBranches" | "rememberedInputs" | "rememberInputs"
+  "deleteConfirmedBranches" | "rememberedInputs" | "rememberInputs" | "dateTitle"
 >;
 type Choosing = Extract<WorktreeCleanupView, { phase: "choosing" }>;
 type Running = Extract<WorktreeCleanupView, { phase: "running" }>;
@@ -188,7 +193,23 @@ export function startWorktreeCleanupDialog(
       )
     );
     const all = checkbox("worktreeCleanupAll", strings.selectAll);
+    // One for each reason, kept from one drawing to the next for the focus.
+    const reasons = REASONS.map((reason) => {
+      const tick = checkbox("worktreeCleanupAll-" + reason, "");
+      tick.label.title = fillTemplate(strings.selectReason, strings.reasons[reason]);
+      return { reason, ...tick, says: tick.label.querySelector("span")! };
+    });
+    const ticks = el("div", "worktreeCleanupTicks");
+    ticks.append(all.label, ...reasons.map(({ label }) => label));
     const list = el("ul", "worktreeCleanupList");
+    // The ones not suggested, folded away at the list's end: kept from one
+    // drawing to the next, as the user left it.
+    const othersItem = el("li");
+    const others = el("details", "worktreeCleanupOthers");
+    const othersSummary = el("summary");
+    const othersList = el("ul");
+    others.append(othersSummary, othersList);
+    othersItem.append(others);
     const notes = el("ul", "worktreeCleanupNotes");
     notes.append(...strings.notes.map((note) => el("li", undefined, note)));
     const branches = checkbox("worktreeCleanupDeleteBranches", strings.deleteBranches);
@@ -218,27 +239,63 @@ export function startWorktreeCleanupDialog(
       true
     );
 
+    const suggested = () => open.filter((row) => row.suggested);
+    /** The suggested rows each reason ticks (`factToggles`). */
+    const byReason = () =>
+      factToggles(
+        REASONS,
+        suggested().map(({ path, candidate: { prunable, facts } }) => ({
+          key: path,
+          facts: { prunable, ...facts }
+        })),
+        checked
+      );
     const sync = () => {
       const state = toggleStateOf(
-        open.map((row) => row.path),
+        suggested().map((row) => row.path),
         checked
       );
       all.box.checked = state === "all";
       all.box.indeterminate = state === "some";
-      all.box.disabled = open.length === 0;
-      remove.disabled = state === "none";
+      all.box.disabled = suggested().length === 0;
+      const toggles = byReason();
+      for (const { reason, label, box, says } of reasons) {
+        const toggle = toggles.find(({ fact }) => fact === reason);
+        label.hidden = toggle === undefined;
+        box.checked = toggle?.state === "all";
+        box.indeterminate = toggle?.state === "some";
+        says.textContent = `${strings.reasons[reason]} (${toggle?.keys.length ?? 0})`;
+      }
+      remove.disabled = ticked().length === 0;
+      // Folded away or not, a tick in there is said.
+      const picked = ticked().filter((row) => !row.suggested).length;
+      othersSummary.textContent = fillTemplate(
+        picked === 0 ? strings.others : strings.othersSelected,
+        String(othersList.childElementCount),
+        String(picked)
+      );
     };
-    all.box.addEventListener("change", () => {
-      for (const { path } of open) {
+    const tickAll = (paths: ReadonlySet<string>, on: boolean) => {
+      for (const path of paths) {
         settled.add(path);
-        if (all.box.checked) checked.add(path);
+        if (on) checked.add(path);
         else checked.delete(path);
       }
-      list.querySelectorAll<HTMLInputElement>("input:not(:disabled)").forEach((box) => {
-        box.checked = all.box.checked;
+      list.querySelectorAll("input").forEach((box) => {
+        if (paths.has(box.dataset.path ?? "")) box.checked = on;
       });
       sync();
-    });
+    };
+    // The suggested ones alone: never one folded away, out of sight.
+    all.box.addEventListener("change", () =>
+      tickAll(new Set(suggested().map((row) => row.path)), all.box.checked)
+    );
+    for (const { reason, box } of reasons) {
+      box.addEventListener("change", () => {
+        const toggle = byReason().find(({ fact }) => fact === reason);
+        tickAll(new Set(toggle?.keys), box.checked);
+      });
+    }
 
     const drawRow = (row: WorktreeCleanupRow): HTMLElement => {
       const item = el("li");
@@ -260,6 +317,14 @@ export function startWorktreeCleanupDialog(
         ...row.facts.map((fact) => el("span", "worktreeCleanupFact", fact)),
         ...row.marks.map((mark) => el("span", "worktreeCleanupMark", mark))
       );
+      // Idle is the last of the facts, and its days are counted from this.
+      const { facts, lastActivitySec } = row.candidate;
+      const idle = badges
+        .querySelectorAll<HTMLElement>(".worktreeCleanupFact")
+        .item(row.facts.length - 1);
+      if (facts.inactive && lastActivitySec !== undefined) {
+        idle.title = graph.dateTitle(lastActivitySec);
+      }
       what.append(badges);
       if (row.loss !== null) what.append(line("worktreeCleanupLoss", row.loss));
       if (row.refused !== null) what.append(line("worktreeCleanupRefused", row.refused));
@@ -296,19 +361,23 @@ export function startWorktreeCleanupDialog(
           key: row.path,
           preChecked: isWorktreePreChecked(row.candidate)
         })),
-        shown: settled,
+        settled,
         checked
       });
       checked.clear();
       kept.forEach((path) => checked.add(path));
-      const held =
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement.dataset.path
-          : undefined;
-      list.replaceChildren(...view.rows.map(drawRow));
+      const focused = document.activeElement;
+      const held = focused instanceof HTMLElement ? focused.dataset.path : undefined;
+      const rest = view.rows.filter((row) => !row.suggested);
+      othersList.replaceChildren(...rest.map(drawRow));
+      list.replaceChildren(
+        ...view.rows.filter((row) => row.suggested).map(drawRow),
+        ...(rest.length === 0 ? [] : [othersItem])
+      );
       list.hidden = view.rows.length === 0;
-      all.label.hidden = view.rows.length === 0;
+      ticks.hidden = rest.length === view.rows.length;
       sync();
+      if (focused === othersSummary) othersSummary.focus();
       if (held !== undefined) {
         const box = Array.from(list.querySelectorAll("input")).find(
           (input) => input.dataset.path === held && !input.disabled
@@ -321,11 +390,11 @@ export function startWorktreeCleanupDialog(
       intro,
       notices,
       scan,
-      all.label,
+      ticks,
       list,
       branches.label,
       notes,
-      buttons(remove, button("cancel", strings.cancel, closeForGood))
+      buttons(button("cancel", strings.cancel, closeForGood), remove)
     ]);
     dismiss = closeForGood;
     choosing = { dialog, draw };
@@ -347,6 +416,16 @@ export function startWorktreeCleanupDialog(
     return item;
   };
 
+  /** How far the batch is: the rows it is done with, whatever came of them, and
+   *  the one it is at. */
+  const barOf = ({ rows }: Running, label: string): HTMLElement => {
+    const count = (kind: WorktreeCleanupResult["outcome"]["kind"]) =>
+      rows.filter((row) => row.outcome.kind === kind).length;
+    const running = count("running");
+    const done = rows.length - running - count("waiting") - count("notRun");
+    return progressBar({ total: rows.length, done, running, label });
+  };
+
   const showRunning = (view: Running, strings: WorktreeCleanupStrings) => {
     choosing = null;
     dismiss = null;
@@ -358,7 +437,7 @@ export function startWorktreeCleanupDialog(
       post({ command: "sideViewWorktreeCleanupStop" })
     );
     stop.disabled = view.stopping;
-    present("running", strings, [status, list, buttons(stop)]);
+    present("running", strings, [status, barOf(view, strings.running), list, buttons(stop)]);
     list.querySelector('[data-outcome="running"]')?.scrollIntoView?.({ block: "nearest" });
     if (!stop.disabled) stop.focus();
   };
@@ -372,11 +451,14 @@ export function startWorktreeCleanupDialog(
   ) => {
     choosing = null;
     /** What came of `row`'s branch, when the user asked for it to go. */
-    const branchLine = ({ branch }: WorktreeCleanupResult): HTMLElement | null => {
+    const branchLine = ({ branch, outcome }: WorktreeCleanupResult): HTMLElement | null => {
       if (view.branches === null || branch === null) return null;
       const kept = (why: string) =>
         line("worktreeCleanupBranchKept", fillTemplate(strings.branchKept, branch, why));
-      if (!view.branches.includes(branch)) return kept(strings.worktreeStays);
+      if (!view.branches.includes(branch)) {
+        const gone = outcome.kind === "removed" || outcome.kind === "folderLeft";
+        return kept(gone ? strings.branchExempt : strings.worktreeStays);
+      }
       if (deleted === null) return kept(strings.batchBusy);
       const result = deleted.find((one) => one.ref === branch);
       if (result === undefined || result.status !== null) return kept(result?.status ?? "");

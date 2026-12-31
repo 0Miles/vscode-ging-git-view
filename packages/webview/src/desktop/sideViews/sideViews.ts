@@ -853,7 +853,6 @@ export function startSideViews(
     collapseAll: () => collapseAll(),
     addRemote: () => post({ command: "sideViewAddRemote" }),
     addWorktree: () => post({ command: "sideViewAddWorktree", branch: null }),
-    pruneWorktrees: () => post({ command: "sideViewPruneWorktrees" }),
     cleanUpWorktrees: () => post({ command: "sideViewCleanUpWorktrees" }),
     cleanup: () => {
       if (state !== null) graph.openCleanup(state.repo);
@@ -1007,6 +1006,9 @@ export function startSideViews(
       if (action === "more") {
         const declared = titleMenu(name, state.strings, state.branches?.toggles, {
           run: (plain) => titleHandlers[plain](),
+          // Nothing to clean up while there is none but the main worktree.
+          disabled: (plain) =>
+            plain === "cleanUpWorktrees" && !(state?.worktrees ?? []).some((w) => !w.main),
           flip: flipToggle
         });
         // The buttons with no room beside the title first, as they sat.

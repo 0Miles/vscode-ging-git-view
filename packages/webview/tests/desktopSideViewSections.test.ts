@@ -36,6 +36,7 @@ const worktree = (path: string, main: boolean): SideViewWorktree => ({
   switchable: true,
   elsewhere: false,
   removeRefused: null,
+  cleanupCandidate: false,
   tooltip: path
 });
 

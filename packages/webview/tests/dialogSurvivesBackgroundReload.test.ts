@@ -160,10 +160,9 @@ function openCleanupDialog() {
   ).not.toBeNull();
 }
 
-/** Press the open cleanup dialog's deep check and return the token its
- *  request went out with, which the scan's answer has to carry back. */
-function startScan(): number {
-  clickId("cleanupDeepCheck");
+/** The token the open cleanup dialog's deep check went out with, which its
+ *  answer has to carry back. */
+function scanToken(): number {
   const scan = sentOf("branchCleanupScan").at(-1);
   expect(scan, "the scan request").toBeDefined();
   return (scan as Extract<GG.RequestMessage, { command: "branchCleanupScan" }>).token;
@@ -234,49 +233,20 @@ describe("a background reload landing under an open dialog", () => {
     expect(contextMenuIsOpen()).toBe(false);
   });
 
+  it("leaves the cleanup dialog standing, and its deep check running", () => {
+    openCleanupDialog();
+    const token = scanToken();
+
+    backgroundReloadLands();
+
+    expect(sentOf("branchCleanupScanCancel")).toEqual([]);
+    receive({ command: "branchCleanupScanProgress", token, done: 1, total: 2 });
+    expect(dialogText()).toContain(L.cleanupScanning.replace("{0}", "1").replace("{1}", "2"));
+  });
+
   // The hook, on the route the user did not take. Each of these dialogs owns
   // state that an answer still in flight would otherwise put back on screen.
   describe("and the progress dialog it closes had a dismissal hook", () => {
-    it("stops the branch cleanup scan it was showing progress for", () => {
-      openCleanupDialog();
-      clickId("cleanupDeepCheck");
-      expect(progressDialogIsUp(), "the scan never raised its progress dialog").toBe(true);
-      expect(sentOf("branchCleanupScan")).toHaveLength(1);
-      mock.clearMessages();
-
-      backgroundReloadLands();
-
-      expect(progressDialogIsUp()).toBe(false);
-      // Without this the host keeps walking the branch list for a dialog that
-      // is no longer on screen.
-      expect(sentOf("branchCleanupScanCancel")).toHaveLength(1);
-    });
-
-    // Stopping the work is not the whole of it. A cancelled scan is answered
-    // like a finished one — Stop is a "come back with what you found" contract
-    // — and that answer still carries the open dialog's token, so it used to
-    // fill the dialog back in on top of whatever the user had moved on to. The
-    // hook now hears that it was the reload, not the user, that took the
-    // dialog away (#134), and a reload asked for nothing back: it abandons the
-    // cleanup dialog the way the refetch's hook always has.
-    it("and keeps the cancelled scan's answer from bringing the dialog back", () => {
-      openCleanupDialog();
-      const token = startScan();
-
-      backgroundReloadLands();
-      expect(progressDialogIsUp(), "the scan dialog outlived the reload").toBe(false);
-      expect(sentOf("branchCleanupScanCancel")).toHaveLength(1);
-
-      receive({
-        command: "branchCleanupScan",
-        payload: cleanupPayload,
-        cancelled: true,
-        token
-      });
-
-      expect(dialogIsOpen(), "the cleanup dialog came back on its own").toBe(false);
-    });
-
     it("keeps the refetch answer from reopening the dialog the user lost", () => {
       openCleanupDialog();
       clickId("cleanupRefetch");
@@ -301,33 +271,18 @@ describe("a background reload landing under an open dialog", () => {
 // which is why "only Escape can get you out of this" was never the harmless
 // escape hatch it reads as: it got you out and left the work running.
 describe("closing a dialog with Escape", () => {
-  it("stops the branch cleanup scan, the same as pressing Stop would", () => {
+  it("stops the cleanup dialog's deep check, which nobody is left to hear", () => {
     openCleanupDialog();
-    clickId("cleanupDeepCheck");
-    expect(progressDialogIsUp(), "the scan never raised its progress dialog").toBe(true);
+    const token = scanToken();
     mock.clearMessages();
 
     pressEscape();
-
     expect(dialogIsOpen(), "Escape did not close the dialog").toBe(false);
     expect(sentOf("branchCleanupScanCancel")).toHaveLength(1);
-  });
 
-  // The other half of "the same as Stop", and the half a reload does not get:
-  // the user walked away from the wait, not from the list, so what the scan
-  // found comes back.
-  it("brings back what the stopped scan found, the same as Stop would", () => {
-    openCleanupDialog();
-    const token = startScan();
-
-    pressEscape();
+    // A cancelled check is answered like a finished one.
     receive({ command: "branchCleanupScan", payload: cleanupPayload, cancelled: true, token });
-
-    expect(
-      document.querySelector('#dialog .cleanupRow input[data-ref="merged"]'),
-      "the cleanup dialog did not come back"
-    ).not.toBeNull();
-    expect(dialogText()).toContain(L.cleanupScanCancelled);
+    expect(dialogIsOpen(), "the cleanup dialog came back on its own").toBe(false);
   });
 
   it("abandons the cleanup dialog the refetch was working for", () => {
@@ -360,24 +315,34 @@ describe("closing a dialog with Escape", () => {
   });
 
   // The hook belongs to the dialog on screen, not to the webview. A dialog
-  // opened over another one takes the stored hook with it — otherwise the
-  // cleanup list, which declares none, would inherit the scan's cancel and send
-  // it the moment the user closed the list.
+  // opened over another one takes the stored hook with it — otherwise a
+  // question that declares none would inherit the one it replaced.
   it("does not run the hook of a dialog that has since been replaced", () => {
     openCleanupDialog();
-    const token = startScan();
-    // The scan comes back and renders the list over its own progress dialog.
-    receive({ command: "branchCleanupScan", payload: cleanupPayload, cancelled: false, token });
-    expect(
-      document.querySelector('#dialog .cleanupRow input[data-ref="merged"]'),
-      "the scan's answer did not render the list"
-    ).not.toBeNull();
+    const token = scanToken();
+    // A side-view action's own question takes the slot.
+    receive({
+      command: "runRefAction",
+      repo: DEFAULT_REPO,
+      seq: ++cleanupSeq,
+      action: "delete",
+      ref: "feature"
+    });
+    expect(document.querySelector("#dialog .cleanupRow"), "the cleanup dialog").toBeNull();
+    expect(dialogIsOpen(), "the question that replaced it").toBe(true);
     mock.clearMessages();
 
     pressEscape();
 
     expect(dialogIsOpen()).toBe(false);
     expect(sentOf("branchCleanupScanCancel")).toEqual([]);
+
+    // The check goes on for a dialog that is gone, and is called off as soon as
+    // it is heard from.
+    receive({ command: "branchCleanupScanProgress", token, done: 1, total: 2 });
+    receive({ command: "branchCleanupScanProgress", token, done: 2, total: 2 });
+    expect(dialogIsOpen()).toBe(false);
+    expect(sentOf("branchCleanupScanCancel")).toHaveLength(1);
   });
 });
 
@@ -400,19 +365,12 @@ describe("every progress dialog carries the mark that says a reload owns it", ()
     expect(dialogText()).not.toContain(L.cleanupRefetch);
   });
 
-  it("the cleanup scan's, which relabels Dismiss as Stop and used to be hand-built", () => {
+  it("a batch deletion's, which has a bar and a list under it", () => {
     openCleanupDialog();
-    clickId("cleanupDeepCheck");
-    expect(document.getElementById("actionRunning")).not.toBeNull();
-    // Its two departures from the other two, both pinned with `toBe` — the
-    // scan's own dismiss label, and progress text that ends where the template
-    // ends. The template supplies its own ellipsis, so the " ..." the shared
-    // builder's other two callers pass in would show up as a second one. Only
-    // an exact match says that; `toContain` is satisfied by the string plus
-    // anything.
-    expect(document.getElementById("dialogDismiss")!.textContent).toBe(L.cleanupScanStop);
-    expect(document.getElementById("actionRunning")!.textContent).toBe(
-      L.cleanupScanning.replace("{0}", "0").replace("{1}", "?")
-    );
+    clickId("dialogAction");
+    expect(document.getElementById("actionRunning")!.textContent).toBe(L.deletingBranches + " ...");
+    expect(document.querySelector('#dialog [role="progressbar"]')).not.toBeNull();
+    // Answered, so that no batch is left in flight.
+    receive({ command: "deleteBranches", results: [] });
   });
 });

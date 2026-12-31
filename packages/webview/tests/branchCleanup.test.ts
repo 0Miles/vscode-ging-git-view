@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { CleanupCandidate } from "@ging/shared/types";
 import {
   defaultCheckedRefs,
+  groupFactToggles,
   groupToggleState,
   mergeCheckedRefs
 } from "@ging/webview/branchCleanup";
@@ -49,6 +50,24 @@ describe("defaultCheckedRefs", () => {
   });
 });
 
+describe("groupFactToggles", () => {
+  it("offers a toggle for each fact that holds for some of the group's rows, not for all or none", () => {
+    const rows = [
+      row("a", { merged: true, inactive: true }),
+      row("b", { inactive: true }),
+      row("c", { redundant: true }),
+      row("remotes/origin/x", { inactive: true })
+    ];
+    expect(groupFactToggles(rows, new Set(["a", "c"]), false)).toEqual([
+      { fact: "merged", keys: ["a"], state: "all" },
+      { fact: "redundant", keys: ["c"], state: "all" },
+      { fact: "inactive", keys: ["a", "b"], state: "some" }
+    ]);
+    // Over every row, it would be the group's select-all again.
+    expect(groupFactToggles(rows, new Set(), true)).toEqual([]);
+  });
+});
+
 describe("groupToggleState", () => {
   const rows = [
     row("remotes/origin/a", { merged: true }),
@@ -84,7 +103,7 @@ describe("mergeCheckedRefs", () => {
     // silently re-check a merged branch the user had deliberately unticked.
     const checked = mergeCheckedRefs({
       candidates: [row("merged", { merged: true }), row("old", { inactive: true })],
-      shown: new Set(["merged", "old"]),
+      settled: new Set(["merged", "old"]),
       checked: new Set(["old"])
     });
     expect(checked).toEqual(["old"]);
@@ -100,7 +119,7 @@ describe("mergeCheckedRefs", () => {
         row("squashed", { redundant: true }),
         row("also-new", { inactive: true })
       ],
-      shown: new Set(["merged"]),
+      settled: new Set(["merged"]),
       checked: new Set()
     });
     expect(checked).toEqual(["squashed"]);

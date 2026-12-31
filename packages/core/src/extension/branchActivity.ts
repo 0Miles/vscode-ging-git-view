@@ -8,6 +8,8 @@
  * the hiding/dimming lives in `branchesView.ts`.
  */
 
+import { idleDays } from "@ging/shared/backend/utils/idleDays";
+
 import {
   type BranchClassification,
   type BranchExemptions,
@@ -57,7 +59,7 @@ export type RelativeAge = { value: number; unit: "day" | "week" | "month" | "yea
  * rendered through l10n by the view.
  */
 export function relativeAge(sec: number, nowSec: number): RelativeAge {
-  const days = Math.floor(Math.max(0, nowSec - sec) / SECONDS_PER_DAY);
+  const days = idleDays(sec, nowSec);
   if (days < 7) return { value: days, unit: "day" };
   if (days < 30) return { value: Math.floor(days / 7), unit: "week" };
   if (days < 365) return { value: Math.floor(days / 30), unit: "month" };
