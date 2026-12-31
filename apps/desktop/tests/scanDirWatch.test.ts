@@ -135,11 +135,47 @@ function setUp(more: Partial<ScanDirWatchDeps> = {}) {
   /** Wait until `times` scans in all have ended. */
   const scanned = async (times: number) => {
     await calledTimes(rescan, times);
-    await rescan.mock.results[times - 1].value;
+    // Git is asked in one, which `settled` does not know of.
+    await Promise.all(rescan.mock.results.map(({ value }) => value));
     await settled();
   };
   return { ...watches, watch, rescan, found, log, scanned };
 }
+
+/** The reads of the disk under way, by the app's code: those a test holds
+ *  (`deadDisk`) are not among them till they are let go. */
+let reading = 0;
+const counted = <T>(read: Promise<T>): Promise<T> => {
+  reading++;
+  return read.finally(() => reading--);
+};
+{
+  const { stat, readdir, opendir } = fs.promises;
+  Object.assign(fs.promises, {
+    stat: (...args: Parameters<typeof stat>) => counted(stat(...args)),
+    readdir: (...args: Parameters<typeof readdir>) => counted(readdir(...args)),
+    opendir: async (...args: Parameters<typeof opendir>) => {
+      const dir = await counted(opendir(...args));
+      const close = dir.close.bind(dir);
+      return Object.assign(dir, { close: () => counted(close()) });
+    }
+  });
+  // For the search, which has them by name.
+  syncBuiltinESMExports();
+}
+
+/** Wait until the reads of the disk under way have ended, and those that
+ *  follow from them, however long they take: till there have been none for a
+ *  few turns of the event loop. One that follows begins in the turn the one
+ *  before it ends in. */
+const settled = () =>
+  new Promise<void>((resolve) => {
+    const turn = (quiet: number) => {
+      if (quiet === 3) resolve();
+      else setImmediate(() => turn(reading === 0 ? quiet + 1 : 0));
+    };
+    turn(0);
+  });
 
 /** The looks at `folders`, on a disk that does not answer: how many wait for
  *  it now. `back` has it answer. */
@@ -202,9 +238,17 @@ function mount(share: string, folder: string): void {
   });
 }
 
-/** Real time enough for the looks at the disk under way to end. */
+/** Real time, whatever the faked clock says: for what nothing tells the end
+ *  of. The reads of the disk are not that (`settled`). */
 const { setTimeout: realSetTimeout } = globalThis;
-const settled = (ms = 50) => new Promise((resolve) => realSetTimeout(resolve, ms));
+const realTime = (ms: number) => new Promise((resolve) => realSetTimeout(resolve, ms));
+
+/** Real time for the platform's own watches (`onDisk`) to tell of what came or
+ *  went, or to show that they do not, and then for the looks at it to end. */
+async function platformTells(ms = 300): Promise<void> {
+  await realTime(ms);
+  await settled();
+}
 
 /** Wait, in real time, until `count` is `wanted`: `vi.waitFor` and
  *  `expect.poll` move the faked clock on as they wait. */
@@ -212,7 +256,8 @@ async function reaches(count: () => number, wanted: number): Promise<void> {
   const deadline = Date.now() + 5000;
   const wait = async (): Promise<void> => {
     if (count() === wanted || Date.now() > deadline) return;
-    await settled(10);
+    // Between two looks at the count.
+    await realTime(10);
     await wait();
   };
   await wait();
@@ -223,15 +268,20 @@ const calledTimes = (fn: { mock: { calls: unknown[] } }, times: number) =>
 
 const pass = (ms: number) => vi.advanceTimersByTime(ms);
 
-/** `pass`, with real time every few seconds for the looks at the disk begun
- *  by then to end: one that has not in 15 seconds is given up on. */
-async function passLooking(ms: number, until = () => false): Promise<void> {
+/** `pass`, waiting every few seconds until the looks at the disk begun by then
+ *  have `ended`: one that has not in 15 seconds is given up on. */
+async function passLooking(ms: number, until = () => false, ended = settled): Promise<void> {
   const step = Math.min(ms, 4000);
   if (step <= 0 || until()) return;
   pass(step);
-  await settled(100);
-  await passLooking(ms - step, until);
+  await ended();
+  await passLooking(ms - step, until, ended);
 }
+
+/** `passLooking`, with real time at each step for what the platform's own
+ *  watches (`onDisk`) are late to tell. */
+const passHearing = (ms: number, until?: () => boolean) =>
+  passLooking(ms, until, () => platformTells(100));
 
 /** What a disk makes of a name: the same of one in another case or with its
  *  accents composed another way; each its own; or a short one of Windows'. */
@@ -1092,7 +1142,8 @@ describe("createScanDirWatch", () => {
       rootOnly: true
     });
     watch.watch(dirs);
-    await settled(200);
+    await Promise.all(dirs.map((dir) => scans.scanOnce(dir)));
+    await settled();
 
     const { held } = deadDisk([...dirs, ...dirs.map((dir) => `${dir}/group/a`)]);
     pass(LOOK_EVERY_MS);
@@ -1161,11 +1212,11 @@ describe("createScanDirWatch", () => {
     });
     scans.add([root]);
     set.watch.watch([root]);
-    await settled(100);
+    await settled();
     /** A Home page has it scanned. */
     const page = async () => {
       await scans.rescan();
-      await settled(100);
+      await settled();
     };
     /** A repository comes to `folder`, which its watch tells, if one is open
      *  on what is there now. */
@@ -1255,7 +1306,7 @@ describe("createScanDirWatch", () => {
       expect(background).toHaveBeenCalledTimes(asked);
       pass(1);
       await calledTimes(background, asked + 1);
-      await settled(100);
+      await settled();
       expect(scans.repos()).toContain(clone);
     };
 
@@ -1273,7 +1324,7 @@ describe("createScanDirWatch", () => {
           pass(RESCAN_AFTER_MS);
         } else pass(POLL_EVERY_MS);
         await calledTimes(wired.background, asked + 1);
-        await settled(100);
+        await settled();
       };
       return { wired, base, root, group, own };
     };
@@ -1301,7 +1352,7 @@ describe("createScanDirWatch", () => {
         repoIn(root, "clone");
         pass(POLL_EVERY_MS);
         await calledTimes(background, asked + 1);
-        await settled(100);
+        await settled();
         expect(wired.scans.repos()).toEqual([`${root}/clone`]);
         expect(watched()).toEqual([root]);
         return;
@@ -1348,7 +1399,7 @@ describe("createScanDirWatch", () => {
       expect(watched()).toEqual(byOwn ? [] : folders);
 
       answer();
-      await settled(100);
+      await settled();
       expect(watched()).toEqual(folders);
       expect(vi.getTimerCount()).toBe(0);
       await finds(wired, group, false);
@@ -1370,7 +1421,7 @@ describe("createScanDirWatch", () => {
       const clone = await comes(group, "clone");
       pass(POLL_EVERY_MS);
       await calledTimes(background, asked + 1);
-      await settled(100);
+      await settled();
       expect(scans.repos()).toEqual([clone]);
     });
   });
@@ -1394,7 +1445,7 @@ describe("createScanDirWatch", () => {
         expect(vi.getTimerCount()).toBe(1);
         pass(RESCAN_AFTER_MS);
         await calledTimes(background, asked + 1);
-        await settled(100);
+        await settled();
         expect(scans.repos()).toEqual(repos);
         expect(vi.getTimerCount()).toBe(0);
       };
@@ -1409,7 +1460,7 @@ describe("createScanDirWatch", () => {
           wired.disk.read = Promise.resolve();
           ends();
           await scan;
-          await settled(100);
+          await settled();
         };
       };
       return { ...wired, root, folder, goes, rescansFor, held };
@@ -1814,7 +1865,7 @@ describe("createScanDirWatch", () => {
     await settled();
     pass(RESCAN_AFTER_MS);
     await calledTimes(background, 1);
-    await settled(100);
+    await settled();
     expect(scans.repos()).toEqual([app]);
   });
 
@@ -1852,7 +1903,7 @@ describe("createScanDirWatch", () => {
     await comes(group, "cloned");
     pass(RESCAN_AFTER_MS);
     await calledTimes(background, 1);
-    await settled(100);
+    await settled();
     expect(scans.repos().toSorted()).toEqual([`${group}/a`, `${group}/cloned`]);
   });
 
@@ -1928,17 +1979,16 @@ describe("createScanDirWatch", () => {
       await settled();
 
       mkdir(app, "src", "deeper");
-      await settled(300);
-      await passLooking(LOOK_EVERY_MS + RESCAN_AFTER_MS);
+      await platformTells();
+      await passHearing(LOOK_EVERY_MS + RESCAN_AFTER_MS);
       expect(rescan).toHaveBeenCalledTimes(1);
 
       /** Wait for the rescan `times` in all, and no longer than it may take
        *  where the folders below are looked at. */
       const rescanned = async (times: number) => {
-        // What is heard, in real time.
-        await settled(300);
+        await platformTells();
         const there = () => rescan.mock.calls.length >= times;
-        await passLooking(LOOK_EVERY_MS + RESCAN_AFTER_MS + 5000, there);
+        await passHearing(LOOK_EVERY_MS + RESCAN_AFTER_MS + 5000, there);
         expect(rescan).toHaveBeenCalledTimes(times);
       };
       repoIn(root, "cloned");
@@ -1955,17 +2005,17 @@ describe("createScanDirWatch", () => {
     const [one, other] = [mkdir(base, "one"), mkdir(base, "other")];
     fs.symlinkSync(one, root, "junction");
     const { scans, background, page } = await asWired(root, onDisk);
-    await settled(300);
+    await platformTells();
 
     fs.unlinkSync(root);
     fs.symlinkSync(other, root, "junction");
     await page();
-    await settled(300);
+    await platformTells();
     repoIn(other, "cloned");
-    await settled(300);
+    await platformTells();
     pass(RESCAN_AFTER_MS);
     await calledTimes(background, 1);
-    await settled(100);
+    await settled();
     expect(scans.repos()).toEqual([`${root}/cloned`]);
   });
 
@@ -1973,18 +2023,20 @@ describe("createScanDirWatch", () => {
     const [disk, root] = [mkdir(scanDir(), "disk"), scanDir()];
     fs.symlinkSync(disk, `${root}/ext`, "junction");
     const { scans, page } = await asWired(root, onDisk);
-    await settled(300);
+    await platformTells();
 
     fs.renameSync(disk, `${disk}-away`);
     await page();
+    await platformTells(100);
     fs.renameSync(`${disk}-away`, disk);
     await page();
+    await platformTells(100);
     // Past the rescan its own watch may have asked for as it went.
-    await passLooking(RESCAN_AFTER_MS + 5000);
+    await passHearing(RESCAN_AFTER_MS + 5000);
     repoIn(disk, "new");
-    await settled(300);
+    await platformTells();
     const listed = () => scans.repos().includes(`${root}/ext/new`);
-    await passLooking(LOOK_EVERY_MS + RESCAN_AFTER_MS + 5000, listed);
+    await passHearing(LOOK_EVERY_MS + RESCAN_AFTER_MS + 5000, listed);
     expect(scans.repos()).toEqual([`${root}/ext/new`]);
   });
 
