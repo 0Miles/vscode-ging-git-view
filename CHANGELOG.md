@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.0](https://github.com/0Miles/vscode-ging-git-view/compare/v0.13.0...v0.14.0) (2026-12-31)
+
+
+### Features
+
+* **desktop:** add a command palette on Ctrl/Cmd+P ([#821](https://github.com/0Miles/vscode-ging-git-view/issues/821)) ([5bdb84c](https://github.com/0Miles/vscode-ging-git-view/commit/5bdb84ca3102bc0ec8d1e26d18a69dcfb7e1cdb7))
+* merge worktree prune into Clean Up and unify it with branch cleanup ([#825](https://github.com/0Miles/vscode-ging-git-view/issues/825)) ([ce16120](https://github.com/0Miles/vscode-ging-git-view/commit/ce16120b138d0c5eff6a5d68f0af167d829af662))
+
 ## [0.13.0](https://github.com/0Miles/vscode-ging-git-view/compare/v0.12.0...v0.13.0) (2026-12-31)
 
 
