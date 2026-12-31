@@ -82,7 +82,6 @@ const STRINGS = Object.fromEntries(
     "lockWorktree",
     "unlockWorktree",
     "mainWorktreeNotLocked",
-    "pruneWorktrees",
     "cleanUpWorktrees",
     "switchToHoldingWorktree"
   ].map((key) => [key, `<${key}>`])
@@ -109,6 +108,7 @@ const WORKTREES: SideViewWorktree[] = [
     switchable: true,
     elsewhere: false,
     removeRefused: "<main refused>",
+    cleanupCandidate: false,
     tooltip: "main tooltip"
   },
   {
@@ -123,6 +123,7 @@ const WORKTREES: SideViewWorktree[] = [
     switchable: true,
     elsewhere: false,
     removeRefused: "<locked refused>",
+    cleanupCandidate: false,
     tooltip: "feature tooltip"
   },
   {
@@ -137,6 +138,7 @@ const WORKTREES: SideViewWorktree[] = [
     switchable: false,
     elsewhere: false,
     removeRefused: null,
+    cleanupCandidate: true,
     tooltip: "gone tooltip"
   }
 ];
@@ -911,7 +913,8 @@ describe("the desktop side views", () => {
       "<copyWorktreePath>",
       "<lockWorktree>",
       "<unlockWorktree>",
-      "<removeWorktree>…"
+      "<removeWorktree>…",
+      "<cleanUpWorktrees>"
     ]);
     const reveal = document.querySelectorAll<HTMLElement>("#contextMenu .contextMenuItem")[1];
     expect(reveal.getAttribute("aria-disabled")).toBe("true");
@@ -946,9 +949,9 @@ describe("the desktop side views", () => {
     ]);
   });
 
-  it("offers Remove… last, greyed out saying why where the host refuses it (#510)", () => {
+  it("offers Remove…, greyed out saying why where the host refuses it (#510)", () => {
     /** The menu's Remove… item. */
-    const removeItem = () => Array.from(menuItems()).at(-1)!;
+    const removeItem = () => menuItem("<removeWorktree>…");
     rightClick(worktreeRow(DEFAULT_REPO));
     expect(removeItem().textContent).toBe("<removeWorktree>…");
     expect(removeItem().getAttribute("aria-disabled")).toBe("true");
@@ -983,7 +986,7 @@ describe("the desktop side views", () => {
     expect(worktreesSection().hidden).toBe(true);
   });
 
-  // --- Lock, Unlock and Prune (#511) ----------------------------------------
+  // --- Lock and Unlock (#511) --------------------------------------------------
 
   it("greys Lock and Unlock out on the main worktree, saying why, and asks nothing", () => {
     rightClick(worktreeRow(DEFAULT_REPO));
@@ -1014,45 +1017,48 @@ describe("the desktop side views", () => {
     ]);
   });
 
-  it("offers Prune Worktrees on the Worktrees heading while a row is prunable, and asks the host for it", () => {
-    const prune = () =>
-      worktreesSection().querySelector<HTMLButtonElement>(
-        '.sideViewActions [data-action="pruneWorktrees"]'
-      )!;
-    expect(prune().title).toBe("<pruneWorktrees>");
-    expect(prune().disabled).toBe(false);
-    clickElem(prune());
-    expect(sideViewPosts()).toEqual([{ command: "sideViewPruneWorktrees" }]);
+  /** The Worktrees heading's "…" menu's Clean Up Worktrees…, opened anew. */
+  const cleanUpInMenu = () => {
+    clickElem(worktreesSection().querySelector('.sideViewActions [data-action="more"]')!);
+    return menuItem("<cleanUpWorktrees>");
+  };
 
-    // None prunable: greyed out, and asks nothing.
-    hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees: WORKTREES.slice(0, 2) }));
-    expect(prune().disabled).toBe(true);
-    clickElem(prune());
-    expect(sideViewPosts()).toEqual([{ command: "sideViewPruneWorktrees" }]);
-
-    // One prunable again: offered again.
-    hear(state());
-    expect(prune().disabled).toBe(false);
-  });
-
-  it("offers Clean Up Worktrees beside Prune while there is a linked worktree, and asks the host for it (#759)", () => {
-    const cleanUp = () =>
-      worktreesSection().querySelector<HTMLButtonElement>(
-        '.sideViewActions [data-action="cleanUpWorktrees"]'
-      )!;
-    expect(cleanUp().title).toBe("<cleanUpWorktrees>");
-    expect(cleanUp().disabled).toBe(false);
-    clickElem(cleanUp());
+  it("offers Clean Up Worktrees in the … menu while there is a linked worktree, and asks the host for it (#759)", () => {
+    expect(cleanUpInMenu().getAttribute("aria-disabled")).toBeNull();
+    clickItem("<cleanUpWorktrees>");
     expect(sideViewPosts()).toEqual([{ command: "sideViewCleanUpWorktrees" }]);
 
     // The main one alone: greyed out, and asks nothing.
     hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees: WORKTREES.slice(0, 1) }));
-    expect(cleanUp().disabled).toBe(true);
-    clickElem(cleanUp());
+    expect(cleanUpInMenu().getAttribute("aria-disabled")).toBe("true");
+    clickElem(menuItem("<cleanUpWorktrees>"));
     expect(sideViewPosts()).toHaveLength(1);
 
     hear(state());
-    expect(cleanUp().disabled).toBe(false);
+    expect(cleanUpInMenu().getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("dims the worktrees the cleanup would suggest, but for the Tab's own, and offers it on each", () => {
+    const worktrees = structuredClone(WORKTREES);
+    worktrees[1].cleanupCandidate = true;
+    const dimmed = () => worktrees.map((w) => worktreeRow(w.path).classList.contains("dimmed"));
+    hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees }));
+    expect(dimmed()).toEqual([false, true, true]);
+    // Dimmed, it can be switched to all the same.
+    expect(worktreeRow("/wt/feature").getAttribute("aria-disabled")).toBeNull();
+
+    rightClick(worktreeRow(DEFAULT_REPO));
+    expect(menuItem("<cleanUpWorktrees>")).toBeUndefined();
+    rightClick(worktreeRow("/wt/feature"));
+    clickItem("<cleanUpWorktrees>");
+    expect(sideViewPosts()).toEqual([{ command: "sideViewCleanUpWorktrees" }]);
+
+    worktrees[0].current = false;
+    worktrees[1].current = true;
+    hear(state([], true, Number.MAX_SAFE_INTEGER, { worktrees }));
+    expect(dimmed()).toEqual([false, false, true]);
+    rightClick(worktreeRow("/wt/feature"));
+    expect(menuItem("<cleanUpWorktrees>")).toBeDefined();
   });
 
   // --- Adding a worktree (#509) --------------------------------------------
@@ -1061,12 +1067,7 @@ describe("the desktop side views", () => {
     const actions = Array.from(
       worktreesSection().querySelectorAll<HTMLElement>(".sideViewActions button")
     );
-    expect(actions.map((b) => b.dataset.action)).toEqual([
-      "addWorktree",
-      "pruneWorktrees",
-      "cleanUpWorktrees",
-      "refresh"
-    ]);
+    expect(actions.map((b) => b.dataset.action)).toEqual(["addWorktree", "refresh", "more"]);
     expect(actions[0].title).toBe("<addWorktree>");
     expect(actions[0].getAttribute("aria-label")).toBe("<addWorktree>");
 

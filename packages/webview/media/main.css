@@ -1578,6 +1578,10 @@ body.vscode-high-contrast-light #repoSettingsDrawer select {
   line-height: 18px;
   padding: 3px 14px;
 }
+#dialog .roundedBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 #dialog .errorReason {
   display: inline-block;
   font-style: italic;
@@ -1718,8 +1722,24 @@ body.vscode-high-contrast-light #repoSettingsDrawer select {
   width: min(680px, 90vw);
   max-width: none;
 }
+#dialog .dialogTitle {
+  margin: 0 0 8px;
+  font-size: 1.15em;
+  font-weight: 600;
+}
 #dialog .cleanupSummary {
   display: block;
+}
+/* The deep check's line: how far it is, and its Stop. */
+#dialog #cleanupScan {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+#dialog #cleanupScan[hidden] {
+  display: none;
 }
 /* The caveats about what the list can't tell you. Deliberately plain and
    above the list: they qualify every row below them. */
@@ -1729,9 +1749,11 @@ body.vscode-high-contrast-light #repoSettingsDrawer select {
   line-height: 1.45;
   color: var(--vscode-descriptionForeground);
 }
+/* The one part that gives way in a low window: what is around it stays in
+   view, the buttons above all. */
 #dialog .cleanupList {
   margin-top: 12px;
-  max-height: 50vh;
+  max-height: max(64px, min(50vh, calc(100vh - 380px)));
   overflow-y: auto;
 }
 #dialog .cleanupList table {
@@ -1743,8 +1765,8 @@ body.vscode-high-contrast-light #repoSettingsDrawer select {
   white-space: nowrap;
   vertical-align: middle;
 }
-/* The name column absorbs the leftover width so the facts and age columns stay
-   hard against the right edge. */
+/* The name column absorbs the leftover width so the facts stay hard against the
+   right edge. */
 #dialog .cleanupRow td:nth-child(1) {
   width: 100%;
   max-width: 0;
@@ -1787,6 +1809,15 @@ body.vscode-high-contrast-light #repoSettingsDrawer select {
   flex: none;
   margin: 0;
 }
+/* The group's select-all, then one per reason its rows are listed for. */
+#dialog .cleanupGroupTicks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+}
+#dialog .cleanupFactToggle + span {
+  font-weight: normal;
+}
 /* One chip per fact that put the row on the list. Never merged into a single
    label: the three differ in how much they promise (GLOSSARY.md). */
 #dialog .cleanupFact {
@@ -1795,17 +1826,11 @@ body.vscode-high-contrast-light #repoSettingsDrawer select {
   padding: 0 6px;
   border-radius: 9px;
   font-size: 0.85em;
-  color: var(--vscode-descriptionForeground);
-  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  background-color: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
 }
-#dialog .cleanupAge {
-  padding-left: 10px;
-  text-align: right;
-  color: var(--vscode-descriptionForeground);
-  font-size: 0.9em;
-}
-/* The two things that change the answer rather than act on it, kept apart from
-   the dialog's own buttons so they don't read as ways to confirm. */
+/* What changes the answer rather than acts on it, kept apart from the dialog's
+   own buttons so it doesn't read as a way to confirm. */
 #dialog .cleanupTools {
   display: flex;
   flex-wrap: wrap;
@@ -1927,6 +1952,91 @@ body.vscode-high-contrast-light #repoSettingsDrawer select {
   margin: 0 16px;
   line-height: 24px;
 }
+/* A batch deletion's progress: its bar, then what came of each ref. */
+#dialog.active:has(.batchProgressList) {
+  text-align: left;
+  width: min(680px, 90vw);
+  max-width: none;
+}
+#dialog.active:has(.batchProgressList) #actionRunning {
+  margin: 0;
+}
+#dialog.active:has(.batchProgressList) .dialogButtons {
+  justify-content: flex-end;
+}
+#dialog .progressBar {
+  margin-top: 8px;
+}
+#dialog .batchProgressList {
+  margin: 12px 0 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+  list-style: none;
+}
+#dialog .batchProgressList li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 4px;
+}
+#dialog .batchProgressList li > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#dialog .batchProgressState {
+  flex: none;
+}
+#dialog [data-state="failed"] .batchProgressState {
+  color: var(--vscode-errorForeground);
+}
+
+/* `progressBar.ts`: what is over solid, what is at work in moving stripes, the
+   rest the empty track. */
+.progressBar {
+  position: relative;
+  display: flex;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.progressBar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-color: currentColor;
+  opacity: 0.2;
+}
+.progressBarDone,
+.progressBarRunning {
+  position: relative;
+  flex: none;
+}
+.progressBarDone {
+  background-color: currentColor;
+}
+/* One stripe and one gap are 12px along the bar, how far they move in a turn. */
+.progressBarRunning {
+  background-image: linear-gradient(
+    -45deg,
+    currentColor 25%,
+    transparent 25% 50%,
+    currentColor 50% 75%,
+    transparent 75%
+  );
+  background-size: 12px 12px;
+  animation: progressBarStripes 0.8s linear infinite;
+}
+@keyframes progressBarStripes {
+  to {
+    background-position-x: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progressBarRunning {
+    animation: none;
+  }
+}
 
 /* Blink animation for highlighting the current HEAD commit row */
 .commit.blinking {
@@ -2038,7 +2148,7 @@ body.vscode-high-contrast-light #repoSettingsDrawer select {
   background-color: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
 }
-#dialog:not(.noInput):not(.inputInvalid) #dialogAction:hover,
+#dialog:not(.noInput):not(.inputInvalid) #dialogAction:not(:disabled):hover,
 #conflictContinue:not(.disabled):hover {
   background-color: var(--vscode-button-hoverBackground);
 }

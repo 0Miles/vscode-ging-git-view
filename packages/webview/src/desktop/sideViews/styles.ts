@@ -14,6 +14,8 @@
  * The column's first view is Changes, the working tree panel's (#403), as
  * VS Code's Changes view heads its Source Control side bar. */
 
+import { MODAL_BACKDROP } from "@ging/webview/desktop/modalBackdrop";
+
 import { SIDE_VIEW_WIDTH } from "./protocol";
 
 /** A row of a tree, in CSS pixels: what the Branches tree's window of drawn
@@ -22,6 +24,10 @@ export const SIDE_VIEW_ROW_HEIGHT = 22;
 
 export const SIDE_VIEW_STYLES = `
 :root { --ging-side-view-width: ${SIDE_VIEW_WIDTH}px; }
+/* A dialog of the graph's keeps this column out of reach too, so what it lies
+   over is shaded, as under the page's other dialogs: its backing spans the
+   window, above the column. */
+#dialogBacking.active { background-color: ${MODAL_BACKDROP}; }
 body.gingSideViews { padding-left: var(--ging-side-view-width); }
 body.gingSideViews #commitDetails.docked { left: var(--ging-side-view-width); }
 body.gingSideViews #scrollShadow.active { left: var(--ging-side-view-width); right: 0; width: auto; }
@@ -81,8 +87,7 @@ body.sideViewReordering, body.sideViewReordering * { cursor: grabbing !important
   border: 0; border-radius: 4px; background: transparent; color: var(--vscode-icon-foreground); cursor: pointer;
 }
 .sideViewActions button:hover { background-color: var(--vscode-toolbar-hoverBackground); }
-/* Prune Worktrees… while no worktree is prunable (#511), Clean Up Worktrees…
-   while there is none but the main one (#759). */
+/* Clean Up Worktrees… while there is none but the main one (#759). */
 .sideViewActions button:disabled { color: var(--vscode-disabledForeground); cursor: default; }
 .sideViewActions button:disabled:hover { background-color: transparent; }
 .sideViewActions svg { fill: currentColor; }

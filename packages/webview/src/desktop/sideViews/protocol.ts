@@ -164,7 +164,10 @@ export type SideViewWorktree = {
    *  one, one whose Tab waits for an answer — or null when it is offered.
    *  One offered is still checked by the host. */
   removeRefused: string | null;
-  /** Its folder, what it is, and why it is locked or prunable. */
+  /** The cleanup dialog would suggest removing it, before any deep check. */
+  cleanupCandidate: boolean;
+  /** Its folder, what it is, why it is locked or prunable, and why it is a
+   *  cleanup candidate. */
   tooltip: string;
 };
 
@@ -240,8 +243,6 @@ export type SideViewStrings = {
   lockWorktree: string;
   unlockWorktree: string;
   mainWorktreeNotLocked: string;
-  /** The Worktrees view's Prune Worktrees… (#511). */
-  pruneWorktrees: string;
   /** The Worktrees view's Clean Up Worktrees… (#759). */
   cleanUpWorktrees: string;
   /** The graph's dialog of a checkout, move or delete git refused while
@@ -313,8 +314,8 @@ export type SideViewRemoteAction = "fetch" | "editUrl" | "rename" | "remove" | "
 /** What the Worktrees view asks of one worktree it lists (#506): switch the
  *  Tab to it, open it in a Tab of its own (#516), show its folder in the
  *  system's file manager, copy its path, remove it (#510), lock or unlock
- *  it (#511). Adding one is `sideViewAddWorktree` (#509), and pruning them
- *  `sideViewPruneWorktrees` (#511), which name no worktree. */
+ *  it (#511). Adding one is `sideViewAddWorktree` (#509), which names no
+ *  worktree. */
 export type SideViewWorktreeAction =
   | "switch"
   | "openInNewTab"
@@ -368,9 +369,6 @@ export type SideViewRequest =
    *  its start point — `commit` unless changed — and where, and takes
    *  `commit` only as a full hash. */
   | { command: "sideViewAddWorktreeAtCommit"; commit: string }
-  /** Prune the worktrees git lists as prunable (#511): the host asks first,
-   *  and does nothing while it listed none last. */
-  | { command: "sideViewPruneWorktrees" }
   /** Switch the Tab to the worktree at `path`, which the host reported has a
    *  branch checked out when git refused a checkout, move or delete of it
    *  (#512): the graph's dialog of that refusal offered it. The host takes
@@ -559,7 +557,6 @@ export function isSideViewRequest(data: unknown): data is SideViewRequest {
     case "sideViewManagePullRequestProviders":
     case "sideViewSearch":
     case "sideViewViewReflog":
-    case "sideViewPruneWorktrees":
       return true;
     case "sideViewResize":
       return (

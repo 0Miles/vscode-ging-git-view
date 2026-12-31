@@ -721,7 +721,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
    * The empty case is answered here, natively, and that is the whole reason the
    * payload is built host-side (ADR-0017): summoning the graph panel to the
    * foreground just to say "nothing to clean up" would be a worse answer than a
-   * one-line notification.
+   * one-line notification. Empty means nothing left to deep-check either: the
+   * dialog does that by itself, and may yet find some.
    */
   const openBranchCleanup = async (): Promise<void> => {
     const repo = branchesView.getActiveRepo();
@@ -736,7 +737,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       );
       return;
     }
-    if (payload.candidates.length === 0) {
+    if (payload.candidates.length === 0 && payload.scannable === 0) {
       void vscode.window.showInformationMessage(l10n.t("branchView.cleanup.none"));
       return;
     }

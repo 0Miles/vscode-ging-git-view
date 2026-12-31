@@ -10,10 +10,8 @@
  * graph's commit menu), the branch is a new one, its start point that commit
  * unless changed.
  *
- * Locking, unlocking and pruning worktrees (#511) go the same way: Lock asks
- * for a one-line reason, Unlock asks nothing, and Prune — which `git worktree
- * prune` cannot narrow to some of them — lists every worktree it will clear
- * and what clearing means, only to tell. The main worktree is neither locked
+ * Locking and unlocking worktrees (#511) go the same way: Lock asks for a
+ * one-line reason, Unlock asks nothing. The main worktree is neither locked
  * nor unlocked. Each is judged by the worktrees listed afterwards (ADR-0030);
  * when they cannot be listed, by what git itself answered, and when that read
  * is stopped by its abort signal (#450), it is logged and nothing is said.
@@ -40,8 +38,8 @@ export type WorktreeCommandsDeps = Pick<CommandKitDeps, "l10n" | "gitClientFor" 
   MutationDeps & {
     prompts: Pick<Prompts, "pick" | "input" | "showError" | "choose">;
     /** The git clients an add runs on (`add`, `addAtCommit`) when not
-     *  `gitClientFor`'s: ones stopped once whoever asked is gone (#615). Lock,
-     *  unlock and prune run on `gitClientFor`'s all the same, so what the
+     *  `gitClientFor`'s: ones stopped once whoever asked is gone (#615). Lock
+     *  and unlock run on `gitClientFor`'s all the same, so what the
      *  user confirmed is done to the end. */
     addGitClientFor?: CommandKitDeps["gitClientFor"];
   };
@@ -474,7 +472,7 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
   };
 
   /** Run `git <args>` on `repo` — on a client `clientFor` makes, the one
-   *  lock, unlock and prune run on unless told — inside the host's
+   *  lock and unlock run on unless told — inside the host's
    *  `runRepoMutation`; what
    *  git threw, or null — or what the hook threw, refusing to start it once
    *  whoever asked is gone (#450). Whether it went through is the caller's
@@ -573,52 +571,6 @@ export function createWorktreeCommands(deps: WorktreeCommandsDeps) {
         if (after === "aborted") return false;
         if (after === "unread" ? failure === null : !lockedIn(after, folder)) return true;
         sayFailed("worktree.unlock.failed", failure);
-        return false;
-      }),
-
-    /**
-     * Prune the worktrees of `repo` that git lists as prunable: their folder
-     * is not there. `git worktree prune` takes all of them or none, so the
-     * question lists every one only to tell, with what pruning means; a
-     * locked one is never prunable, and stays. Resolves to whether none of
-     * them is listed any more; one that still is was said. With none
-     * prunable, nothing is asked.
-     */
-    prune: (repo: string): Promise<boolean> =>
-      alone(false, async () => {
-        const git = clientOrSay(repo, "worktree.prune.failed");
-        if (git === null) return false;
-        const listed = await listOrSay(git, "worktree.prune.failed");
-        if (listed === null) return false;
-        const prunable = listed
-          .filter((entry) => entry.prunable && !entry.locked)
-          .map((entry) => entry.path);
-        if (prunable.length === 0) return false;
-        const answer = await prompts.choose(l10n.t("worktree.prune.confirm"), {
-          detail: [
-            ...prunable,
-            "",
-            l10n.t("worktree.prune.folderNotThere"),
-            l10n.t("worktree.prune.notComingBack"),
-            l10n.t("worktree.prune.lockedStay")
-          ].join("\n"),
-          actions: [{ label: l10n.t("worktree.prune.confirmYes"), value: true }]
-        });
-        if (answer !== true) return false;
-        const failure = await mutate(repo, ["worktree", "prune"]);
-        const after = await relist(git, "worktree.prune.failed");
-        if (after === "aborted") return false;
-        if (after === "unread") {
-          if (failure === null) return true;
-          sayFailed("worktree.prune.failed", failure);
-          return false;
-        }
-        // One whose folder came back meanwhile is not prunable, and stays.
-        const left = after
-          .filter((entry) => entry.prunable && prunable.includes(entry.path))
-          .map((entry) => entry.path);
-        if (left.length === 0) return true;
-        sayFailed("worktree.prune.failed", failure, l10n.t("worktree.prune.left", left.join(", ")));
         return false;
       }),
 

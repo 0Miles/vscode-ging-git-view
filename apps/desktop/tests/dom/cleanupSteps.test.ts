@@ -71,6 +71,7 @@ beforeAll(() => {
         endDelete = ended;
       },
       rememberInputs: () => {},
+      dateTitle: String,
       rememberedInputs: (_key, inputs) => inputs
     },
     () => {}

@@ -71,8 +71,11 @@ async function closeWithoutErrors() {
   expect(logged).not.toMatch(/ERROR:|"reportError"/);
 }
 
-const cleanUp = (page: Page) =>
-  page.locator('#worktreesView .sideViewActions [data-action="cleanUpWorktrees"]');
+/** The Worktrees view's "…" menu's Clean Up Worktrees…, the menu opened. */
+async function cleanUp(page: Page) {
+  await page.locator('#worktreesView .sideViewActions [data-action="more"]').click();
+  return page.locator("#contextMenu .contextMenuItem", { hasText: "Clean Up Worktrees…" });
+}
 const dialog = (page: Page) => page.locator("#worktreeCleanup");
 const tick = (page: Page, folder: string) => dialog(page).locator(`input[data-path="${folder}"]`);
 const row = (page: Page, folder: string) =>
@@ -120,7 +123,7 @@ test("Clean Up ticks the merged worktrees, finds the squash merged one by itself
   git("config", "core.excludesFile", path.join(repo.path, ".git", "info-exclude"));
 
   const page = await launch();
-  await cleanUp(page).click();
+  await (await cleanUp(page)).click();
   await expect(dialog(page)).toBeVisible();
   // The deep check runs unasked, and adds the row it finds, ticked.
   await expect(tick(page, squashed)).toBeChecked();
@@ -214,7 +217,7 @@ test("removing the current worktree and one open in its own Tab takes the Tab ba
   await expect.poll(() => isCurrent(current)).toBe(true);
 
   const switched = await focusedTabPage(app!, 2);
-  await cleanUp(switched).click();
+  await (await cleanUp(switched)).click();
   await expect(tick(switched, current)).toBeChecked();
   await expect(tick(switched, elsewhere)).toBeChecked();
   await expect(dialog(switched)).toContainText("Current worktree");
@@ -249,7 +252,7 @@ test("a worktree paused in a rebase is not ticked, says what goes with it, and i
     "main"
   );
   const page = await launch();
-  await cleanUp(page).click();
+  await (await cleanUp(page)).click();
   await expect(tick(page, merged)).toBeChecked();
   await expect(tick(page, rebasing)).not.toBeChecked();
   await expect(dialog(page)).toContainText("Rebase in progress");
@@ -276,7 +279,7 @@ test("a worktree with a submodule initialised is not ticked, says the submodule 
   git("-C", modules, ...withFiles, "update", "--init");
 
   const page = await launch();
-  await cleanUp(page).click();
+  await (await cleanUp(page)).click();
   await expect(tick(page, plain)).toBeChecked();
   await expect(tick(page, modules)).not.toBeChecked();
   await expect(dialog(page)).toContainText(
@@ -294,13 +297,14 @@ test("a worktree with a submodule initialised is not ticked, says the submodule 
 
 test("Clean Up is off with no linked worktree, and says so natively when none can go", async () => {
   const page = await launch();
-  await expect(cleanUp(page)).toBeDisabled();
+  await expect(await cleanUp(page)).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("Escape");
 
   const locked = addWorktree("locked", "main");
   git("worktree", "lock", locked);
-  await expect(cleanUp(page)).toBeEnabled();
+  await expect(row(page, locked)).toBeVisible();
   await answerMessageBoxes(app!);
-  await cleanUp(page).click();
+  await (await cleanUp(page)).click();
   await expect
     .poll(async () => JSON.stringify(await messageBoxes(app!)))
     .toContain("There are no worktrees to clean up.");

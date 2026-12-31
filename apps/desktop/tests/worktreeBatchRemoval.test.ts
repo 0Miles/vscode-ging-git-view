@@ -246,6 +246,7 @@ const rowOf = (
   force: false,
   loseAutostash: false,
   loseSubmodules: false,
+  prunable: false,
   shown: {
     branch: out(worktree, "branch", "--show-current") || null,
     head: out(worktree, "rev-parse", "HEAD")
@@ -988,7 +989,7 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     const { main, a, b, c, window } = made;
     for (const worktree of [a, b]) git(["checkout", "-q", "--detach"], worktree);
     const listedHead = out(a, "rev-parse", "HEAD");
-    // Something for the deep check to judge, and not list.
+    // Something for the deep check to judge, and not suggest.
     fs.writeFileSync(path.join(c, "new.txt"), "new");
     git(["add", "new.txt"], c);
     commitIn(c);
@@ -1006,14 +1007,16 @@ describe("cleaning up worktrees through the dialog (#759)", () => {
     expect(commit).not.toBe("");
     expect(
       choosing.phase === "choosing" &&
-        choosing.rows.map(({ path: at, candidate }) => [
+        choosing.rows.map(({ path: at, candidate, suggested }) => [
           at,
           candidate.head,
+          suggested,
           isWorktreePreChecked(candidate)
         ])
     ).toEqual([
-      [a, listedHead, true],
-      [b, listedHead, true]
+      [a, listedHead, true, true],
+      [b, listedHead, true, true],
+      [c, out(c, "rev-parse", "HEAD"), false, false]
     ]);
     await dialog.receive({
       command: "sideViewWorktreeCleanupRun",

@@ -705,12 +705,12 @@ export function createGraphInstance(
     refreshGraph: () => void bridge.post({ command: "refresh" })
   });
   const reflog = createReflogCommand({ ...kitDeps, clipboard: shared.clipboard });
-  // Adding, locking, unlocking and pruning worktrees (#509, #511), asked in
+  // Adding, locking and unlocking worktrees (#509, #511), asked in
   // this page as the remote commands are. An add's gits are stopped once it
   // is disposed of, and none starts after (#615): a `git worktree add` left
   // running would answer a page that is gone — its error said in a window
   // that has moved on. What a kill leaves behind is ADR-0028's #615 note. A
-  // lock, unlock or prune the user confirmed runs to its end, as before.
+  // lock or unlock the user confirmed runs to its end, as before.
   const worktreeCommands = createWorktreeCommands({
     ...kitDeps,
     addGitClientFor: createRepoGitClients({
@@ -790,7 +790,7 @@ export function createGraphInstance(
             addAtCommit: (commit) => worktreeCommands.addAtCommit(repo, commit),
             lock: (folder) => worktreeCommands.lock(repo, folder),
             unlock: (folder) => worktreeCommands.unlock(repo, folder),
-            prune: () => worktreeCommands.prune(repo),
+            suggested: (listed) => shared.worktreeCleanup.suggested(repo, listed),
             cleanup: tabWorktrees.cleanup
           },
     // A standalone worktree Tab adds one from its branch menus all the same,

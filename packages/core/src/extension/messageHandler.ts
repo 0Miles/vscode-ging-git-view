@@ -268,7 +268,11 @@ export function registerMessageHandlers(
   );
   registerAction("deleteRemoteBranch", (msg) => deleteRemoteBranch(gitClient.getInstance(), msg));
 
-  registerBatchAction("deleteBranches", (msg) => deleteBranches(gitClient.getInstance(), msg));
+  registerBatchAction("deleteBranches", (msg) =>
+    deleteBranches(gitClient.getInstance(), msg, (ref, state) =>
+      bridge.post({ command: "deleteBranchesProgress", ref, state })
+    )
+  );
   registerBatchAction("pushBranches", (msg) => pushBranches(gitClient.getInstance(), msg));
   registerBatchAction("fastForwardBranches", (msg) =>
     fastForwardBranches(gitClient.getInstance(), msg)
@@ -753,12 +757,24 @@ export function registerMessageHandlers(
     "branchCleanupScan",
     async (msg) => {
       const startedAt = cleanupScanGeneration;
-      const { payload, cancelled } = await branchCleanup.scan(msg.repo, {
-        isCancelled: () => cleanupScanGeneration !== startedAt,
-        onProgress: (done, total) =>
-          bridge.post({ command: "branchCleanupScanProgress", token: msg.token, done, total })
-      });
-      bridge.post({ command: "branchCleanupScan", token: msg.token, payload, cancelled });
+      try {
+        const { payload, cancelled } = await branchCleanup.scan(msg.repo, {
+          isCancelled: () => cleanupScanGeneration !== startedAt,
+          onProgress: (done, total) =>
+            bridge.post({ command: "branchCleanupScanProgress", token: msg.token, done, total })
+        });
+        bridge.post({ command: "branchCleanupScan", token: msg.token, payload, cancelled });
+      } catch (error: unknown) {
+        // The dialog starts this by itself: it says so, rather than go on
+        // showing a check that is no longer running.
+        bridge.post({
+          command: "branchCleanupScan",
+          token: msg.token,
+          payload: null,
+          cancelled: false
+        });
+        throw error;
+      }
     },
     { mutatesRepo: false }
   );

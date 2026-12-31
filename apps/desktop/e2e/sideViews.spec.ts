@@ -451,7 +451,7 @@ test("Checkout in New Worktree… adds a worktree on the branch beside the repos
   expect(logged).not.toMatch(/ERROR:|"reportError"/);
 });
 
-test("the Worktrees view locks a worktree with its reason, prunes the one whose folder is gone while a locked one stays, and unlocks (#511)", async () => {
+test("the Worktrees view locks a worktree with its reason, cleans up the one whose folder is gone while a locked one stays, and unlocks (#511)", async () => {
   const at = (name: string) => `${realpathSync.native(repo.path)}-${name}`.replace(/\\/g, "/");
   const main = realpathSync.native(repo.path).replace(/\\/g, "/");
   const kept = at("kept");
@@ -467,7 +467,7 @@ test("the Worktrees view locks a worktree with its reason, prunes the one whose 
     page.locator(`#worktreesView .sideViewRow[data-path="${folder}"]`);
   const menuItem = (label: string) =>
     page.locator("#contextMenu .contextMenuItem", { hasText: new RegExp(`^${label}$`) });
-  const prune = page.locator('#worktreesView .sideViewActions [data-action="pruneWorktrees"]');
+  const dialog = page.locator("#worktreeCleanup");
   await expect(row(gone)).toBeVisible();
 
   // The main worktree is neither locked nor unlocked.
@@ -485,24 +485,23 @@ test("the Worktrees view locks a worktree with its reason, prunes the one whose 
   await expect(row(kept).locator(".sideViewWorktreeBadge")).toHaveText(["Locked: on a USB disk"]);
   expect(git("worktree", "list", "--porcelain")).toContain("locked on a USB disk");
 
-  // Its folder gone too, it is not pruned: only the unlocked one is.
+  // Its folder gone too, it is not listed: only the unlocked one is, ticked.
   rmSync(away, { recursive: true, force: true });
   git("worktree", "lock", away);
   await page.locator('#worktreesView .sideViewActions [data-action="refresh"]').click();
   await expect(row(away).locator(".sideViewWorktreeBadge")).toHaveText(["Locked"]);
-  await expect(prune).toBeEnabled();
-  await prune.click();
-  const overlay = page.locator("#hostPrompt");
-  await expect(overlay.locator(".hostPromptDetail")).toContainText(gone);
-  await expect(overlay.locator(".hostPromptDetail")).not.toContainText(away);
-  await expect(overlay.locator(".hostPromptDetail")).toContainText(
-    "Locked worktrees are not pruned."
+  await page.locator('#worktreesView .sideViewActions [data-action="more"]').click();
+  await menuItem("Clean Up Worktrees…").click();
+  await expect(dialog.locator(`input[data-path="${gone}"]`)).toBeChecked();
+  await expect(dialog.locator("input[data-path]")).toHaveCount(1);
+  await dialog.locator('button[data-action="remove"]').click();
+  await expect(dialog.locator(`li[data-path="${gone}"]`)).toHaveAttribute(
+    "data-outcome",
+    "removed"
   );
-  await overlay.locator("button", { hasText: /^Prune$/ }).click();
+  await dialog.locator('button[data-action="close"]').click();
   await expect(row(gone)).toHaveCount(0);
   await expect(row(away)).toBeVisible();
-  // None prunable now.
-  await expect(prune).toBeDisabled();
 
   await row(kept).click({ button: "right" });
   await menuItem("Unlock").click();

@@ -191,37 +191,6 @@ describe.each(closeRoutes)("a query's progress dialog closed by %s", (_route, cl
 
     expectFetchDialogUntouched();
   });
-
-  it("keeps the deep scan's progress out of the next progress dialog", () => {
-    receive({
-      command: "showBranchCleanup",
-      repo: DEFAULT_REPO,
-      seq: ++cleanupSeq,
-      payload: cleanupPayload
-    });
-    document.getElementById("cleanupDeepCheck")!.dispatchEvent(new MouseEvent("click"));
-    const token = tokenOf("branchCleanupScan");
-
-    close();
-    fetchDialogTakesOver();
-    receive({ command: "branchCleanupScanProgress", token, done: 3, total: 7 });
-
-    expectFetchDialogUntouched();
-  });
-
-  // Stop's contract is to come back with what was found — into an empty slot,
-  // not over a dialog the user has opened since.
-  it("keeps the deep scan's result out of the next progress dialog", () => {
-    openCleanupFromHost();
-    document.getElementById("cleanupDeepCheck")!.dispatchEvent(new MouseEvent("click"));
-    const token = tokenOf("branchCleanupScan");
-
-    close();
-    fetchDialogTakesOver();
-    receive({ command: "branchCleanupScan", payload: cleanupPayload, cancelled: true, token });
-
-    expectFetchDialogUntouched();
-  });
 });
 
 // Replacement runs no dismissal hook, so the cleanup dialog's state survives it
@@ -244,17 +213,42 @@ describe("a cleanup progress dialog replaced by a host-raised dialog", () => {
     expect(dialogText()).toContain(errorText);
     expect(document.querySelector("#dialog .cleanupRow")).toBeNull();
   });
+});
 
-  it("keeps the deep scan's result from rendering over it", () => {
+// The deep check reports into the cleanup dialog itself, not into a progress
+// dialog; once that is closed, it has nowhere to report to.
+describe("the deep check of a cleanup dialog that was closed", () => {
+  it("keeps its progress and its result out of the next progress dialog", () => {
     openCleanupFromHost();
-    document.getElementById("cleanupDeepCheck")!.dispatchEvent(new MouseEvent("click"));
     const token = tokenOf("branchCleanupScan");
+    document.getElementById("dialogDismiss")!.dispatchEvent(new MouseEvent("click"));
+    fetchDialogTakesOver();
 
-    hostDialogTakesOver();
-    receive({ command: "branchCleanupScan", payload: cleanupPayload, cancelled: false, token });
+    receive({ command: "branchCleanupScanProgress", token, done: 3, total: 7 });
+    expectFetchDialogUntouched();
+    receive({ command: "branchCleanupScan", payload: cleanupPayload, cancelled: true, token });
+    expectFetchDialogUntouched();
+  });
 
-    expect(dialogText()).toContain(errorText);
-    expect(document.querySelector("#dialog .cleanupRow")).toBeNull();
+  it("does not put its older list over the one a fetch brought", () => {
+    openCleanupFromHost();
+    const overtaken = tokenOf("branchCleanupScan");
+    document.getElementById("cleanupRefetch")!.dispatchEvent(new MouseEvent("click"));
+    receive({
+      command: "branchCleanupOpen",
+      payload: cleanupPayload,
+      fetchFailed: false,
+      token: tokenOf("branchCleanupOpen")
+    });
+    expect(tokenOf("branchCleanupScan"), "the fetched list's own check").not.toBe(overtaken);
+
+    receive({
+      command: "branchCleanupScan",
+      payload: { ...cleanupPayload, candidates: [] },
+      cancelled: true,
+      token: overtaken
+    });
+    expect(document.querySelector("#dialog .cleanupRow")).not.toBeNull();
   });
 });
 
@@ -288,26 +282,6 @@ describe("a query whose progress dialog is still up", () => {
     expect(document.querySelector('#dialog .cleanupRow input[data-ref="feature"]')).not.toBeNull();
   });
 
-  it("counts the deep scan's progress", () => {
-    receive({
-      command: "showBranchCleanup",
-      repo: DEFAULT_REPO,
-      seq: ++cleanupSeq,
-      payload: cleanupPayload
-    });
-    document.getElementById("cleanupDeepCheck")!.dispatchEvent(new MouseEvent("click"));
-    receive({
-      command: "branchCleanupScanProgress",
-      token: tokenOf("branchCleanupScan"),
-      done: 3,
-      total: 7
-    });
-
-    expect(document.getElementById("actionRunning")!.textContent).toBe(
-      L.cleanupScanning.replace("{0}", "3").replace("{1}", "7")
-    );
-  });
-
   it("updates the cleanup dialog in place on the refetch answer", () => {
     openCleanupFromHost();
     document.getElementById("cleanupRefetch")!.dispatchEvent(new MouseEvent("click"));
@@ -317,33 +291,6 @@ describe("a query whose progress dialog is still up", () => {
       fetchFailed: false,
       token: tokenOf("branchCleanupOpen")
     });
-
-    expect(document.querySelector("#dialog .cleanupRow")).not.toBeNull();
-  });
-
-  it("brings the list back with the scan's result", () => {
-    openCleanupFromHost();
-    document.getElementById("cleanupDeepCheck")!.dispatchEvent(new MouseEvent("click"));
-    receive({
-      command: "branchCleanupScan",
-      payload: cleanupPayload,
-      cancelled: false,
-      token: tokenOf("branchCleanupScan")
-    });
-
-    expect(document.querySelector("#dialog .cleanupRow")).not.toBeNull();
-  });
-
-  // Stop empties the slot rather than handing it to anyone, so the answer it
-  // asked for still has somewhere to go.
-  it("brings the list back after Stop, into the slot Stop left empty", () => {
-    openCleanupFromHost();
-    document.getElementById("cleanupDeepCheck")!.dispatchEvent(new MouseEvent("click"));
-    const token = tokenOf("branchCleanupScan");
-    document.getElementById("dialogDismiss")!.dispatchEvent(new MouseEvent("click"));
-    expect(dialogIsOpen(), "Stop did not close the progress dialog").toBe(false);
-
-    receive({ command: "branchCleanupScan", payload: cleanupPayload, cancelled: true, token });
 
     expect(document.querySelector("#dialog .cleanupRow")).not.toBeNull();
   });

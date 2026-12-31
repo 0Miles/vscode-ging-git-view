@@ -9,7 +9,7 @@
  * sends it whole each time, to whichever page the Tab has by then; the page
  * keeps only what the user has ticked. */
 
-import type { WorktreeCleanupCandidate } from "@ging/shared/types";
+import type { CleanupCandidateFacts, WorktreeCleanupCandidate } from "@ging/shared/types";
 import { isRecord } from "@ging/webview/desktop/protocolGuards";
 
 /** A worktree as the dialog names it, worded by the host. */
@@ -25,7 +25,11 @@ type WorktreeCleanupName = {
 /** A worktree the user may tick. */
 export type WorktreeCleanupRow = WorktreeCleanupName & {
   candidate: WorktreeCleanupCandidate;
-  /** The facts that put it on the list: merged, squash merged, idle N days. */
+  /** Whether it is suggested for cleanup; the others are drawn folded away
+   *  after the ones that are. */
+  suggested: boolean;
+  /** What put it on the list: its folder not there, merged, squash merged,
+   *  idle N days. */
   facts: string[];
   /** Its state: an operation in progress, uncommitted changes, this Tab's,
    *  open in another Tab. */
@@ -62,9 +66,10 @@ export type WorktreeCleanupView =
       /** Counts the Tab's openings: another number is another dialog, whose
        *  ticks start over. */
       dialog: number;
-      /** In the order of the Worktrees view. */
+      /** The suggested ones, then the others, each in the order of the
+       *  Worktrees view. */
       rows: WorktreeCleanupRow[];
-      /** How many are listed, or that none is. */
+      /** How many are suggested, or that none is. */
       intro: string;
       /** One-off lines above the list: a check stopped, no default branch. */
       notices: string[];
@@ -84,15 +89,28 @@ export type WorktreeCleanupView =
       repo: string;
       rows: WorktreeCleanupResult[];
       notices: string[];
-      /** The branches to delete now: those of the worktrees removed. Null when
-       *  the user did not ask for it. Sent once, so they are deleted once. */
+      /** The branches to delete now: those of the worktrees removed, but
+       *  for the exempt. Null when the user did not ask for it. Sent once, so they
+       *  are deleted once. */
       branches: string[] | null;
     };
 
 /** The dialog's own words. */
+export type WorktreeCleanupReason = "prunable" | keyof CleanupCandidateFacts;
+
 export type WorktreeCleanupStrings = {
   title: string;
+  /** Ticks the suggested ones: never one folded away. */
   selectAll: string;
+  /** What each reason a worktree is suggested for reads as, over the checkbox
+   *  that ticks every one suggested for it, and what that says it does (`{0}`
+   *  the reason). */
+  reasons: Record<WorktreeCleanupReason, string>;
+  selectReason: string;
+  /** Over the ones not suggested: `{0}` is how many, `{1}` how many of them
+   *  are ticked, said once one is. */
+  others: string;
+  othersSelected: string;
   stopScan: string;
   /** What a removal does whichever worktrees are ticked, a line each. */
   notes: string[];
@@ -110,9 +128,10 @@ export type WorktreeCleanupStrings = {
   /** `{0}` is the branch, `{1}` why. */
   branchDeleted: string;
   branchKept: string;
-  /** Why a branch was kept: its worktree still there; the graph busy with
-   *  another batch of branches. */
+  /** Why a branch was kept: its worktree still there; it is the default one,
+   *  or one always shown; the graph busy with another batch of branches. */
   worktreeStays: string;
+  branchExempt: string;
   batchBusy: string;
 };
 

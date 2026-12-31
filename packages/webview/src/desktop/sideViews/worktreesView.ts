@@ -13,9 +13,9 @@
  * last.
  *
  * A linked worktree's menu locks or unlocks it (#511); the main one's greys
- * both out. The title bar's Prune Worktrees… is greyed out while no row is
- * prunable, and its Clean Up Worktrees… (#759) while there is none but the
- * main one. */
+ * both out. One the cleanup dialog would suggest removing (#759) is drawn
+ * dimmed, as the Branches view draws a branch it would hide, and its menu
+ * opens that dialog; the "…" menu does whatever is listed. */
 
 import { ELLIPSIS } from "@ging/webview/utils/git";
 import { escapeHtml } from "@ging/webview/utils/html";
@@ -45,11 +45,13 @@ const worktreeKey = (path: string) => "worktree:" + path;
  *  folder is not there — Copy Path, then Lock… and Unlock (#511): the one
  *  that does not apply greyed out, and both on the main worktree, saying
  *  why — and Remove… (#510), greyed out saying why where the host refuses
- *  it. */
+ *  it. Then Clean Up Worktrees…, on one that dialog would suggest: as in the
+ *  branch menus, the row is the affordance, not the target (ADR-0017). */
 export function worktreeMenu(
   worktree: SideViewWorktree,
   strings: SideViewStateMessage["strings"],
-  run: (action: SideViewWorktreeAction) => void
+  run: (action: SideViewWorktreeAction) => void,
+  cleanUp: () => void
 ): ContextMenuElement[] {
   return [
     {
@@ -85,7 +87,10 @@ export function worktreeMenu(
       disabled: worktree.removeRefused !== null,
       ...(worktree.removeRefused === null ? {} : { tooltip: worktree.removeRefused }),
       onClick: () => run("remove")
-    }
+    },
+    ...(worktree.cleanupCandidate
+      ? [{ title: escapeHtml(strings.cleanUpWorktrees), icon: "trash" as const, onClick: cleanUp }]
+      : [])
   ];
 }
 
@@ -143,7 +148,8 @@ export function createWorktreesView(
     const key = worktreeKey(w.path);
     const classes = ["sideViewRow", "worktree"];
     if (w.current) classes.push("current");
-    if (!w.switchable) classes.push("dimmed");
+    // Never the one the Tab is on, as HEAD's branch never is.
+    if (!w.switchable || (w.cleanupCandidate && !w.current)) classes.push("dimmed");
     if (w.elsewhere) classes.push("elsewhere");
     const badges = [
       ...(w.locked ? [w.lockedLabel] : []),
@@ -159,27 +165,6 @@ export function createWorktreesView(
   };
 
   const strings = () => state!.strings;
-
-  /** Prune Worktrees… is offered while a row is prunable, `git worktree
-   *  prune` having nothing to do otherwise; Clean Up Worktrees… while there is
-   *  a linked worktree. The title bar's buttons are drawn before the rows
-   *  are. */
-  const applyTitleActions = () => {
-    const offer = (action: string, offered: boolean) => {
-      const button = view.querySelector<HTMLButtonElement>(
-        `.sideViewActions button[data-action="${action}"]`
-      );
-      if (button !== null) button.disabled = !offered;
-    };
-    offer(
-      "pruneWorktrees",
-      worktrees().some((w) => w.prunable)
-    );
-    offer(
-      "cleanUpWorktrees",
-      worktrees().some((w) => !w.main)
-    );
-  };
 
   const render = () => {
     const listed = worktrees();
@@ -208,8 +193,11 @@ export function createWorktreesView(
     if (w === undefined || state === null) return;
     deps.showContextMenu(
       e,
-      worktreeMenu(w, state.strings, (action) =>
-        deps.post({ command: "sideViewWorktree", action, path: w.path })
+      worktreeMenu(
+        w,
+        state.strings,
+        (action) => deps.post({ command: "sideViewWorktree", action, path: w.path }),
+        () => deps.post({ command: "sideViewCleanUpWorktrees" })
       ),
       row
     );
@@ -257,7 +245,6 @@ export function createWorktreesView(
       // None in a standalone worktree Tab (#516).
       view.hidden = !next.worktreesShown;
       applyDefaultOpen();
-      applyTitleActions();
       render();
     }
   };

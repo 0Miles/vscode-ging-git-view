@@ -123,7 +123,7 @@ export type WorktreeRemover = {
  *  would lose goes too (`WorktreeBatchItem`). */
 export type WorktreeBatchRow = Pick<
   WorktreeBatchItem,
-  "worktree" | "force" | "loseAutostash" | "loseSubmodules"
+  "worktree" | "force" | "loseAutostash" | "loseSubmodules" | "prunable"
 > & {
   /** What it had checked out as the user was shown it: what they said yes to
    *  removing (#780). */
@@ -444,6 +444,7 @@ export function createWorktreeRemover<V, P extends TabPageLike, W extends TabPag
           force: row.force,
           loseAutostash: row.loseAutostash,
           loseSubmodules: row.loseSubmodules,
+          prunable: row.prunable,
           release: async () => {
             const before = await look();
             if (typeof before === "string") return skip(before);

@@ -1062,16 +1062,17 @@ describe("a graph instance", () => {
     expect(logged).toContainEqual(expect.stringMatching(/^worktree\.add\.failed: /));
   }, 60_000);
 
-  // A git that waits, on a prune, until `go` is there: through a script,
+  // A git that waits, on an unlock, until `go` is there: through a script,
   // which Windows cannot run as a git.
   it.skipIf(process.platform === "win32")(
-    "runs a prune the user confirmed to its end, though disposed of while git prunes (#615)",
+    "runs an unlock the user asked for to its end, though disposed of while git unlocks (#615)",
     async () => {
       const { shared, repos, open } = setUp();
       const main = repos[0];
-      const gone = `${main}-gone`;
-      git(["worktree", "add", gone, "-b", "gone"], main);
-      rmrf(gone);
+      const locked = `${main}-locked`;
+      git(["worktree", "add", locked, "-b", "locked"], main);
+      onTestFinished(() => rmrf(locked));
+      git(["worktree", "lock", locked], main);
       const held = makeTempDir("ngg-held-git-");
       onTestFinished(() => rmrf(held));
       const started = path.join(held, "started");
@@ -1082,7 +1083,7 @@ describe("a graph instance", () => {
         // Ended by a SIGINT, as git itself is.
         "#!/bin/sh\ntrap 'exit 130' INT\n" +
           'for a in "$@"; do\n' +
-          '  if [ "$a" = prune ]; then\n' +
+          '  if [ "$a" = unlock ]; then\n' +
           `    touch "${started}"\n` +
           `    i=0; while [ ! -f "${go}" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n` +
           "  fi\n" +
@@ -1095,19 +1096,22 @@ describe("a graph instance", () => {
       const page = open(main);
       await page.instance.sideView({ command: "sideViewReady" });
       await vi.waitFor(
-        () => expect(page.sideViews.at(-1)?.worktrees?.some((w) => w.prunable)).toBe(true),
+        () => expect(page.sideViews.at(-1)?.worktrees?.some((w) => w.lockedLabel)).toBe(true),
         { timeout: 10_000 }
       );
-      page.answers.replies.push("Prune");
-      const pruning = page.instance.sideView({ command: "sideViewPruneWorktrees" });
+      const unlocking = page.instance.sideView({
+        command: "sideViewWorktree",
+        action: "unlock",
+        path: locked
+      });
       await expect.poll(() => fs.existsSync(started), { timeout: 15_000 }).toBe(true);
 
-      // Its Tab closed while git prunes.
+      // Its Tab closed while git unlocks.
       page.instance.dispose();
       fs.writeFileSync(go, "");
-      await pruning;
+      await unlocking;
 
-      expect(out(main, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+      expect(out(main, "worktree", "list", "--porcelain")).not.toMatch(/^locked/m);
       expect(page.asked.filter(([name]) => name === "showError")).toEqual([]);
     },
     60_000
@@ -1133,7 +1137,7 @@ describe("a graph instance", () => {
     expect(logged).toContainEqual(expect.stringMatching(/^worktree\.add\.failed: /));
   });
 
-  it("locks, unlocks and prunes worktrees through git, the view showing what git lists after each (#511)", async () => {
+  it("locks and unlocks worktrees through git, the view showing what git lists after each (#511)", async () => {
     const { repos, open } = setUp();
     const main = repos[0];
     const locked = `${main}-locked`;
@@ -1162,15 +1166,10 @@ describe("a graph instance", () => {
       [gone, "", true],
       [locked, "Locked: 放在外接磁碟上", false]
     ]);
-    page.answers.replies.push("Prune");
-    await page.instance.sideView({ command: "sideViewPruneWorktrees" });
-    expect(rows()).toEqual([
-      [main, "", false],
-      [locked, "Locked: 放在外接磁碟上", false]
-    ]);
     await page.instance.sideView({ command: "sideViewWorktree", action: "unlock", path: locked });
     expect(rows()).toEqual([
       [main, "", false],
+      [gone, "", true],
       [locked, "", false]
     ]);
     expect(page.asked.filter((call) => call[0] === "showError")).toEqual([]);

@@ -13,6 +13,7 @@ import type { RemoteTarget } from "@ging/core/extension/remoteCommands";
 import { createRepoGitClients } from "@ging/core/extension/repoGitClients";
 import { loadWorktrees, type WorktreeUnusable } from "@ging/core/extension/repoWorktrees";
 import type { ListedStashHost } from "@ging/core/extension/stashList";
+import type { WorktreeCleanupRow } from "@ging/core/extension/worktreeCleanup";
 import { createSideViewLayoutStore } from "@ging/desktop/sideViewLayout";
 import { createSideViews, type SideViews } from "@ging/desktop/sideViews";
 import { createTabsShowing } from "@ging/desktop/tabsShowing";
@@ -77,6 +78,19 @@ const worktree = (folder: string, flags: Partial<WorktreeEntry> = {}): WorktreeE
   prunable: false,
   prunableReason: null,
   ...flags
+});
+
+/** `entry` as the cleanup dialog would suggest it, for the facts of `held`. */
+const suggestion = (
+  { path: at, branch, head, prunable }: WorktreeEntry,
+  held: Partial<WorktreeCleanupRow["facts"]> = {}
+): WorktreeCleanupRow => ({
+  path: at,
+  branch,
+  head: head!,
+  facts: { merged: false, redundant: false, inactive: false, ...held },
+  prunable,
+  branchExempt: false
 });
 
 /** A git that lists no stash, and never runs: the tests on branches and
@@ -153,8 +167,11 @@ function setUp(
     systemPath,
     shownElsewhere = (target) => elsewhere.has(target),
     askingOn = (target) => asking.has(target),
-    onListed = () => {}
+    onListed = () => {},
+    suggested = async () => []
   }: {
+    /** Which of the worktrees listed the cleanup dialog would suggest. */
+    suggested?: (listed: readonly WorktreeEntry[]) => Promise<WorktreeCleanupRow[]>;
     /** Whether another Tab shows the worktree at a path (#516), in place of
      *  `elsewhere`. */
     shownElsewhere?: (path: string) => boolean;
@@ -224,7 +241,7 @@ function setUp(
   const listings: (readonly WorktreeEntry[])[] = [];
   /** The branches each add was asked on (#509). */
   const addAsked: (string | null)[] = [];
-  /** The locks, unlocks and prunes asked (#511), each with its path. */
+  /** The locks and unlocks asked (#511), each with its path. */
   const worktreeChanges: string[] = [];
   /** What the Tab's worktree cleanup dialog was told (#759), and the pages it
    *  was shown in. */
@@ -382,15 +399,7 @@ function setUp(
             entry.lockedReason = null;
             return true;
           },
-          prune: async () => {
-            worktreeChanges.push("prune");
-            worktrees.splice(
-              0,
-              worktrees.length,
-              ...worktrees.filter((w) => !(w.prunable && !w.locked))
-            );
-            return true;
-          },
+          suggested,
           cleanup: {
             attach: (page) => void cleanupHeard.push(`attach ${page.repo}`),
             detach: (page) => void cleanupHeard.push(`detach ${page.repo}`),
@@ -918,6 +927,7 @@ describe("the desktop Worktrees view's host half", () => {
         switchable: true,
         elsewhere: false,
         removeRefused: "desktop.worktree.cannotRemove.main",
+        cleanupCandidate: false,
         tooltip: `${REPO}\ndesktop.worktree.main\nmain`
       },
       expect.objectContaining({
@@ -1168,6 +1178,75 @@ describe("the desktop Worktrees view's host half", () => {
     expect(resolvedOnThread).toBe(0);
   });
 
+  it("marks the worktrees the cleanup would suggest once that is read, saying why, but none locked", async () => {
+    const entries = listed();
+    const { views, sent } = setUp(
+      {},
+      {
+        worktrees: entries,
+        suggested: async ([, linked, detached, gone]) => [
+          suggestion(linked, { merged: true }),
+          suggestion(detached, { merged: true, inactive: true }),
+          suggestion(gone)
+        ]
+      }
+    );
+    await views.receive({ command: "sideViewReady" });
+
+    const rows = sent.at(-1)!.worktrees!;
+    expect(rows.map((w) => [w.path, w.cleanupCandidate])).toEqual([
+      [REPO, false],
+      [LINKED, false],
+      [DETACHED, true],
+      [GONE, true]
+    ]);
+    expect(rows[2].tooltip.split("\n").slice(-2)).toEqual([
+      "dialog.cleanup.factMerged",
+      "dialog.cleanup.factInactive"
+    ]);
+    // Prunable is said once.
+    expect(rows[3].tooltip.split("desktop.worktree.prunable")).toHaveLength(2);
+  });
+
+  it("drops the mark once the worktree has moved to another commit, until it is read again", async () => {
+    const entries = listed();
+    /** What each read answers, in turn: the second is held back. */
+    let answer!: (rows: WorktreeCleanupRow[]) => void;
+    const second = new Promise<WorktreeCleanupRow[]>((resolve) => (answer = resolve));
+    const answers = [Promise.resolve([suggestion(entries[2], { merged: true })]), second];
+    const { views, sent } = setUp(
+      {},
+      { worktrees: entries, suggested: async () => answers.shift() ?? [] }
+    );
+    const marked = () => sent.at(-1)?.worktrees?.[2].cleanupCandidate;
+    await views.receive({ command: "sideViewReady" });
+    expect(marked()).toBe(true);
+
+    entries[2] = { ...entries[2], head: "f".repeat(40) };
+    const refreshed = views.receive({ command: "sideViewRefresh" });
+    await vi.waitFor(() => expect(marked()).toBe(false));
+    answer([suggestion(entries[2], { inactive: true })]);
+    await refreshed;
+    expect(marked()).toBe(true);
+  });
+
+  it("lists the worktrees all the same when it cannot tell which to clean up, and logs why", async () => {
+    const { views, sent, told } = setUp(
+      {},
+      {
+        worktrees: listed(),
+        suggested: async () => {
+          throw new Error("no git");
+        }
+      }
+    );
+    await views.receive({ command: "sideViewReady" });
+    expect(sent.at(-1)?.worktrees?.map((w) => w.cleanupCandidate)).toEqual(
+      listed().map(() => false)
+    );
+    expect(told.join()).toContain("no git");
+  });
+
   it("never marks its own worktree as shown by another Tab, even when told so (#654)", async () => {
     // Asked of every Tab's worktree, its own included.
     const elsewhere = new Set([REPO, LINKED]);
@@ -1265,33 +1344,6 @@ describe("the desktop Worktrees view's host half", () => {
       expect(worktreeChanges).toEqual([]);
     });
 
-    it("prunes the prunable worktrees, then lists them gone; a locked one whose folder is gone stays", async () => {
-      const worktrees = listed();
-      const KEPT = "/repos/alpha-kept";
-      worktrees.push(worktree(KEPT, { branch: "kept", locked: true, lockedReason: null }));
-      const { views, sent, worktreeChanges } = setUp({}, { worktrees });
-      await views.receive({ command: "sideViewReady" });
-      await listedState(sent);
-
-      await views.receive({ command: "sideViewPruneWorktrees" });
-
-      expect(worktreeChanges).toEqual(["prune"]);
-      expect(sent.at(-1)?.worktrees?.map((w) => w.path)).toEqual([REPO, LINKED, DETACHED, KEPT]);
-    });
-
-    it("prunes nothing while none was listed prunable", async () => {
-      const { views, sent, worktreeChanges } = setUp(
-        {},
-        { worktrees: listed().filter((w) => !w.prunable) }
-      );
-      await views.receive({ command: "sideViewReady" });
-      await listedState(sent);
-
-      await views.receive({ command: "sideViewPruneWorktrees" });
-
-      expect(worktreeChanges).toEqual([]);
-    });
-
     it("does none of them in a standalone worktree Tab (#516)", async () => {
       const { views, settled, worktreeChanges } = setUp(
         {},
@@ -1301,7 +1353,6 @@ describe("the desktop Worktrees view's host half", () => {
       await settled();
 
       await views.receive({ command: "sideViewWorktree", action: "unlock", path: LINKED });
-      await views.receive({ command: "sideViewPruneWorktrees" });
 
       expect(worktreeChanges).toEqual([]);
     });
@@ -1325,7 +1376,7 @@ describe("the desktop Worktrees view's host half", () => {
       ]);
     });
 
-    it("words Lock, Unlock, Prune and why the main worktree's are greyed out", async () => {
+    it("words Lock, Unlock and why the main worktree's are greyed out", async () => {
       const { views, settled } = setUp({}, { worktrees: listed() });
       await views.receive({ command: "sideViewReady" });
       const { strings } = await settled();
@@ -1333,8 +1384,7 @@ describe("the desktop Worktrees view's host half", () => {
       expect(strings).toMatchObject({
         lockWorktree: "desktop.sideView.lockWorktree",
         unlockWorktree: "desktop.sideView.unlockWorktree",
-        mainWorktreeNotLocked: "desktop.worktree.mainNotLocked",
-        pruneWorktrees: "desktop.sideView.pruneWorktrees"
+        mainWorktreeNotLocked: "desktop.worktree.mainNotLocked"
       });
     });
   });

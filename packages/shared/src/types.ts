@@ -3,6 +3,7 @@ import {
   ActionResponse,
   BatchActionRequest,
   BatchActionResponse,
+  BatchRefState,
   CommitIdentities,
   CommitOrdering,
   GitFileChangeOrigin,
@@ -572,6 +573,12 @@ export type WorktreeCleanupCandidate = {
   /** Measured on the branch, or on the HEAD when detached — the same three
    *  facts, and the same strengths, as a branch's. */
   facts: CleanupCandidateFacts;
+  /** Git lists it as prunable: its folder is not there, and only git's record
+   *  of it is left. Listed for that alone, whatever its facts. */
+  prunable: boolean;
+  /** Its branch is never deleted with it: the default one (or its local twin),
+   *  or one the user always wants to see. It has no facts then. */
+  branchExempt: boolean;
   /** Does not decide whether the worktree is listed, only whether it opens
    *  pre-checked. */
   changes: WorktreeChanges;
@@ -591,6 +598,10 @@ export type WorktreeCleanupCandidate = {
 export type WorktreeCleanupPayload = {
   /** In the order the Worktrees side view lists them. */
   candidates: WorktreeCleanupCandidate[];
+  /** The other worktrees that can be removed, which nothing suggests removing:
+   *  no fact holds, or their branch is exempt. In the same order; a deep
+   *  check may move some to `candidates`. */
+  others: WorktreeCleanupCandidate[];
   /** The basis merged and redundant were measured against. Null disables
    *  both, and the deep check with them. */
   defaultBranch: string | null;
@@ -665,6 +676,15 @@ export type RequestBranchCleanupScan = {
 /** Stop the scan in flight. The verdicts already reached are still returned. */
 export type RequestBranchCleanupScanCancel = { command: "branchCleanupScanCancel" };
 
+/** One ref of a `deleteBranches` batch under way was started, or is over. Only
+ *  what the progress dialog draws: the batch's own response, at its end, is
+ *  what says why a ref failed. */
+export type ResponseDeleteBranchesProgress = {
+  command: "deleteBranchesProgress";
+  ref: string;
+  state: BatchRefState;
+};
+
 export type ResponseBranchCleanupScanProgress = {
   command: "branchCleanupScanProgress";
   token: number;
@@ -675,7 +695,8 @@ export type ResponseBranchCleanupScanProgress = {
 export type ResponseBranchCleanupScan = {
   command: "branchCleanupScan";
   token: number;
-  payload: BranchCleanupPayload;
+  /** The list with the verdicts in it; null when the check failed. */
+  payload: BranchCleanupPayload | null;
   cancelled: boolean;
 };
 
@@ -786,6 +807,7 @@ export type ResponseMessage =
   | ResponseRunRefBatchAction
   | ResponseShowBranchCleanup
   | ResponseLocateCommit
+  | ResponseDeleteBranchesProgress
   | ResponseBranchCleanupScanProgress
   | ResponseBranchCleanupScan
   | ResponseBranchCleanupOpen;

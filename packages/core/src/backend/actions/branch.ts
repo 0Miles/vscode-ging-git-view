@@ -17,6 +17,7 @@ import type {
   BatchDeleteResult,
   BatchPushResult,
   BatchRefResult,
+  BatchRefState,
   BranchCheckedOutElsewhereFacts
 } from "@ging/shared/backend/types";
 import { REMOTE_PREFIX, splitRemoteRef } from "@ging/shared/backend/utils/branchRef";
@@ -142,19 +143,26 @@ export async function deleteBranch(
  */
 async function mapRefsSequentially(
   refs: readonly string[],
-  attempt: (ref: string) => Promise<void>
+  attempt: (ref: string) => Promise<void>,
+  onProgress?: BatchRefProgress
 ): Promise<BatchRefResult[]> {
   const results: BatchRefResult[] = [];
   for (const ref of refs) {
+    onProgress?.(ref, "running");
     try {
       await attempt(ref); // eslint-disable-line no-await-in-loop -- see above
       results.push({ ref, status: null });
+      onProgress?.(ref, "done");
     } catch (e: unknown) {
       results.push({ ref, status: formatGitError(e) });
+      onProgress?.(ref, "failed");
     }
   }
   return results;
 }
+
+/** Hears how far a batch is: each ref as it is started, then what came of it. */
+export type BatchRefProgress = (ref: string, state: BatchRefState) => void;
 
 /** The two git operations a batch deletion splits into. */
 export type BranchDeletionPlan = {
@@ -186,7 +194,8 @@ export function planBranchDeletion(refs: readonly string[]): BranchDeletionPlan 
  */
 export async function deleteBranches(
   git: SimpleGit,
-  input: BatchActionPayload<"deleteBranches">
+  input: BatchActionPayload<"deleteBranches">,
+  onProgress?: BatchRefProgress
 ): Promise<BatchDeleteResult[]> {
   const plan = planBranchDeletion(input.refs);
   // One remote lookup for the whole batch. The single-branch path pays it per
@@ -195,31 +204,39 @@ export async function deleteBranches(
   const remotes = input.deleteOnRemotes ? (await git.getRemotes()).map((r) => r.name) : [];
   const notFullyMerged = new Set<string>();
   const elsewhere = new Map<string, BranchCheckedOutElsewhereFacts["checkedOutElsewhere"]>();
-  const localResults = await mapRefsSequentially(plan.local, async (branchName) => {
-    try {
-      await judgedByWorktrees(git, branchName, () =>
-        git.deleteLocalBranch(branchName, input.forceDelete)
-      );
-    } catch (e: unknown) {
-      if (isNotFullyMergedError(e)) notFullyMerged.add(branchName);
-      elsewhere.set(branchName, checkedOutElsewhereFacts(e).checkedOutElsewhere);
-      throw e;
-    }
-    await deleteOnRemotes(git, branchName, remotes);
-  });
+  const localResults = await mapRefsSequentially(
+    plan.local,
+    async (branchName) => {
+      try {
+        await judgedByWorktrees(git, branchName, () =>
+          git.deleteLocalBranch(branchName, input.forceDelete)
+        );
+      } catch (e: unknown) {
+        if (isNotFullyMergedError(e)) notFullyMerged.add(branchName);
+        elsewhere.set(branchName, checkedOutElsewhereFacts(e).checkedOutElsewhere);
+        throw e;
+      }
+      await deleteOnRemotes(git, branchName, remotes);
+    },
+    onProgress
+  );
   const deletedNames = new Set(localResults.filter((r) => r.status === null).map((r) => r.ref));
-  const remoteResults = await mapRefsSequentially(plan.remote, async (ref) => {
-    const parts = splitRemoteRef(ref);
-    if (parts === null) {
-      // Only reachable for a local branch literally named `remotes/x`, which the
-      // branch-list format cannot tell apart from a remote-tracking ref (see
-      // branchRef.ts). Statuses carry raw git output rather than localized copy,
-      // so an English line here is consistent with the rest.
-      throw new Error(`not a remote-tracking ref: ${ref}`);
-    }
-    if (input.deleteOnRemotes && deletedNames.has(parts.name)) return; // already gone
-    await deleteRemoteBranch(git, { remote: parts.remote, branchName: parts.name });
-  });
+  const remoteResults = await mapRefsSequentially(
+    plan.remote,
+    async (ref) => {
+      const parts = splitRemoteRef(ref);
+      if (parts === null) {
+        // Only reachable for a local branch literally named `remotes/x`, which the
+        // branch-list format cannot tell apart from a remote-tracking ref (see
+        // branchRef.ts). Statuses carry raw git output rather than localized copy,
+        // so an English line here is consistent with the rest.
+        throw new Error(`not a remote-tracking ref: ${ref}`);
+      }
+      if (input.deleteOnRemotes && deletedNames.has(parts.name)) return; // already gone
+      await deleteRemoteBranch(git, { remote: parts.remote, branchName: parts.name });
+    },
+    onProgress
+  );
   return [...localResults, ...remoteResults].map((r) => ({
     ref: r.ref,
     status: r.status,

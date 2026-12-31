@@ -52,7 +52,6 @@ const STRINGS = Object.fromEntries(
     "search",
     "resize",
     "addWorktree",
-    "pruneWorktrees",
     "cleanUpWorktrees",
     "worktrees",
     "prunable"
@@ -581,4 +580,29 @@ test("a view dragged by its heading lands where it is let go, and the host is to
   // The release was the drag's, not a click on the heading: Remotes stays closed.
   await expect(page.locator("#remotesView")).not.toHaveClass(/\bopen\b/);
   await expect(page.locator(".sideViewDropBefore, .sideViewDropAfter")).toHaveCount(0);
+});
+
+test("a dialog of the graph's shades the graph and the column alike, as the page's other dialogs do", async ({
+  page
+}) => {
+  await hostSays(page, await sideViewState(page));
+  await page.locator("#commitTable tr.commit").nth(1).click({ button: "right" });
+  await page.locator("#contextMenu .contextMenuItem", { hasText: "Add Tag" }).click();
+  await expect(page.locator("#dialog")).toHaveClass(/\bactive\b/);
+
+  const backing = page.locator("#dialogBacking");
+  expect(await backing.boundingBox()).toMatchObject({ x: 0, y: 0, height: 700 });
+  // Over the column's rows and the graph's: what the pointer meets on both.
+  const under = await page.evaluate(
+    (column) =>
+      [column / 2, column + 200].map((x) => globalThis.document.elementFromPoint(x, 600)?.id),
+    await sideViewWidth(page)
+  );
+  expect(under).toEqual(["dialogBacking", "dialogBacking"]);
+  expect(await backing.evaluate((el) => globalThis.getComputedStyle(el).backgroundColor)).toBe(
+    "rgba(0, 0, 0, 0.3)"
+  );
+
+  await page.keyboard.press("Escape");
+  await expect(backing).toBeHidden();
 });

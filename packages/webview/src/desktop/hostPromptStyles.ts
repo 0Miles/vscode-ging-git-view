@@ -4,6 +4,8 @@
  * hostPromptOverlay.ts), so it inherits nothing of the body's font or colour
  * and states them itself. */
 
+import { MODAL_BACKDROP } from "./modalBackdrop";
+
 export const HOST_PROMPT_STYLES = `
 #hostPrompt {
   box-sizing: border-box;
@@ -27,7 +29,7 @@ export const HOST_PROMPT_STYLES = `
   gap: 8px;
 }
 #hostPrompt::backdrop {
-  background-color: rgba(0, 0, 0, 0.3);
+  background-color: ${MODAL_BACKDROP};
 }
 #hostPrompt .hostPromptMessage {
   overflow-wrap: anywhere;

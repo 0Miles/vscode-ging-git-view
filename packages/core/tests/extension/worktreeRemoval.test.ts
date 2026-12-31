@@ -208,7 +208,7 @@ function harness(
     (client as unknown as { raw: (args: string[]) => Promise<string> }).raw = (args) => {
       // Told without the `-c <config>` before it.
       const at = args.indexOf("worktree");
-      if (at !== -1 && args[at + 1] === "remove") {
+      if (at !== -1 && ["remove", "prune"].includes(args[at + 1])) {
         events.push(`git ${args.slice(at).join(" ")}`);
       }
       if (statusFails && args.includes("status")) return Promise.resolve("");
@@ -1338,6 +1338,7 @@ describe("removeMany", () => {
       force: false,
       loseAutostash: false,
       loseSubmodules: false,
+      prunable: false,
       release: async () => {
         h.events.push(`release ${name}`);
         return null;
@@ -1487,6 +1488,91 @@ describe("removeMany", () => {
 
     expect(h.events).toEqual([]);
     expect(worktreePaths(main)).toEqual([main, linked]);
+  });
+
+  describe("a worktree whose folder is not there, shown as prunable", () => {
+    const gone = { prunable: true };
+
+    it("clears the records of all of them by one prune, leaving what stands in a folder's place", async () => {
+      const { main, linked: a } = repoWithWorktree();
+      const b = addWorktree(main, "b");
+      const c = addWorktree(main, "c");
+      rmrf(a);
+      // Something wrote there again: git refuses to remove it, but prunes it.
+      fs.rmSync(path.join(b, ".git"));
+      const left = path.join(b, "left");
+      fs.writeFileSync(left, "kept");
+      const h = harness(main);
+
+      const outcomes = await run(h, [item(h, main, a, gone), item(h, main, b, gone)]);
+
+      expect(outcomes).toEqual([
+        { kind: "removed" },
+        { kind: "folderLeft", reason: `worktree.remove.recordCleared|${b}` }
+      ]);
+      expect(worktreePaths(main).toSorted()).toEqual([main, c].toSorted());
+      expect(fs.readFileSync(left, "utf8")).toBe("kept");
+      expect(h.events.filter((e) => e.startsWith("git"))).toEqual(["git worktree prune"]);
+      expect(h.events).toContain("release linked");
+    });
+
+    it("says one is removed that an earlier row's prune cleared, though the batch was stopped since", async () => {
+      const { main, linked: a } = repoWithWorktree();
+      const b = addWorktree(main, "b");
+      const c = addWorktree(main, "c");
+      rmrf(a);
+      rmrf(b);
+      const h = harness(main);
+      const stop = new AbortController();
+
+      const outcomes = await run(
+        h,
+        [item(h, main, a, gone), item(h, main, c), item(h, main, b, gone)],
+        stop.signal,
+        (index, state) => {
+          if (index === 0 && state.kind === "removed") stop.abort();
+        }
+      );
+
+      expect(outcomes).toEqual([{ kind: "removed" }, { kind: "notRun" }, { kind: "removed" }]);
+      expect(worktreePaths(main).toSorted()).toEqual([main, c].toSorted());
+    });
+
+    it("clears only the one asked for while another is prunable", async () => {
+      const { main, linked: a } = repoWithWorktree();
+      const b = addWorktree(main, "b");
+      rmrf(a);
+      rmrf(b);
+      const h = harness(main);
+
+      expect(await run(h, [item(h, main, a, gone)])).toEqual([{ kind: "removed" }]);
+
+      expect(worktreePaths(main).toSorted()).toEqual([main, b].toSorted());
+      expect(h.events).toContain(`git worktree remove ${a}`);
+    });
+
+    it("skips one whose folder is there again, deleting nothing", async () => {
+      const { main, linked } = repoWithWorktree();
+      const h = harness(main);
+
+      expect(await run(h, [item(h, main, linked, gone)])).toEqual([
+        { kind: "skipped", reason: `worktree.remove.folderBack|${linked}` }
+      ]);
+
+      expect(fs.existsSync(linked)).toBe(true);
+      expect(worktreePaths(main)).toContain(linked);
+      expect(h.events).toEqual(["release linked", "reopen linked"]);
+    });
+
+    it("skips one that is not let go of", async () => {
+      const { main, linked } = repoWithWorktree();
+      rmrf(linked);
+      const h = harness(main);
+      const kept = item(h, main, linked, { ...gone, release: async () => "locked" });
+
+      expect(await run(h, [kept])).toEqual([{ kind: "skipped", reason: "locked" }]);
+      expect(worktreePaths(main)).toContain(linked);
+    });
   });
 
   describe("a worktree with something to lose", () => {
@@ -1882,6 +1968,7 @@ const row = (
   force: false,
   loseAutostash: false,
   loseSubmodules: false,
+  prunable: false,
   release: async () => null,
   reopen: () => {},
   refresh: () => {},

@@ -47,6 +47,8 @@ function candidate(
     branch: name,
     head: HEAD,
     facts: { merged: false, redundant: false, inactive: false, ...facts },
+    prunable: false,
+    branchExempt: false,
     changes: "clean",
     inProgress: null,
     submodules: false,
@@ -56,9 +58,11 @@ function candidate(
 
 const payloadOf = (
   candidates: WorktreeCleanupCandidate[],
-  scannable = 0
+  scannable = 0,
+  others: WorktreeCleanupCandidate[] = []
 ): WorktreeCleanupPayload => ({
   candidates,
+  others,
   defaultBranch: "main",
   defaultBranchDate: NOW_SEC,
   scannable
@@ -235,7 +239,7 @@ describe("opening the worktree cleanup dialog", () => {
       {
         label: "alpha-merged",
         at: "merged",
-        facts: ["desktop.worktreeCleanup.merged"],
+        facts: ["dialog.cleanup.factMerged"],
         marks: ["desktop.worktreeCleanup.current"],
         loss: null,
         refused: null
@@ -243,7 +247,7 @@ describe("opening the worktree cleanup dialog", () => {
       {
         label: "alpha-squashed",
         at: "0123456",
-        facts: ["desktop.worktreeCleanup.squashMerged"],
+        facts: ["dialog.cleanup.factRedundant"],
         marks: ["desktop.worktreeCleanup.openElsewhere"],
         loss: null,
         refused: null
@@ -251,7 +255,7 @@ describe("opening the worktree cleanup dialog", () => {
       {
         label: "alpha-idle",
         at: "idle",
-        facts: ["desktop.worktreeCleanup.idleDays|95"],
+        facts: ["dialog.cleanup.idleDays|95"],
         marks: [],
         loss: null,
         refused: null
@@ -259,7 +263,7 @@ describe("opening the worktree cleanup dialog", () => {
       {
         label: "alpha-dirty",
         at: "dirty",
-        facts: ["desktop.worktreeCleanup.merged", "dialog.cleanup.factInactive"],
+        facts: ["dialog.cleanup.factMerged", "dialog.cleanup.factInactive"],
         marks: ["desktop.worktreeCleanup.dirty"],
         loss: "desktop.worktreeCleanup.dirtyLoss",
         refused: null
@@ -392,7 +396,9 @@ describe("the deep check", () => {
   });
 
   it("is dropped with the dialog: closed, or its page gone", async () => {
-    const { tab, open, pageAt, views, scans } = setUp([], { scannable: 1 });
+    const { tab, open, pageAt, views, scans } = setUp([candidate("a", { merged: true })], {
+      scannable: 1
+    });
     const opened = open();
     await settle();
     await tab.receive({ command: "sideViewWorktreeCleanupClose" });
@@ -435,6 +441,7 @@ describe("removing the worktrees ticked", () => {
         force: false,
         loseAutostash: false,
         loseSubmodules: false,
+        prunable: false,
         shown: { branch: "a", head: HEAD }
       },
       {
@@ -442,6 +449,7 @@ describe("removing the worktrees ticked", () => {
         force: true,
         loseAutostash: true,
         loseSubmodules: false,
+        prunable: false,
         shown: { branch: null, head: HEAD }
       }
     ]);
@@ -535,6 +543,61 @@ describe("removing the worktrees ticked", () => {
     unasked.batches[0].end([{ kind: "removed" }]);
     await ranToo;
     expect(doneView(unasked.views.at(-1)).branches).toBeNull();
+  });
+
+  it("lists the worktrees nothing suggests removing after the suggested, counts them not, and removes one ticked", async () => {
+    const { listed, open, run, views, batches, setBuild } = setUp([
+      candidate("wip", {}),
+      candidate("merged", { merged: true })
+    ]);
+    setBuild(async () => ({
+      payload: payloadOf([candidate("merged", { merged: true })], 0, [candidate("wip", {})]),
+      scannable: []
+    }));
+    expect(listed.map((w) => w.path)).toEqual([MAIN, wt("wip"), wt("merged")]);
+    await open();
+    const view = views.at(-1);
+    expect(choosingRows(view).map((r) => [r.path, r.suggested])).toEqual([
+      [wt("merged"), true],
+      [wt("wip"), false]
+    ]);
+    expect(view).toMatchObject({ intro: "desktop.worktreeCleanup.intro|1" });
+
+    const ran = run(["wip"], true);
+    expect(batches[0].rows.map((r) => r.worktree)).toEqual([wt("wip")]);
+    batches[0].end([{ kind: "removed" }]);
+    await ran;
+    expect(doneView(views.at(-1)).branches).toEqual(["wip"]);
+  });
+
+  it("opens with only others, saying nothing is suggested", async () => {
+    const { open, said, views, setBuild } = setUp([candidate("wip", {})]);
+    setBuild(async () => ({
+      payload: payloadOf([], 0, [candidate("wip", {})]),
+      scannable: []
+    }));
+    await open();
+    expect(said).toEqual([]);
+    expect(views.at(-1)).toMatchObject({ intro: "desktop.worktreeCleanup.noneSuggested" });
+  });
+
+  it("says a folder is missing, hands that on, and never deletes an exempt branch", async () => {
+    const { open, run, views, batches } = setUp([
+      candidate("gone", {}, { prunable: true, branchExempt: true }),
+      candidate("goneMerged", { merged: true }, { prunable: true })
+    ]);
+    await open();
+    expect(choosingRows(views.at(-1)).map((r) => [r.facts, r.marks, r.loss])).toEqual([
+      [["desktop.worktreeCleanup.prunable"], [], null],
+      [["desktop.worktreeCleanup.prunable", "dialog.cleanup.factMerged"], [], null]
+    ]);
+
+    const ran = run(["gone", "goneMerged"], true);
+    expect(batches[0].rows.map((r) => r.prunable)).toEqual([true, true]);
+    batches[0].end([{ kind: "removed" }, { kind: "removed" }]);
+    await ran;
+
+    expect(doneView(views.at(-1)).branches).toEqual(["goneMerged"]);
   });
 
   it("stops after the worktree being removed, and says it is stopping", async () => {

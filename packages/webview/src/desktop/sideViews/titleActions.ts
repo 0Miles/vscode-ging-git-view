@@ -73,9 +73,10 @@ export const titleButton = (view: SideViewName, action: string): TitleButton | u
   SIDE_VIEW_TITLE_ACTIONS[view].buttons.find((button: TitleButton) => button.action === action);
 
 /** What the menu's items do: a plain action runs its handler, a toggle flips
- *  its field. */
+ *  its field. `disabled` says which plain ones are greyed out now. */
 export type TitleRunners = {
   run: (action: PlainTitleAction) => void;
+  disabled: (action: PlainTitleAction) => boolean;
   flip: (field: SideViewToggleField) => void;
 };
 
@@ -97,6 +98,7 @@ export function titleMenu(
       : {
           title: escapeHtml(words(strings, entry.title)),
           icon: TITLE_ICONS[entry.icon],
+          disabled: runners.disabled(entry.action),
           onClick: () => runners.run(entry.action)
         };
   const menu: ContextMenuElement[] = [];

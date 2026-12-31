@@ -12,13 +12,16 @@ function row(
   facts: Partial<WorktreeCleanupCandidate["facts"]>,
   changes: WorktreeChanges,
   inProgress: WorktreeInProgress | null = null,
-  submodules = false
+  submodules = false,
+  prunable = false
 ): WorktreeCleanupCandidate {
   return {
     path: "/wt/x",
     branch: "x",
     head: "a".repeat(40),
     facts: { merged: false, redundant: false, inactive: false, ...facts },
+    prunable,
+    branchExempt: false,
     changes,
     inProgress,
     submodules
@@ -57,5 +60,13 @@ describe("isWorktreePreChecked", () => {
   it("never checks a worktree with submodules initialised, merged or redundant (#783)", () => {
     expect(isWorktreePreChecked(row({ merged: true }, "clean", null, true))).toBe(false);
     expect(isWorktreePreChecked(row({ redundant: true }, "clean", null, true))).toBe(false);
+  });
+
+  it("checks a prunable worktree whatever its facts, unless its record holds something to lose", () => {
+    const rebase = { operation: "rebase", autostash: true } as const;
+    expect(isWorktreePreChecked(row({}, "clean", null, false, true))).toBe(true);
+    expect(isWorktreePreChecked(row({ inactive: true }, "clean", null, false, true))).toBe(true);
+    expect(isWorktreePreChecked(row({}, "clean", rebase, false, true))).toBe(false);
+    expect(isWorktreePreChecked(row({}, "clean", null, true, true))).toBe(false);
   });
 });

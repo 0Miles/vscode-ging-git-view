@@ -29,7 +29,7 @@ describe("mergeCheckedKeys", () => {
           { key: "/wt/ticked", preChecked: false },
           { key: "/wt/new-idle", preChecked: false }
         ],
-        shown: new Set(["/wt/unticked", "/wt/ticked"]),
+        settled: new Set(["/wt/unticked", "/wt/ticked"]),
         checked: new Set(["/wt/ticked", "/wt/gone"])
       })
     ).toEqual(["/wt/new", "/wt/ticked"]);

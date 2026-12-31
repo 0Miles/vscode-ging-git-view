@@ -44,6 +44,30 @@ describe("deleteBranches", () => {
     expect(listed("b2")).toBe("");
   });
 
+  it("says each ref as it starts it, and what came of it", async () => {
+    git(["branch", "b3"], repo);
+    const heard: string[] = [];
+
+    await deleteBranches(
+      simpleGit(repo),
+      {
+        refs: ["remotes/nowhere/b3", "b3", "missing"],
+        forceDelete: false,
+        deleteOnRemotes: false
+      },
+      (ref, state) => heard.push(`${ref} ${state}`)
+    );
+
+    expect(heard).toEqual([
+      "b3 running",
+      "b3 done",
+      "missing running",
+      "missing failed",
+      "remotes/nowhere/b3 running",
+      "remotes/nowhere/b3 failed"
+    ]);
+  });
+
   it("flags a not-fully-merged refusal, which the formatted status cannot express", async () => {
     git(["checkout", "-b", "unmerged"], repo);
     fs.writeFileSync(path.join(repo, "g"), "y");

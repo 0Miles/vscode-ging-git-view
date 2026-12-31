@@ -727,6 +727,45 @@ describe("fetch", () => {
       { command: "branchCleanupOpen", token: 7, payload, fetchFailed: true }
     ]);
   });
+
+  it("answers a cleanup deep check that failed, which the dialog is waiting on", async () => {
+    const h = harness({
+      branchCleanup: {
+        scan: async () => {
+          throw new Error("no git");
+        }
+      } as never
+    });
+    await h.send({ command: "selectRepo", repo });
+    await h
+      .send({ command: "branchCleanupScan", repo, token: 8 } as RequestMessage)
+      .catch(() => undefined);
+    expect(h.posted).toContainEqual({
+      command: "branchCleanupScan",
+      token: 8,
+      payload: null,
+      cancelled: false
+    });
+  });
+
+  it("says how far a batch deletion is before it answers", async () => {
+    git(["branch", "spent"], repo);
+    const h = harness();
+    await h.send({ command: "selectRepo", repo });
+    h.posted.length = 0;
+    await h.send({
+      command: "deleteBranches",
+      repo,
+      refs: ["spent"],
+      forceDelete: false,
+      deleteOnRemotes: false
+    });
+    expect(h.posted).toEqual([
+      { command: "deleteBranchesProgress", ref: "spent", state: "running" },
+      { command: "deleteBranchesProgress", ref: "spent", state: "done" },
+      { command: "deleteBranches", results: [expect.objectContaining({ ref: "spent" })] }
+    ]);
+  });
 });
 
 describe("createArchive", () => {

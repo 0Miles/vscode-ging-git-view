@@ -42,6 +42,7 @@ const WORKTREES: SideViewWorktree[] = [DEFAULT_REPO, "/wt/feature"].map((path, i
   switchable: true,
   elsewhere: false,
   removeRefused: null,
+  cleanupCandidate: false,
   tooltip: path
 }));
 

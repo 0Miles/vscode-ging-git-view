@@ -132,6 +132,9 @@ type ActionPayloads = {
  *  one per ref. */
 export type BatchRefResult = { ref: string; status: GitCommandStatus };
 
+/** How far one ref of a batch under way is: started, or over and how. */
+export type BatchRefState = "running" | "done" | "failed";
+
 /** A batch delete result, plus the classifications the host can make more
  *  reliably than the webview: `notFullyMerged` is read off the *raw* git error,
  *  before `formatGitError` narrows it to its first line, and

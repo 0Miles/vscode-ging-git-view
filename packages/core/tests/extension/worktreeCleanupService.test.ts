@@ -159,6 +159,25 @@ describe("the worktree cleanup payload", () => {
     expect(payload.scannable).toBe(3);
   });
 
+  it("tells which of the worktrees listed it would suggest, without reading any one's changes", async () => {
+    const asked: string[] = [];
+    const cleanup = cleanupFor({
+      gitClientFor: (dir) => {
+        asked.push(dir);
+        return simpleGit(dir);
+      }
+    });
+    const listed = await loadWorktrees(simpleGit(repo));
+    const rows = await cleanup.suggested(repo, listed);
+    expect(rows.map((row) => path.basename(row.path))).toEqual(
+      await inListedOrder(repo, ["done", "detached-merged", "done-dirty"])
+    );
+    expect(rows[0]).not.toHaveProperty("changes");
+    expect([...new Set(asked)]).toEqual([repo]);
+    // Of those handed in only, and none of the main one alone.
+    expect(await cleanup.suggested(repo, listed.slice(0, 1))).toEqual([]);
+  });
+
   it("adds the squash-merged worktrees once the deep check has run, a detached HEAD too", async () => {
     const progress: number[] = [];
     const { payload, cancelled } = await cleanupFor().scan(repo, {
@@ -272,9 +291,12 @@ describe("the worktree cleanup payload", () => {
   });
 });
 
-/** A payload of `candidates`, with `scannable` left to scan. */
-function payloadOf(candidates: WorktreeCleanupCandidate[], scannable: number) {
-  return { candidates, defaultBranch: "main", defaultBranchDate: 0, scannable };
+/** A payload of `candidates`, and `others` nothing suggests removing. */
+function payloadOf(
+  candidates: WorktreeCleanupCandidate[],
+  others: WorktreeCleanupCandidate[] = []
+) {
+  return { candidates, others, scannable: 0, defaultBranch: "main", defaultBranchDate: 0 };
 }
 
 describe("nothingToClean", () => {
@@ -283,21 +305,23 @@ describe("nothingToClean", () => {
     branch: "x",
     head: "a".repeat(40),
     facts: { merged: false, redundant: false, inactive: true },
+    prunable: false,
+    branchExempt: false,
     changes: "clean",
     inProgress: null,
     submodules: false
   };
 
-  it("is false while a deep check could still add a candidate", () => {
-    expect(nothingToClean(payloadOf([], 1))).toBe(false);
+  it("is false while there is a worktree to pick that nothing suggests removing", () => {
+    expect(nothingToClean(payloadOf([], [row]))).toBe(false);
   });
 
-  it("is false while there is a candidate, with nothing to scan", () => {
-    expect(nothingToClean(payloadOf([row], 0))).toBe(false);
+  it("is false while there is a candidate", () => {
+    expect(nothingToClean(payloadOf([row]))).toBe(false);
   });
 
   it("is true with neither", () => {
-    expect(nothingToClean(payloadOf([], 0))).toBe(true);
+    expect(nothingToClean(payloadOf([]))).toBe(true);
   });
 });
 
@@ -861,5 +885,35 @@ describe("a worktree whose only changes are links to folders (#784)", () => {
     expect(await said()).toMatchObject(listed);
     // Each look left waiting holds a thread every other file read needs.
     expect(asked).toBe(1);
+  });
+});
+
+describe("a worktree whose folder is not there", () => {
+  it("is listed whatever its branch, with nothing to lose but what git keeps of it", async () => {
+    const repo = makeRepo();
+    const trees = makeTempDir("ngg-wtc-gone-");
+    onTestFinished(() => {
+      rmrf(repo);
+      rmrf(trees);
+    });
+    git(["worktree", "add", "-q", "-b", "wip", path.join(trees, "wip")], repo);
+    commit(path.join(trees, "wip"), "wip-file");
+    git(["worktree", "add", "-q", "-b", "locked", path.join(trees, "locked")], repo);
+    git(["worktree", "lock", path.join(trees, "locked")], repo);
+    rmrf(path.join(trees, "wip"));
+    rmrf(path.join(trees, "locked"));
+
+    const { payload } = await cleanupFor().build(repo);
+
+    expect(byName(payload.candidates, (c) => c)).toEqual({
+      wip: expect.objectContaining({
+        branch: "wip",
+        facts: { merged: false, redundant: false, inactive: false },
+        prunable: true,
+        changes: "clean",
+        inProgress: null,
+        submodules: false
+      })
+    });
   });
 });

@@ -20,6 +20,7 @@ import { nothingToClean } from "@ging/core/extension/worktreeCleanupService";
 import type { WorktreeBatchOutcome } from "@ging/core/extension/worktreeRemoval";
 import type { HostLogger, L10n } from "@ging/core/host/ports";
 import type { WorktreeEntry, WorktreeInProgress } from "@ging/shared/backend/types";
+import { idleDays } from "@ging/shared/backend/utils/idleDays";
 import type { WorktreeCleanupCandidate, WorktreeCleanupPayload } from "@ging/shared/types";
 import type {
   WorktreeCleanupMessage,
@@ -88,7 +89,6 @@ export type WorktreeCleanupTab = {
 
 /** A commit's SHA, as short as a row shows it. */
 const SHORT_SHA = 7;
-const SECONDS_PER_DAY = 86_400;
 
 /** Each operation's name, as the graph's conflict banner words it. */
 const OPERATION_KEY: Record<WorktreeInProgress["operation"], string> = {
@@ -145,8 +145,23 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
     return {
       title: t("title"),
       selectAll: t("selectAll"),
+      reasons: {
+        prunable: t("prunable"),
+        merged: l10n.t("dialog.cleanup.factMerged"),
+        redundant: l10n.t("dialog.cleanup.factRedundant"),
+        inactive: l10n.t("dialog.cleanup.factInactive")
+      },
+      selectReason: t("selectFact"),
+      others: t("others"),
+      othersSelected: t("othersSelected"),
       stopScan: l10n.t("dialog.cleanup.scanStop"),
-      notes: [t("noteIgnored"), t("noteLinks"), t("noteCurrent"), t("noteElsewhere")],
+      notes: [
+        t("noteIgnored"),
+        t("noteLinks"),
+        t("notePrunable"),
+        t("noteCurrent"),
+        t("noteElsewhere")
+      ],
       deleteBranches: t("deleteBranches"),
       remove: t("remove"),
       cancel: t("cancel"),
@@ -167,6 +182,7 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
       branchDeleted: t("branchDeleted"),
       branchKept: t("branchKept"),
       worktreeStays: t("worktreeStays"),
+      branchExempt: t("branchExempt"),
       batchBusy: t("batchBusy")
     };
   })();
@@ -177,18 +193,18 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
     at: candidate.branch ?? candidate.head.slice(0, SHORT_SHA)
   });
 
-  /** The facts that list a row, as words: never one label for all, the three
-   *  promising such different things. */
-  const factsOf = ({ facts, lastActivitySec }: WorktreeCleanupCandidate): string[] => {
+  /** What lists a row, as words: never one label for all, each promising such
+   *  different things. */
+  const factsOf = ({ facts, prunable, lastActivitySec }: WorktreeCleanupCandidate): string[] => {
     const words: string[] = [];
-    if (facts.merged) words.push(l10n.t("desktop.worktreeCleanup.merged"));
-    if (facts.redundant) words.push(l10n.t("desktop.worktreeCleanup.squashMerged"));
+    if (prunable) words.push(l10n.t("desktop.worktreeCleanup.prunable"));
+    if (facts.merged) words.push(l10n.t("dialog.cleanup.factMerged"));
+    if (facts.redundant) words.push(l10n.t("dialog.cleanup.factRedundant"));
     if (facts.inactive) {
-      const idle = Math.max(0, deps.nowMs() / 1000 - (lastActivitySec ?? 0)) / SECONDS_PER_DAY;
       words.push(
         lastActivitySec === undefined
           ? l10n.t("dialog.cleanup.factInactive")
-          : l10n.t("desktop.worktreeCleanup.idleDays", Math.floor(idle))
+          : l10n.t("dialog.cleanup.idleDays", idleDays(lastActivitySec, deps.nowMs() / 1000))
       );
     }
     return words;
@@ -206,11 +222,13 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
     return lines.length === 0 ? null : lines.join("\n");
   };
 
-  /** The rows to tick: the candidates git still lists, each with why the Tabs
+  /** The rows to tick: the candidates, then the other worktrees, that git
+   *  still lists, each with why the Tabs
    *  as they are now keep it, by the rule the batch refuses it by. */
   const rowsOf = ({ payload, listed }: Choosing, repo: string): WorktreeCleanupRow[] => {
     const current = currentListed(listed, repo);
-    return payload.candidates.flatMap((candidate) => {
+    const suggested = new Set(payload.candidates);
+    return [...payload.candidates, ...payload.others].flatMap((candidate) => {
       const at = listed.findIndex((entry) => entry.path === candidate.path);
       if (at === -1) return [];
       const why = cannotRemove(listed, at, current, deps.tabs);
@@ -219,6 +237,7 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
         {
           ...nameOf(candidate),
           candidate,
+          suggested: suggested.has(candidate),
           facts: factsOf(candidate),
           marks: [
             ...(candidate.inProgress === null
@@ -249,15 +268,16 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
     switch (now.phase) {
       case "choosing": {
         const rows = rowsOf(now, repo);
+        const suggested = rows.filter((row) => row.suggested).length;
         return {
           phase: "choosing",
           dialog: now.dialog,
           rows,
           intro:
-            rows.length > 0
-              ? l10n.t("desktop.worktreeCleanup.intro", rows.length)
+            suggested > 0
+              ? l10n.t("desktop.worktreeCleanup.intro", suggested)
               : now.scan === null
-                ? l10n.t("desktop.worktreeCleanup.none")
+                ? l10n.t("desktop.worktreeCleanup.noneSuggested")
                 : l10n.t("desktop.worktreeCleanup.noneYet"),
           notices: [
             ...(now.notice === null ? [] : [now.notice]),
@@ -408,6 +428,7 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
           force,
           loseAutostash,
           loseSubmodules,
+          prunable: row.candidate.prunable,
           // As the facts were measured, not as `listed`: that is read after
           // the deep check, which a commit may be made during (#780).
           shown: { branch: row.candidate.branch, head: row.candidate.head }
@@ -435,7 +456,15 @@ export function createWorktreeCleanupTab(deps: WorktreeCleanupTabDeps): Worktree
       rows,
       notices: notice === null ? [] : [notice],
       branches: asked.deleteBranches
-        ? [...new Set(rows.flatMap((r) => (removed(r) && r.branch !== null ? [r.branch] : [])))]
+        ? [
+            ...new Set(
+              rows.flatMap((r, index) =>
+                removed(r) && r.branch !== null && !ticked[index].row.candidate.branchExempt
+                  ? [r.branch]
+                  : []
+              )
+            )
+          ]
         : null,
       shown: false
     };
