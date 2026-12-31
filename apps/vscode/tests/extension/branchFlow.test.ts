@@ -87,6 +87,7 @@ function makeDeps(overrides: DepOverrides = {}): [HostPorts, MessageHandlerDeps]
   };
   const deps: MessageHandlerDeps = {
     gitClient,
+    gitClientFor: () => gitClient.getInstance(),
     extensionState: {
       setLastActiveRepo: noop,
       saveDialogMemory: noop,

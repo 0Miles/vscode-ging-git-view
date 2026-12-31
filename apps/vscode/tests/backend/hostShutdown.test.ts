@@ -268,6 +268,7 @@ describe("the graph panel's git client", () => {
         const bridge = webviewBridgeFactory(webview, ports.watcher, () => {});
         registerMessageHandlers(bridge, ports, {
           gitClient: stoppable(gitClientFactory(first, "git")),
+          gitClientFor: (dir) => gitClientFactory(dir, "git").getInstance(),
           fetchService,
           extensionState: { setLastActiveRepo: () => {}, saveDialogMemory: () => {} },
           avatarManager: { fetchAvatarImage: () => {} },

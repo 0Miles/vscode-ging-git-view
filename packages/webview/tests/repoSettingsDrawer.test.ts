@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { GitCommitNode } from "@ging/shared/backend/types";
+import type { CommitIdentities, GitCommitNode } from "@ging/shared/backend/types";
 import type * as GG from "@ging/shared/types";
 
 import {
@@ -122,6 +122,32 @@ function savedMaxCommits() {
 
 function refreshing() {
   return document.getElementById("refreshBtn")!.classList.contains("refreshing");
+}
+
+// The Author row and its dialog.
+const NOBODY = { name: "", email: "" };
+const ALICE = { name: "Alice", email: "alice@example.com" };
+const WORK = { name: "Work", email: "work@example.com" };
+const BOT = { name: "Bot", email: "bot@example.com" };
+
+function answerIdentity(own: CommitIdentities, repo = DEFAULT_REPO) {
+  receive({
+    command: "repoIdentity",
+    repo,
+    identity: {
+      own,
+      inherited: { author: ALICE, committer: ALICE },
+      committerFollowsAuthor: { name: true, email: true }
+    }
+  });
+}
+const authorShown = () => document.getElementById("repoSettingsAuthor")!;
+const authorField = (i: number) => document.querySelector<HTMLInputElement>(`#dialogInput${i}`)!;
+const committerSection = () => document.querySelector<HTMLDetailsElement>("#dialog details")!;
+const useGlobal = () => document.getElementById("repoAuthorUseGlobal");
+function typeAuthor(i: number, value: string) {
+  authorField(i).value = value;
+  authorField(i).dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 describe("the Repository Settings drawer", () => {
@@ -406,6 +432,101 @@ describe("the Repository Settings drawer", () => {
       clickId("dialogAction");
       expect(savedRepoStates()[0].customName).toBeNull();
       expect(document.getElementById("repoTitleName")!.textContent).toBe("my-repo");
+    });
+  });
+
+  describe("the author", () => {
+    it("is asked for when the drawer opens, with no pencil until it is known", () => {
+      mock.clearMessages();
+      openDrawer();
+      expect(mock.sentOf("repoIdentity")).toEqual([
+        { command: "repoIdentity", repo: DEFAULT_REPO }
+      ]);
+      expect(authorShown().textContent).toBe("");
+      expect(document.getElementById("repoSettingsEditAuthor")).toBeNull();
+    });
+
+    it("ignores the answer about another repo", () => {
+      answerIdentity({ author: WORK, committer: NOBODY }, "/workspace/other");
+      expect(authorShown().textContent).toBe("");
+    });
+
+    it("shows the global one while the repo overrides nothing", () => {
+      answerIdentity({ author: NOBODY, committer: NOBODY });
+      expect(authorShown().textContent).toBe("Alice <alice@example.com>");
+    });
+
+    it("opens on blank fields that show the global values, the committer folded", () => {
+      clickId("repoSettingsEditAuthor");
+      expect(drawerOpen()).toBe(false);
+      expect(dialogText()).toContain(L.repoSettingsAuthorPrompt);
+      expect(document.activeElement).toBe(authorField(0));
+      expect([0, 1, 2, 3].map((i) => authorField(i).value)).toEqual(["", "", "", ""]);
+      expect(authorField(0).placeholder).toBe("Alice");
+      expect(authorField(1).placeholder).toBe("alice@example.com");
+      expect(committerSection().open).toBe(false);
+      expect(useGlobal()).toBeNull();
+    });
+
+    it("shows a blank committer following the author as it is typed", () => {
+      typeAuthor(0, "Work");
+      expect(authorField(2).placeholder).toBe("Work");
+      expect(authorField(3).placeholder).toBe("alice@example.com");
+      typeAuthor(0, "");
+      expect(authorField(2).placeholder).toBe("Alice");
+    });
+
+    it("saves what was typed for the repo", () => {
+      mock.clearMessages();
+      typeAuthor(0, "Work");
+      typeAuthor(1, "work@example.com");
+      clickId("dialogAction");
+      expect(mock.sentOf("setRepoIdentity")).toEqual([
+        {
+          command: "setRepoIdentity",
+          repo: DEFAULT_REPO,
+          identity: { author: WORK, committer: NOBODY }
+        }
+      ]);
+    });
+
+    it.each(["repoSettingsRename", "repoSettingsEditAuthor"])(
+      "stays open when Enter on the pencil opens it: %s",
+      (pencil) => {
+        openDrawer();
+        document
+          .getElementById(pencil)!
+          .dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+          );
+        expect(dialogText()).not.toBe("");
+        clickId("dialogDismiss");
+      }
+    );
+
+    it("opens on the overrides, a committer's unfolded", () => {
+      openDrawer();
+      answerIdentity({ author: WORK, committer: BOT });
+      expect(authorShown().textContent).toBe("Work <work@example.com>");
+      expect(authorShown().title).toContain("Bot <bot@example.com>");
+      clickId("repoSettingsEditAuthor");
+      expect([0, 1, 2, 3].map((i) => authorField(i).value)).toEqual([
+        "Work",
+        "work@example.com",
+        "Bot",
+        "bot@example.com"
+      ]);
+      expect(committerSection().open).toBe(true);
+    });
+
+    it("goes back to the global setting in one press", () => {
+      mock.clearMessages();
+      expect(useGlobal()!.textContent).toBe(L.repoSettingsAuthorUseGlobal);
+      useGlobal()!.click();
+      expect(dialogText()).toBe("");
+      expect(mock.sentOf("setRepoIdentity")).toMatchObject([
+        { repo: DEFAULT_REPO, identity: { author: NOBODY, committer: NOBODY } }
+      ]);
     });
   });
 });

@@ -3,6 +3,7 @@ import {
   ActionResponse,
   BatchActionRequest,
   BatchActionResponse,
+  CommitIdentities,
   CommitOrdering,
   GitFileChangeOrigin,
   GitFileChangeType,
@@ -254,6 +255,14 @@ export type RequestSaveRepoState = {
   command: "saveRepoState";
   repo: string;
   state: GitRepoState;
+};
+
+/** Override who commits in `repo`, for that repository alone. An empty value
+ *  goes back to the global one. Answered with a `repoIdentity` read afresh. */
+export type RequestSetRepoIdentity = {
+  command: "setRepoIdentity";
+  repo: string;
+  identity: CommitIdentities;
 };
 
 /** Persisted "Remember my choice" values for option-bearing confirmation
@@ -726,6 +735,7 @@ export type RequestMessage =
   | RequestSelectRepo
   | RequestLoadRepos
   | RequestSaveRepoState
+  | RequestSetRepoIdentity
   | RequestCopyToClipboard
   | RequestViewDiff
   | RequestOpenFile

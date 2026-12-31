@@ -816,6 +816,7 @@ export function createGraphInstance(
     },
     {
       gitClient,
+      gitClientFor: gitClients.gitClientFor,
       extensionState,
       avatarManager,
       branchFilterStore: shared.branchFilterStore,

@@ -7,6 +7,7 @@ import type {
   GitCommitNode,
   GitOperation,
   GitTagDetails,
+  RepoIdentity,
   SelectionDiff
 } from "./git.types";
 import type { ConflictSides } from "./mergeEditor.types";
@@ -204,6 +205,11 @@ type QueryPayloads = {
       token: number;
     };
     response: { hash: string; logDepth: number | null; token: number; status: string | null };
+  };
+  /** Who git records in `repo`'s new commits; null when it could not be read. */
+  repoIdentity: {
+    request: { repo: string };
+    response: { repo: string; identity: RepoIdentity | null };
   };
   tagDetails: {
     request: { repo: string; tagName: string };

@@ -74,7 +74,9 @@ the Settings UI — open Settings and search for **GING**.
 The gear on the graph's toolbar slides out **Repository Settings**, which overrides the settings that decide
 what the graph loads — first parent only, reflog commits, stashes, tag-only commits, remote branches and
 remote HEADs — for the current repository alone, next to its commit order, its name, and the Branches
-view's inactive and merged filters. Each change applies as you make it.
+view's inactive and merged filters. Each change applies as you make it. The pencil beside **Author**
+overrides the name and email you commit with in this repository, and those of the committer if they
+differ, and goes back to your global ones.
 
 The graph draws a stash only once it has loaded the commits the stash belongs among. The **Stashes**
 view lists every stash whatever the graph has loaded, and the stashes setting above does not affect

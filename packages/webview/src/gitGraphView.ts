@@ -29,12 +29,14 @@ import type {
   GitCommitNode,
   GitFileChange,
   GitFileChangeType,
+  GitIdentity,
   GitOperation,
   GitResetMode,
   GitTagDetails,
   RebaseChildren,
   RebaseChildSkipReason,
   RedundancyCommit,
+  RepoIdentity,
   SelectionConflict,
   SelectionDiff,
   StashApplyFailure
@@ -518,6 +520,35 @@ const REPO_SETTING_TOGGLES: {
 /** The name a repo goes by when it has no custom name: its folder's. */
 const repoFolderName = (repo: string) => repo.substring(repo.lastIndexOf("/") + 1);
 
+/** `name <email>`, or whichever of the two is set; "" when neither is. */
+const identityLabel = ({ name, email }: GitIdentity) =>
+  [name, email === "" ? "" : `<${email}>`].filter((part) => part !== "").join(" ");
+
+/** Who git records in the repo's next commit. */
+function identityInForce({ own, inherited, committerFollowsAuthor }: RepoIdentity) {
+  const committerValue = (field: keyof GitIdentity) =>
+    own.committer[field] ||
+    (committerFollowsAuthor[field] && own.author[field]) ||
+    inherited.committer[field];
+  return {
+    author: {
+      name: own.author.name || inherited.author.name,
+      email: own.author.email || inherited.author.email
+    },
+    committer: { name: committerValue("name"), email: committerValue("email") }
+  };
+}
+
+/** Keep the placeholder of a blank committer field at what it would follow: the
+ *  author's as typed, or else the global value. */
+function showFollowed(author: HTMLInputElement, committer: HTMLInputElement, global: string) {
+  const show = () => {
+    committer.placeholder = author.value.trim() || global;
+  };
+  author.addEventListener("input", show);
+  show();
+}
+
 /** The commit-order select's value for "no override". A select's values are
  *  strings, so null needs a stand-in. */
 const REPO_SETTING_ORDER_DEFAULT = "default";
@@ -528,6 +559,9 @@ class GitGraphView {
   // graph offer a repo dropdown — see `repoDropdownRepos`.
   private scmMultiRepoSelection = true;
   private gitBranches: string[] = [];
+  /** Who commits in the repo the drawer was last opened on; `identity` is null
+   *  until the host answers, and when it could not read it. */
+  private repoIdentity: { repo: string; identity: RepoIdentity | null } | null = null;
   private gitBranchHead: string | null = null;
   private remotes: string[] = [];
   private pushDefault: string | null = null;
@@ -783,19 +817,24 @@ class GitGraphView {
       });
       repoSettingsDrawer.addEventListener("click", (e) => {
         e.stopPropagation();
-        if ((<HTMLElement>e.target).closest("#repoSettingsRename") !== null) this.showRenameRepo();
+        const target = <HTMLElement>e.target;
+        if (target.closest("#repoSettingsRename") !== null) this.showRenameRepo();
+        else if (target.closest("#repoSettingsEditAuthor") !== null) this.showRepoAuthor();
       });
       repoSettingsDrawer.addEventListener("change", (e) => this.repoSettingChanged(e.target));
       repoSettingsDrawer.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
           e.stopPropagation();
           this.closeRepoSettings(true);
-        } else if (
-          (e.key === "Enter" || e.key === " ") &&
-          (<HTMLElement>e.target).id === "repoSettingsRename"
-        ) {
+        } else if (e.key === "Enter" || e.key === " ") {
+          const { id } = <HTMLElement>e.target;
+          if (id !== "repoSettingsRename" && id !== "repoSettingsEditAuthor") return;
           e.preventDefault();
-          this.showRenameRepo();
+          // Or the document's own listener would take the very press that
+          // opens the dialog for the Enter that confirms it.
+          e.stopPropagation();
+          if (id === "repoSettingsRename") this.showRenameRepo();
+          else this.showRepoAuthor();
         }
       });
     }
@@ -1222,6 +1261,7 @@ class GitGraphView {
     // left sharing the screen with it.
     hideContextMenu();
     this.closeRepoDropdown();
+    this.requestRepoIdentity();
     this.renderRepoSettings();
     drawer.classList.add("active");
     document.getElementById("repoSettingsBtn")?.setAttribute("aria-expanded", "true");
@@ -1249,6 +1289,8 @@ class GitGraphView {
       this.closeRepoSettings();
       return;
     }
+    // Switched to another repo under the open drawer.
+    if (this.repoIdentity?.repo !== this.currentRepo) this.requestRepoIdentity();
     const drawer = this.repoSettingsDrawer()!;
     const active = document.activeElement;
     const focusKey =
@@ -1259,6 +1301,57 @@ class GitGraphView {
         .querySelector<HTMLElement>('[data-field="' + focusKey + '"]')
         ?.focus({ preventScroll: true });
     }
+  }
+
+  /** Ask who commits in the current repo. Asked each time the drawer opens:
+   *  it is git's config, which anything may have changed since. What was last
+   *  read of the same repo stays on show until the answer lands. */
+  private requestRepoIdentity() {
+    const repo = this.currentRepo!;
+    if (this.repoIdentity?.repo !== repo) this.repoIdentity = { repo, identity: null };
+    sendMessage({ command: "repoIdentity", repo });
+  }
+
+  public loadRepoIdentity(repo: string, identity: RepoIdentity | null) {
+    if (repo !== this.currentRepo) return;
+    this.repoIdentity = { repo, identity };
+    this.refreshRepoSettings();
+  }
+
+  /** The drawer's Author row. Its pencil waits for the identity: the dialog is
+   *  filled from it. */
+  private repoAuthorRow(): string {
+    const identity = this.repoIdentity?.identity ?? null;
+    let value = "";
+    let title = "";
+    if (identity !== null) {
+      const { author, committer } = identityInForce(identity);
+      value = identityLabel(author) || l10n.repoSettingsAuthorUnset;
+      title = value;
+      if (identityLabel(committer) !== identityLabel(author)) {
+        title += "\n" + l10n.repoSettingsCommitter + ": " + identityLabel(committer);
+      }
+    }
+    return (
+      '<div class="repoSettingsRow"><span class="repoSettingsLabel">' +
+      escapeHtml(l10n.repoSettingsAuthor) +
+      '</span><span class="repoSettingsName" id="repoSettingsAuthor" title="' +
+      escapeHtml(title) +
+      '">' +
+      escapeHtml(value) +
+      "</span>" +
+      (identity === null
+        ? ""
+        : '<span id="repoSettingsEditAuthor" role="button" tabindex="0"' +
+          ' data-field="author" title="' +
+          escapeHtml(l10n.repoSettingsEditAuthor) +
+          '" aria-label="' +
+          escapeHtml(l10n.repoSettingsEditAuthor) +
+          '">' +
+          svgIcons.pencil +
+          "</span>") +
+      "</div>"
+    );
   }
 
   private renderRepoSettings() {
@@ -1302,6 +1395,7 @@ class GitGraphView {
       '">' +
       svgIcons.pencil +
       "</span></div>" +
+      this.repoAuthorRow() +
       '<label class="repoSettingsRow"><span class="repoSettingsLabel">' +
       escapeHtml(l10n.repoSettingsCommitOrder) +
       '</span><select data-field="commitOrdering">' +
@@ -1382,6 +1476,76 @@ class GitGraphView {
     const input = document.querySelector<HTMLInputElement>('#dialog input[type="text"]');
     input?.focus();
     input?.select();
+  }
+
+  /** Override who commits in the repo, from the drawer's Author pencil. A
+   *  field shows only what the repo itself overrides; left blank it follows
+   *  the global config, whose value is its placeholder. The committer is
+   *  folded away, as it follows the author unless told otherwise — and open
+   *  when it already has been told, so that no override is out of sight. */
+  private showRepoAuthor() {
+    const identity = this.repoIdentity?.identity ?? null;
+    if (!this.currentRepo || identity === null) return;
+    const { own, inherited, committerFollowsAuthor } = identity;
+    this.closeRepoSettings();
+    const inputsOf = (who: "author" | "committer"): DialogInput[] => [
+      {
+        type: "text",
+        name: l10n.repoSettingsName,
+        default: own[who].name,
+        placeholder: inherited[who].name
+      },
+      {
+        type: "text",
+        name: l10n.repoSettingsEmail,
+        default: own[who].email,
+        placeholder: inherited[who].email
+      }
+    ];
+    const save = this.forRepo((repo, author: string[], committer: string[]) =>
+      sendMessage({
+        command: "setRepoIdentity",
+        repo,
+        identity: {
+          author: { name: author[0], email: author[1] },
+          committer: { name: committer[0], email: committer[1] }
+        }
+      })
+    );
+    showFormDialog(
+      escapeHtml(l10n.repoSettingsAuthorPrompt),
+      inputsOf("author"),
+      l10n.repoSettingsAuthorSave,
+      save,
+      document.getElementById("repoSettingsBtn"),
+      undefined,
+      { summary: l10n.repoSettingsCommitter, inputs: inputsOf("committer") }
+    );
+
+    // A blank committer field shows who it follows as the author is typed.
+    const [authorName, authorEmail, committerName, committerEmail] = [0, 1, 2, 3].map(
+      (i) => <HTMLInputElement>dialogInputElem(i)
+    );
+    if (committerFollowsAuthor.name)
+      showFollowed(authorName, committerName, inherited.committer.name);
+    if (committerFollowsAuthor.email) {
+      showFollowed(authorEmail, committerEmail, inherited.committer.email);
+    }
+
+    dialog.querySelector<HTMLDetailsElement>("details.dialogAdvanced")!.open =
+      identityLabel(own.committer) !== "";
+    if (identityLabel(own.author) === "" && identityLabel(own.committer) === "") return;
+    const useGlobal = document.createElement("button");
+    useGlobal.type = "button";
+    useGlobal.id = "repoAuthorUseGlobal";
+    useGlobal.className = "roundedBtn";
+    useGlobal.textContent = l10n.repoSettingsAuthorUseGlobal;
+    useGlobal.title = identityLabel(inherited.author) || l10n.repoSettingsAuthorUnset;
+    useGlobal.addEventListener("click", () => {
+      hideDialog();
+      save(["", ""], ["", ""]);
+    });
+    dialog.querySelector(".dialogButtons")!.prepend(useGlobal);
   }
 
   /** Write a Repository Settings change to `repo`'s state, and reload the
@@ -10491,6 +10655,9 @@ function applyResponseMessage(msg: GG.ResponseMessage) {
       break;
     case "branchSearch":
       gitGraph.loadBranchSearchIndex(msg.branches, msg.token, msg.status);
+      break;
+    case "repoIdentity":
+      gitGraph.loadRepoIdentity(msg.repo, msg.identity);
       break;
     case "tagDetails": {
       const details = msg.details;

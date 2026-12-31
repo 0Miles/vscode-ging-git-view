@@ -1170,7 +1170,8 @@ body.vscode-high-contrast #repoSettingsDrawer {
 #fetchBtn,
 #refreshBtn,
 #repoSettingsBtn,
-#repoSettingsRename {
+#repoSettingsRename,
+#repoSettingsEditAuthor {
   position: relative;
   flex: 0 0 auto;
   width: 20px;
@@ -1183,7 +1184,8 @@ body.vscode-high-contrast #repoSettingsDrawer {
 #fetchBtn svg,
 #refreshBtn svg,
 #repoSettingsBtn svg,
-#repoSettingsRename svg {
+#repoSettingsRename svg,
+#repoSettingsEditAuthor svg {
   position: absolute;
   fill: var(--vscode-editor-foreground);
   opacity: 0.8;
@@ -1201,7 +1203,8 @@ body.vscode-high-contrast #repoSettingsDrawer {
 #fetchBtn:hover svg,
 #refreshBtn:hover svg,
 #repoSettingsBtn:hover svg,
-#repoSettingsRename:hover svg {
+#repoSettingsRename:hover svg,
+#repoSettingsEditAuthor:hover svg {
   opacity: 1;
   stroke-width: 0.5px;
 }
@@ -1211,7 +1214,8 @@ body.vscode-high-contrast #repoSettingsDrawer {
 #fetchBtn svg,
 #refreshBtn svg,
 #repoSettingsBtn svg,
-#repoSettingsRename svg {
+#repoSettingsRename svg,
+#repoSettingsEditAuthor svg {
   left: 2px;
   top: 2px;
   width: 16px !important;
@@ -1225,7 +1229,8 @@ body.vscode-high-contrast #repoSettingsDrawer {
 #fetchBtn:hover,
 #refreshBtn:hover,
 #repoSettingsBtn:hover,
-#repoSettingsRename:hover {
+#repoSettingsRename:hover,
+#repoSettingsEditAuthor:hover {
   background-color: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
   border-radius: 5px;
 }
@@ -1563,6 +1568,10 @@ body.vscode-high-contrast-light #repoSettingsDrawer select {
   justify-content: center;
   gap: 8px;
   margin-top: 16px;
+}
+/* Apart from the form's own Cancel and Save, at the other end of the row. */
+#repoAuthorUseGlobal {
+  margin-right: auto;
 }
 #dialog .roundedBtn {
   display: inline-block;

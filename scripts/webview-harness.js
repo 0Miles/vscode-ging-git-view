@@ -154,6 +154,18 @@ const HOST_ANSWERS = {
     filter: [],
     dimmedBranches: []
   },
+  repoIdentity: {
+    // The repository of the fixture's viewState (viewStateFixture.ts).
+    repo: "/workspace/my-repo",
+    identity: {
+      own: { author: { name: "", email: "" }, committer: { name: "", email: "" } },
+      inherited: {
+        author: { name: "Alice", email: "alice@example.com" },
+        committer: { name: "Alice", email: "alice@example.com" }
+      },
+      committerFollowsAuthor: { name: true, email: true }
+    }
+  },
   loadCommits: { commits: SAMPLE_COMMITS, head: "aaaaaaa1", moreCommitsAvailable: false }
 };
 
